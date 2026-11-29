@@ -142,6 +142,8 @@ const IPC_SURFACES = Object.freeze([
       // P1 (2026-10-18 snow migration §6.2②): screenshot → Markdown/HTML through
       // a vision-capable AI model.
       'capture:convert-image',
+      // Feature 2: the capture toolbar's live-pin entry.
+      'capture:start-live-pin',
       // Feature A (docs/plans/2026-10-25-snow-apps-feature-development-plan.md §4.2): perform a
       // system action on an *already registered* export result. The payload is a resultId + an
       // action name - never a path - so the main process keeps ownership of every filesystem

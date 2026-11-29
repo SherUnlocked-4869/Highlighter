@@ -158,6 +158,17 @@ function boundsIntersectWorkArea(bounds, workArea) {
     top + height > areaTop
 }
 
+function resizePinBounds(bounds, size, workArea, anchor) {
+  const next = clampPinBoundsToWorkArea({ ...bounds, ...size }, workArea)
+  if (!Array.isArray(anchor) || anchor.length !== 2 ||
+      !anchor.every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) return next
+  return clampPinBoundsToWorkArea({
+    ...next,
+    x: bounds.x + (bounds.width - next.width) * anchor[0],
+    y: bounds.y + (bounds.height - next.height) * anchor[1]
+  }, workArea)
+}
+
 function computePinDisplaySize({ baseWidth, baseHeight, zoom, longCapture, workAreaHeight }) {
   const z = clampPinZoom(zoom)
   const width = Math.max(1, Math.round(Number(baseWidth) * z))
@@ -187,6 +198,7 @@ module.exports = {
   getRotatedPinSize,
   normalizePinRotation,
   clampPinBoundsToWorkArea,
+  resizePinBounds,
   boundsIntersectWorkArea,
   hitTestPinHotspot,
   computePinDisplaySize

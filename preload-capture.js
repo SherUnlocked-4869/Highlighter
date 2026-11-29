@@ -46,6 +46,11 @@ contextBridge.exposeInMainWorld('captureAPI', {
   }),
   pinAndRecognize: (imageBuffer, meta, action) => ipcRenderer.invoke('capture:pin-reannotate', { imageBuffer, meta, action }),
   openRecognition: (type, imageBuffer, meta) => ipcRenderer.invoke('capture:open-recognition', { type, imageBuffer, meta }),
+  // Feature 2: open a live pin that follows the source window under the selection.
+  startLivePin: (payload) => ipcRenderer.invoke('capture:start-live-pin', {
+    imageBuffer: payload && payload.imageBuffer,
+    meta: payload && payload.meta && typeof payload.meta === 'object' ? payload.meta : {}
+  }),
   ocr: (imageBuffer, options) => ipcRenderer.invoke('capture:ocr', { imageBuffer, ...options }),
   translate: (imageBuffer, options) => ipcRenderer.invoke('capture:translate', { imageBuffer, ...options }),
   // P1 (2026-10-18 snow migration §6.2②): screenshot -> Markdown/HTML through the

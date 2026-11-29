@@ -149,6 +149,75 @@ function startPinRenderer() {
   let lastToast = null
   const TOAST_VISIBLE_MS = 2600
   const WORKSPACE_NAME_MAX = 64
+  const liveControls = document.getElementById('pinLiveControls')
+  const liveCropPreview = document.getElementById('pinLiveCropPreview')
+  let liveGeneration = -1
+  let liveRate = 5
+  let liveMode = 'frames'
+  liveControls?.addEventListener('click', (event) => {
+    const action = event.target.closest('[data-live-action]')?.dataset.liveAction
+    if (action === 'close') window.pinAPI.close()
+    else if (action === 'fluid' && liveMode === 'native') window.pinAPI.liveControl('rate', { rate: 5 })
+    else if (action) window.pinAPI.liveControl(action, { rate: liveMode === 'frames' && liveRate === 5 ? 1 : 5 })
+  })
+  window.pinAPI.onLiveCropPreview?.((crop) => {
+    liveCropPreview.hidden = !crop
+    if (crop) {
+      const [x, y, width, height] = crop.map((size) => `${size * 100}%`)
+      Object.assign(liveCropPreview.style, { left: x, top: y, width, height })
+    }
+  })
+  window.pinAPI.onLiveStatus?.(({ state, reason, generation, rate, lastTime, title, canResume, mode, nativeVisible, canUseNative }) => {
+    liveGeneration = state === 'static' ? -1 : generation
+    liveRate = rate
+    liveMode = mode || 'frames'
+    liveControls.hidden = state === 'static'
+    liveControls.dataset.state = state
+    liveControls.dataset.mode = liveMode
+    document.body.dataset.liveLocked = String(state === 'locked' || reason === 'source-protected')
+    document.body.dataset.liveNative = String(!!nativeVisible)
+    const statusKey = {
+      'source-closed': 'pin.live.closed',
+      'source-hidden': 'pin.live.hidden',
+      'source-crop-unavailable': 'pin.live.crop-unavailable',
+      'snapshot-failed': 'pin.live.snapshot-failed',
+      'native-unavailable': 'pin.live.native-unavailable'
+    }[reason] || (nativeVisible ? 'pin.live.fluid-status' : 'pin.live.' + state)
+    document.getElementById('pinLiveStatus').textContent = t(statusKey,
+      { rate, title: title || '' }
+    ) + (reason && state === 'unavailable' ? ' (' + reason + ')' : '') +
+      (lastTime && state !== 'live' ? ' · ' + new Date(lastTime).toLocaleTimeString() : '')
+    liveControls.querySelector('[data-live-action="pause"]').hidden = !['waiting', 'retrying', 'live'].includes(state)
+    liveControls.querySelector('[data-live-action="resume"]').hidden = !canResume || !['paused', 'unavailable', 'retrying', 'hidden'].includes(state)
+    liveControls.querySelector('[data-live-action="reselect"]').hidden = state !== 'unavailable'
+    const rateControl = liveControls.querySelector('[data-live-action="rate"]')
+    const fluidControl = liveControls.querySelector('[data-live-action="fluid"]')
+    fluidControl.hidden = !canUseNative || !canResume || state === 'locked'
+    fluidControl.setAttribute('aria-pressed', String(liveMode === 'native'))
+    rateControl.hidden = !canResume || state === 'locked'
+    rateControl.textContent = (liveMode === 'frames' && rate === 5 ? 1 : 5) + ' fps'
+    liveControls.querySelector('[data-live-action="freeze"]').hidden = state === 'locked'
+  })
+  window.pinAPI.onLiveFrame?.(async ({ generation, sequence, png, handoff, preview }) => {
+    if (generation !== liveGeneration) return
+    let picture
+    try {
+      picture = await createImageBitmap(new Blob([png], { type: 'image/png' }))
+      if (generation !== liveGeneration) return
+      if (pixelImage.width !== picture.width) pixelImage.width = picture.width
+      if (pixelImage.height !== picture.height) pixelImage.height = picture.height
+      pixelImage.getContext('2d').drawImage(picture, 0, 0)
+      showSurface(pixelImage)
+      if (handoff) {
+        document.body.dataset.liveNative = 'false'
+        window.pinAPI.liveControl('staged', { generation, sequence })
+      } else if (!preview) window.pinAPI.liveControl('shown', { generation, sequence })
+    } catch {
+      if (!handoff && !preview) window.pinAPI.liveControl('pause')
+    } finally {
+      picture?.close()
+    }
+  })
 
   function renderRecognition() {
     if (recognitionFrame) cancelAnimationFrame(recognitionFrame)
@@ -285,7 +354,7 @@ function startPinRenderer() {
     }
   }
 
-  async function composeViewExport(requestId) {
+  async function composeViewExport(requestId, snapshot = null) {
     if (viewExportBusy) {
       respondViewExport({ requestId, ok: false, code: 'busy' })
       return
@@ -296,9 +365,12 @@ function startPinRenderer() {
     }
     viewExportBusy = true
     let canvas = null
+    let bitmap = null
     try {
       const surface = activeSurface
-      const surfaceSize = activeSurfaceSize()
+      if (snapshot) bitmap = await createImageBitmap(new Blob([snapshot], { type: 'image/png' }))
+      const surfaceSize = bitmap ? { width: bitmap.width, height: bitmap.height } : activeSurfaceSize()
+      const rotation = Number(document.body.dataset.rotation) || 0
       const plan = viewExportApi.planViewExport({
         viewport: {
           width: window.innerWidth,
@@ -306,11 +378,11 @@ function startPinRenderer() {
           devicePixelRatio: window.devicePixelRatio || 1
         },
         surface: surfaceSize,
-        rotation: Number(document.body.dataset.rotation) || 0,
+        rotation,
         longCapture: settings.longCapture === true,
         scrollTop: 0,
         visibleRect: measureVisibleSurfaceRect(),
-        ocr: currentViewExportOcr()
+        ocr: bitmap ? { visible: false } : currentViewExportOcr()
       })
       if (!plan.ok) {
         respondViewExport({ requestId, ok: false, code: plan.code || 'empty-image' })
@@ -324,7 +396,7 @@ function startPinRenderer() {
         respondViewExport({ requestId, ok: false, code: 'canvas-unavailable' })
         return
       }
-      if (!viewExportApi.drawViewExport(context, plan, { picture: surface })) {
+      if (!viewExportApi.drawViewExport(context, plan, { picture: bitmap || surface })) {
         respondViewExport({ requestId, ok: false, code: 'empty-image' })
         return
       }
@@ -348,6 +420,7 @@ function startPinRenderer() {
     } catch (_error) {
       respondViewExport({ requestId, ok: false, code: 'failed' })
     } finally {
+      bitmap?.close()
       viewExportBusy = false
       if (canvas) {
         // Drop the backing store as soon as the bytes have been copied out.
@@ -360,7 +433,7 @@ function startPinRenderer() {
   if (typeof window.pinAPI.onViewExportRequest === 'function') {
     window.pinAPI.onViewExportRequest((request) => {
       const requestId = request && typeof request.requestId === 'string' ? request.requestId : ''
-      if (requestId) void composeViewExport(requestId)
+      if (requestId) void composeViewExport(requestId, request.snapshot)
     })
   }
 
@@ -946,7 +1019,8 @@ function startPinRenderer() {
     }
     if (settings.longCapture || !settings.zoomWithMouse) return
     event.preventDefault()
-    window.pinAPI.resize(wheelZoomFactor(settings.zoomStep, event.deltaY < 0))
+    window.pinAPI.resize(wheelZoomFactor(settings.zoomStep, event.deltaY < 0),
+      liveControls.hidden ? undefined : [event.clientX / innerWidth, event.clientY / innerHeight])
   }, { passive: false })
   window.pinAPI.onZoomChanged((zoom) => {
     setNativePixelMode(Number(zoom) / 100)

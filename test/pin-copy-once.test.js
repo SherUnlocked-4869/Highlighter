@@ -337,7 +337,7 @@ test('the pin menu renames the original-bytes exits and adds the offscreen view 
   assert.match(pinDomainSource, /label: t\('pin\.menu\.export-view'\)/)
   // The original exits still read the stored asset (rotation/zoom never touch it).
   assert.match(pinDomainSource, /async function copyPin\(win\) \{[\s\S]{0,400}?pinImages\.read\(imageId\)/)
-  assert.match(pinDomainSource, /async function savePin\(win\) \{[\s\S]{0,240}?pinImages\.read\(win\._pinData\.imageId\)/)
+  assert.match(pinDomainSource, /async function savePin\(win\) \{[\s\S]{0,600}?pinImages\.read\(win\._pinData\.imageId\)/)
   // DEV-02: no more capturePage / hide-style injection; the renderer composes the view
   // and answers on the existing pin:context-menu envelope.
   assert.doesNotMatch(pinDomainSource, /capturePage/)

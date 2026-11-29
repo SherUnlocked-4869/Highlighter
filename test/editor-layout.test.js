@@ -21,12 +21,12 @@ const {
 // 重写它 —— 它的价值就是完全没有被我的新模块影响过。
 // ---------------------------------------------------------------------------
 function pinLegacyLayout({ editBounds, workArea, sourceWidth }) {
-  const ROW_MIN_CONTENT = 1040
+  const ROW_MIN_CONTENT = 1098
   const STRIP_ROW_HEIGHT = 34
   const OPTIONS_ROW_HEIGHT = 30
   const STRIP_CHROME = 14
   const STRIP_SLACK = 22
-  const toolbarSpace = 1088
+  const toolbarSpace = 1125
   const width = Math.min(workArea.width, Math.max(toolbarSpace, Math.max(420, editBounds.width)))
   const stripRows = Math.max(1, Math.ceil(ROW_MIN_CONTENT / Math.max(1, width - STRIP_CHROME)))
   const actionSpace = stripRows * STRIP_ROW_HEIGHT + OPTIONS_ROW_HEIGHT + STRIP_CHROME + STRIP_SLACK
@@ -339,7 +339,7 @@ test('invalid image sizes degrade to a 1px box instead of NaN geometry', () => {
     // 只有真正合法的数字才按原值（字符串 '640' 走 Number()，是合法的）。
     const expected = Number(imageWidth)
     if (Number.isFinite(expected) && expected > 0) {
-      assert.equal(layout.editorBounds.width, Math.min(PRIMARY.width, Math.max(1088, Math.max(420, expected))), label)
+      assert.equal(layout.editorBounds.width, Math.min(PRIMARY.width, Math.max(EDITOR_LAYOUT_CONSTANTS.TOOLBAR_SPACE, Math.max(420, expected))), label)
     } else {
       assert.equal(layout.imageBounds.width, 1, `${label}: degenerate base width becomes 1px`)
     }
@@ -460,19 +460,15 @@ test('scaleFactorFor accepts the layout output directly', () => {
 // 数字，这里再把 6 个值单独钉一遍 —— 改错时只有本文件红，而不是散在三处。
 // ---------------------------------------------------------------------------
 
-test('the strip constants are the historical pin values, frozen and exported', () => {
-  // ROW_MIN_CONTENT 2026-10-25: 1040 -> 1064. Feature C added the finished-look toggle and
-  // feature D the magnifier tool, so capture-floating-placement.test.js now measures the main row
-  // at 1044. The upper bound is NOT free: stripRows = ceil(ROW_MIN_CONTENT / (width -
-  // STRIP_CHROME)) must stay 1 at the narrowest standard window (TOOLBAR_SPACE), i.e. 1074. The
-  // invariant measured <= ROW_MIN_CONTENT <= TOOLBAR_SPACE - STRIP_CHROME is asserted by the
-  // measured-width test; this line freezes the chosen value.
-  assert.equal(EDITOR_LAYOUT_CONSTANTS.ROW_MIN_CONTENT, 1064)
+test('the strip constants cover the live-pin toolbar, frozen and exported', () => {
+  // The main row measures 1078px with the live-pin action. The measured-width test
+  // checks this against the content floor and the available space in the strip.
+  assert.equal(EDITOR_LAYOUT_CONSTANTS.ROW_MIN_CONTENT, 1098)
   assert.equal(EDITOR_LAYOUT_CONSTANTS.STRIP_ROW_HEIGHT, 34)
   assert.equal(EDITOR_LAYOUT_CONSTANTS.OPTIONS_ROW_HEIGHT, 30)
   assert.equal(EDITOR_LAYOUT_CONSTANTS.STRIP_CHROME, 14)
   assert.equal(EDITOR_LAYOUT_CONSTANTS.STRIP_SLACK, 22)
-  assert.equal(EDITOR_LAYOUT_CONSTANTS.TOOLBAR_SPACE, 1088)
+  assert.equal(EDITOR_LAYOUT_CONSTANTS.TOOLBAR_SPACE, 1125)
   // The row reservation must stay single-row on a standard window: reserving two rows for a
   // one-row strip wastes 34px, and reserving one row for a two-row strip pushes the toolbar back
   // inside the image (the real-device defect the module header describes). Guarding the derivation
@@ -493,7 +489,7 @@ test('the strip constants are the historical pin values, frozen and exported', (
   }, TypeError)
   // 非严格模式下静默失败也必须保持原值。
   EDITOR_LAYOUT_CONSTANTS.ROW_MIN_CONTENT = 1
-  assert.equal(EDITOR_LAYOUT_CONSTANTS.ROW_MIN_CONTENT, 1064)
+  assert.equal(EDITOR_LAYOUT_CONSTANTS.ROW_MIN_CONTENT, 1098)
   // 单行条带 = 1 行 + 选项行 + chrome + slack，与 pin 的 actionSpace 公式一致。
   const oneRow = EDITOR_LAYOUT_CONSTANTS.STRIP_ROW_HEIGHT + EDITOR_LAYOUT_CONSTANTS.OPTIONS_ROW_HEIGHT +
     EDITOR_LAYOUT_CONSTANTS.STRIP_CHROME + EDITOR_LAYOUT_CONSTANTS.STRIP_SLACK

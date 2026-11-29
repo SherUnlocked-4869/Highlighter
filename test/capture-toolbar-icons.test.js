@@ -19,7 +19,7 @@ const expectedIcons = [
   // P1 (2026-10-18 snow migration §6.2②): image -> Markdown/HTML trigger, directly after
   // the translate button (both turn the picture into text).
   'doc-convert',
-  'record', 'pin', 'save', 'print',
+  'record', 'pin', 'live-pin', 'save', 'print',
   // Feature C (plan §6.1): the finished-look panel toggle, directly after export-PDF
   // (both are "what the product looks like" actions, and it keeps the strip's measured
   // single-row width inside ROW_MIN_CONTENT).

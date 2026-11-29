@@ -559,7 +559,7 @@ const ocrController = createOcrIpcController({
 })
 
 pinDomain = createPinDomain({
-  BrowserWindow,
+  app, BrowserWindow,
   clipboard,
   nativeImage,
   screen,

@@ -21,6 +21,8 @@ body:not(.long-capture)[data-rotation="270"] #rotor{position:absolute;top:50%;le
 body:not(.long-capture)[data-rotation="270"] #rotor{transform:translate(-50%,-50%) rotate(270deg)}
 .pin-surface{display:block;width:100%;height:auto;border-radius:6px;cursor:grab;touch-action:none}
 .pin-surface.pixel-native{image-rendering:pixelated}
+body[data-live-native="true"] #rotor{background:rgba(0,0,0,.004)}
+body[data-live-native="true"] .pin-surface{opacity:0}
 .hidden{display:none}
 body.dragging .pin-surface{cursor:grabbing}
 #zoomBadge,#opacityBadge{position:fixed;z-index:3;left:50%;transform:translateX(-50%);padding:4px 8px;border-radius:5px;color:#fff;background:rgba(20,20,22,.76);font:12px/1.2 Consolas,monospace;opacity:0;pointer-events:none;transition:opacity .15s}
@@ -37,6 +39,14 @@ body.click-through .pin-surface{cursor:default}
 #pinOcrOverlay .ocr-text-block{position:absolute;overflow:hidden;padding:0 2px;color:#143658;background:#e9f3ff;border-radius:2px;transform-origin:center;white-space:nowrap;pointer-events:auto;user-select:text;cursor:text;font:12px/1 system-ui,sans-serif}
 #pinOcrOverlay .ocr-text-block.vertical{writing-mode:vertical-rl;white-space:normal}
 #pinOcrOverlay .ocr-text-block.translation{color:#101a25;background:rgba(255,255,255,.94);white-space:normal;overflow-wrap:anywhere;text-align:center}
+#pinLiveCropPreview{position:absolute;box-sizing:border-box;border:2px solid #6db7ff;box-shadow:0 0 0 200vmax #06132466;pointer-events:none}
+#pinLiveControls{position:fixed;inset:4px 4px auto auto;z-index:6;max-width:calc(100% - 8px);padding:4px;background:#202126;color:white;border-radius:5px;font:12px/1.4 system-ui,sans-serif}
+#pinLiveStatus{overflow-wrap:anywhere}
+#pinLiveActions{display:flex;flex-wrap:wrap;gap:4px}
+#pinLiveActions button{min-height:24px}
+#pinLiveActions button[aria-pressed="true"]{background:#24618e;color:#fff;border-color:transparent}
+body:not(:hover):not(:focus-within) #pinLiveControls[data-state="live"] #pinLiveActions{position:absolute;opacity:0;pointer-events:none}
+body[data-live-locked="true"] #rotor{visibility:hidden}
 #pinRecognitionStatus{position:fixed;z-index:3;bottom:5px;left:50%;max-width:calc(100% - 10px);transform:translateX(-50%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none;padding:4px 8px;border-radius:6px;background:rgba(20,20,22,.84);color:#fff;font:12px/1.35 system-ui,sans-serif}
 #pinRecognitionStatus[data-waiting="true"]::before{content:"";display:inline-block;width:.7em;height:.7em;margin-right:6px;border:1px solid currentColor;border-right-color:transparent;border-radius:50%;animation:pin-recognition-spin .85s linear infinite}
 @keyframes pin-recognition-spin{to{transform:rotate(360deg)}}

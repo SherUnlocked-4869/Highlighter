@@ -12,11 +12,12 @@ const {
   nextPinOpacity,
   normalizeSelectionBounds,
   clampPinBoundsToWorkArea,
+  resizePinBounds,
   boundsIntersectWorkArea
 } = require('./geometry')
 const { makeCaptureName } = require('../../services/capture-naming')
 const { t } = require('../../services/i18n-bootstrap')
-const { exportWindowToPdf, savePdfBuffer } = require('../../services/pdf-export')
+const { exportPdfBuffer, exportWindowToPdf, savePdfBuffer } = require('../../services/pdf-export')
 // N05 (review section 5.5): workspace snapshots are a JSON manifest plus copied PNG
 // assets under the pin domain's own directory. The writer is the same atomic one the
 // data root uses, so a crash mid-save can never leave a half-written manifest.
@@ -30,6 +31,8 @@ const { resolveEditorLayout, scaleFactorFor } = require('../../../shared/editor-
 const { imageDataToBuffer } = require('../../services/image-buffer')
 const { readPngSize } = require('../../services/capture-geometry')
 const { createPinImageStore } = require('../../services/pin-image-store')
+const { createLiveWindowPins } = require('../../services/live-window-pin')
+const { startWindowPresentation } = require('../../services/window-frames-probe')
 // D05: the abnormal-renderer retention policy. The domain owns window/image
 // identity; the TTL, attempt cap and budget arithmetic live in the service.
 const { createWindowResilience } = require('../../services/window-resilience')
@@ -519,6 +522,7 @@ async function writeBytesAtomic(filePath, bytes) {
 
 function createPinDomain(deps) {
   const {
+    app,
     BrowserWindow,
     clipboard,
     nativeImage,
@@ -541,6 +545,81 @@ function createPinDomain(deps) {
 
   const MAX_PINNED = 20
   const pinWindows = new Set()
+  const live = createLiveWindowPins({
+    sourcePaths: () => ({ appRoot: rootDirectory, resourcesPath: process.resourcesPath, packaged: app?.isPackaged === true }),
+    send: sendToRenderer,
+    startPresentation: process.platform === 'win32' ? startWindowPresentation : undefined,
+    allowNative: (win) => typeof win.getNativeWindowHandle === 'function' && !win._pinData?.rotation &&
+      !win._pinData?.longCapture && (!win._onionMode || win._onionMode === 'off'),
+    getOpacity: (win) => Number(win._pinData?.opacity) || 1,
+    async confirmCrop(win, source, selection) {
+      const width = selection[2] - selection[0]
+      const height = selection[3] - selection[1]
+      sendToRenderer(win, 'pin:live-crop-preview', [
+        (source.crop[0] - selection[0]) / width, (source.crop[1] - selection[1]) / height,
+        (source.crop[2] - source.crop[0]) / width, (source.crop[3] - source.crop[1]) / height
+      ])
+      try {
+        const result = await defaultShowMessageBox(win, {
+          type: 'question', message: t('pin.live.confirm-selection', {
+            title: source.title, width: source.crop[2] - source.crop[0], height: source.crop[3] - source.crop[1]
+          }), buttons: [t('pin.live.follow'), t('common.button.cancel')], defaultId: 0, cancelId: 1
+        })
+        return result.response === 0
+      } finally {
+        sendToRenderer(win, 'pin:live-crop-preview', null)
+      }
+    }
+  })
+  let livePowerEvents = false
+  function startLivePin(win, selection) {
+    if (!livePowerEvents && app?.isReady?.()) {
+      livePowerEvents = true
+      const { powerMonitor } = require('electron')
+      let screenLocked = false
+      let sleeping = false
+      powerMonitor.on('lock-screen', () => {
+        screenLocked = true
+        live.lock(true)
+      })
+      powerMonitor.on('unlock-screen', () => {
+        screenLocked = false
+        live.lock(sleeping)
+      })
+      powerMonitor.on('suspend', () => {
+        sleeping = true
+        live.lock(true)
+      })
+      powerMonitor.on('resume', () => {
+        sleeping = false
+        live.lock(screenLocked)
+      })
+    }
+    win._pendingLiveSelection = selection
+  }
+  async function freezeLivePin(win) {
+    const session = live.get(win)
+    if (!session) return true
+    if (session.state === 'locked' || session.reason === 'source-protected' || session.freezing) return false
+    session.freezing = true
+    try {
+      if (session.nativeVisible && !await live.pause(win)) return false
+      if (win.isDestroyed() || live.get(win) !== session || session.state === 'locked') return false
+      return commitLiveFreeze(win, session)
+    } finally {
+      session.freezing = false
+    }
+  }
+
+  function commitLiveFreeze(win, session) {
+    const last = session.last
+    const meta = { ...win._pinData.meta, selectionBounds: win.getBounds() }
+    if (last) updatePinWindow(win, last, meta, { keepPlacement: true })
+    win._liveSourceReceipt = last && session.source ? { selection: session.selection, source: session.source, mode: session.mode } : null
+    live.dispose(win)
+    sendToRenderer(win, 'pin:live-status', { state: 'static' })
+    return true
+  }
   // A spill write that fails (disk full, read-only volume) degrades to resident
   // pixels; log it so the fallback is visible in diagnostics instead of silent.
   const pinImages = deps.pinImages || createPinImageStore({
@@ -857,6 +936,12 @@ function createPinDomain(deps) {
   async function copyPin(win) {
     if (!win?._pinData || win.isDestroyed()) return
     const imageId = win._pinData.imageId
+    const session = live.get(win)
+    if (session) {
+      const bytes = await live.snapshot(win)
+      if (bytes) clipboard.writeImage(nativeImage.createFromBuffer(bytes))
+      return
+    }
     try {
       const { bytes } = await pinImages.read(imageId)
       if (win.isDestroyed() || !win._pinData || win._pinData.imageId !== imageId) return
@@ -867,6 +952,12 @@ function createPinDomain(deps) {
   }
 
   async function savePin(win) {
+    const session = live.get(win)
+    if (session) {
+      const bytes = await live.snapshot(win)
+      if (bytes) await saveImageBuffer(bytes)
+      return
+    }
     if (!win?._pinData || win.isDestroyed()) return
     const { bytes } = await pinImages.read(win._pinData.imageId)
     await saveImageBuffer(bytes)
@@ -921,7 +1012,13 @@ function createPinDomain(deps) {
     return settlePinViewExport(win, { ok: false, code })
   }
 
-  function requestRenderedViewExport(win) {
+  async function requestRenderedViewExport(win) {
+    const imageId = win._pinData?.imageId
+    const session = live.get(win)
+    const snapshot = session ? await live.snapshot(win) : null
+    if (session && !snapshot) return { ok: false, code: 'unavailable' }
+    if (win.isDestroyed() || win._pinData?.imageId !== imageId) return { ok: false, code: 'image-changed' }
+    if (win._pinViewExportRequest) return Promise.resolve({ ok: false, code: 'busy' })
     const sequence = Number(win._pinViewExportSeq) || 0
     win._pinViewExportSeq = sequence + 1
     const requestId = `req-${Date.now().toString(36)}-${win._pinViewExportSeq}`
@@ -936,7 +1033,9 @@ function createPinDomain(deps) {
       }, viewExportTimeoutMs)
       // A unit-test fake clock must not keep the node process alive on the production default.
       if (typeof request.timer?.unref === 'function') request.timer.unref()
-      const sent = sendToRenderer(win, 'pin:view-export-request', { requestId })
+      const sent = sendToRenderer(win, 'pin:view-export-request', {
+        requestId, ...(snapshot ? { snapshot } : {})
+      })
       if (sent) return
       settlePinViewExport(win, { ok: false, code: 'unavailable' })
     })
@@ -1331,6 +1430,7 @@ function createPinDomain(deps) {
       try { win.removeListener('hide', session.onHide) } catch {}
     }
     if (win._onionMode === 'real-diff') win._onionMode = 'off'
+    live.updateOutput(win)
     // Restore the recorded prior state (the product only ever enables it here).
     setPinContentProtection(win, session.priorProtection === true)
     if (options.notify !== false && win && typeof win.isDestroyed === 'function' && !win.isDestroyed()) {
@@ -1441,6 +1541,7 @@ function createPinDomain(deps) {
     session.sampleOnce = sampleOnce
     win._realPixelCompare = session
     win._onionMode = 'real-diff'
+    live.updateOutput(win)
     // A hidden pin (workspace suspend, tray hide) cannot show a diff: stop and release.
     session.onHide = () => stopRealPixelCompare(win, 'hidden')
     if (typeof win.on === 'function') win.on('hide', session.onHide)
@@ -1470,6 +1571,7 @@ function createPinDomain(deps) {
     if (win._realPixelCompare) stopRealPixelCompare(win, 'mode-change')
     const mode = ONION_MODE_SET.has(target) ? target : 'off'
     win._onionMode = mode
+    live.updateOutput(win)
     const action = mode === 'off' ? 'off' : mode === 'difference' ? 'toggle-difference' : 'toggle-flash'
     sendToRenderer(win, 'pin:onion-command', { action })
     return { ok: true, mode }
@@ -1501,6 +1603,7 @@ function createPinDomain(deps) {
       stopRealPixelCompare(win, 'renderer-mode-off', { notify: false })
     }
     win._onionMode = state.mode
+    live.updateOutput(win)
     return { status: 'ok', mode: state.mode }
   }
 
@@ -2193,7 +2296,9 @@ function createPinDomain(deps) {
     try {
       await fsp.mkdir(directory, { recursive: true })
       for (const win of orderedWorkspacePins()) {
-        const placement = capturePinPlacement(win)
+        // A live source is a subscription, not a saved workspace asset. Explicitly
+        // freezing it first creates the static image that the workspace can keep.
+        const placement = live.get(win) ? null : capturePinPlacement(win)
         if (!placement) continue
         const imageId = win._pinData.imageId
         const { bytes, mime } = await pinImages.read(imageId)
@@ -2580,6 +2685,13 @@ function createPinDomain(deps) {
   async function handlePinContextMenu(event, imageBounds = {}, command = null) {
     const win = BrowserWindow.fromWebContents(event.sender)
     if (!win?._pinData) return null
+    if (command?.type === 'live-pin') {
+      if (command.action === 'freeze') return freezeLivePin(win)
+      if (command.action === 'reselect' && live.get(win)?.state === 'unavailable') {
+        return getCreateCaptureWindow?.()?.({ mode: 'region' })
+      }
+      return live.command(win, command)
+    }
     // DEV-02: the renderer-composed current-view PNG arrives as a bounded command
     // envelope on this same authorisation surface (no new IPC channel). It is answered
     // before the workspace normaliser, which only understands its own command types.
@@ -2599,7 +2711,10 @@ function createPinDomain(deps) {
       const data = win._pinData
       if (!data) return
       try {
-        const url = await pinDataUrl(data)
+        const liveSession = live.get(win)
+        const bytes = liveSession ? await live.snapshot(win) : null
+        if (liveSession && !bytes) return
+        const url = bytes ? nativeImage.createFromBuffer(bytes).toDataURL() : await pinDataUrl(data)
         if (win.isDestroyed() || win._pinData !== data) return
         createRecognitionWindow(kind, url, { scaleFactor: data.displayScaleFactor })
       } catch (error) {
@@ -2624,6 +2739,7 @@ function createPinDomain(deps) {
         label: '重新标注',
         click: async () => {
           try {
+            if (live.get(win) && !await freezeLivePin(win)) return
             await startPinReannotation(win, bounds)
           } catch (error) {
             log('Reannotate pin failed:', error.message)
@@ -2718,6 +2834,20 @@ function createPinDomain(deps) {
       // even though they always read the ORIGINAL stored bytes (rotation-proof).
       // They are now named that way, and the view export is a separate, explicit
       // entry below with its own preview.
+      ...(live.get(win) ? [
+        { label: t('pin.live.fluid-mode'), enabled: !!live.get(win)?.source && live.canUseNative(win),
+          click: () => live.command(win, { action: 'fluid' }) },
+        { label: t('pin.live.pause'), click: () => live.command(win, { action: 'pause' }) },
+        { label: t('pin.live.resume'), click: () => live.command(win, { action: 'resume' }) },
+        { label: t('pin.live.freeze'), click: () => freezeLivePin(win) },
+        { label: t('pin.live.close'), click: () => win.close() }
+      ] : process.platform === 'win32' ? [{
+        label: t(win._liveSourceReceipt ? 'pin.live.follow' : 'pin.live.reselect'), click: () => {
+          const previous = win._liveSourceReceipt
+          if (previous) live.start(win, previous.selection, previous.source, previous.mode)
+          else void getCreateCaptureWindow()?.({ mode: 'region' })
+        }
+      }] : []),
       { label: t('pin.menu.copy-original'), click: () => void copyPin(win) },
       { label: t('pin.menu.save-original'), click: () => savePin(win).catch((error) => log(error.message)) },
       { type: 'separator' },
@@ -2847,6 +2977,7 @@ function createPinDomain(deps) {
     // race the crash listener, so only abnormal exits retain pixels.
     win.on('close', () => { win._pinClosing = true })
     win.on('closed', () => {
+      live.dispose(win)
       win._pinClosed = true
       // DEV-02: a compose in flight must settle (and release its timer) even when the
       // window disappears before answering; the deferred's only observer is exportPinView.
@@ -2865,6 +2996,10 @@ function createPinDomain(deps) {
       if (pinWindows.size === 0) detachPinDisplayWatchers()
       notifyPinLayoutChanged({ kind: 'removed', id: win._pinId || win._pinRecoveryKey })
     })
+    win.on('hide', () => live.suspend(win, true))
+    win.on('minimize', () => live.suspend(win, true))
+    win.on('show', () => live.suspend(win, false))
+    win.on('restore', () => live.suspend(win, false))
     win.webContents.on?.('render-process-gone', (_event, details) => {
       // A dead renderer will never answer a pending compose request.
       cancelPinViewExport(win, 'renderer-gone')
@@ -2961,15 +3096,17 @@ function createPinDomain(deps) {
     const display = screen.getDisplayMatching(targetBounds)
     const aligned = getPixelAlignedPinSize(size.width, size.height, display, meta.selectionBounds)
     const previousImageId = win._pinData.imageId
+    const zoom = options.keepPlacement ? clampPinZoom(win._pinData.zoom) : 1
+    const sideways = [90, 270].includes(normalizePinRotation(win._pinData.rotation))
     const nextData = {
       ...win._pinData,
       meta,
       pixelWidth: size.width,
       pixelHeight: size.height,
       displayScaleFactor: aligned.scaleFactor,
-      baseWidth: aligned.width,
-      baseHeight: aligned.height,
-      zoom: 1
+      baseWidth: options.keepPlacement ? (sideways ? currentBounds.height : currentBounds.width) / zoom : aligned.width,
+      baseHeight: options.keepPlacement ? (sideways ? currentBounds.width : currentBounds.height) / zoom : aligned.height,
+      zoom
     }
     // Re-annotating replaces the pixels but keeps the pin's rotation (a rotated
     // pin stays rotated); the window box then has to match the rotated box.
@@ -2983,13 +3120,14 @@ function createPinDomain(deps) {
     nextData.imageId = pinImages.add(image)
     nextData.imageBytes = image.bytes.length
     try {
-      win.setBounds(nextBounds, false)
+      if (!options.keepPlacement) win.setBounds(nextBounds, false)
     } catch (error) {
       pinImages.release(nextData.imageId)
       throw error
     }
     win._pinRecognition?.abort()
     win._pinRecognition = null
+    win._liveSourceReceipt = null
     win._pinData = nextData
     pinImages.release(previousImageId)
     // U02 / DEV-01: the old snapshot belonged to the old image generation. Replacing the
@@ -3034,6 +3172,7 @@ function createPinDomain(deps) {
     const nextOpacity = clampPinOpacity(opacity)
     if (win._pinData) win._pinData.opacity = nextOpacity
     win.setOpacity(nextOpacity)
+    live.updateOpacity(win)
     // Main -> renderer receipt (like pin:click-through-changed, deliberately NOT
     // in IPC_SURFACES): the wheel path and the context-menu radio items both land
     // here, so the renderer's transient badge mirrors one authoritative value.
@@ -3062,6 +3201,7 @@ function createPinDomain(deps) {
     const centerX = bounds.x + bounds.width / 2
     const centerY = bounds.y + bounds.height / 2
     data.rotation = sized.rotation
+    live.updateOutput(win)
     win.setBounds(clampPinBoundsToWorkArea({
       x: Math.round(centerX - sized.width / 2),
       y: Math.round(centerY - sized.height / 2),
@@ -3139,7 +3279,12 @@ function createPinDomain(deps) {
     if (injectedPrintToPdf) options.printToPdf = injectedPrintToPdf
     // A rotated pin's window box is the rotated bounding box, so printing the box
     // keeps the on-screen orientation (the CSS transform is part of the render).
-    const pdfBuffer = await pdfExport.exportWindowToPdf(win, options)
+    const session = live.get(win)
+    const composed = session ? await requestRenderedViewExport(win) : null
+    if (composed && !composed.ok) return null
+    const pdfBuffer = composed
+      ? await exportPdfBuffer(composed.bytes, options)
+      : await pdfExport.exportWindowToPdf(win, options)
     const saveOptions = {
       parentWindow: win,
       // Same naming convention as a captured PNG so the PDF reads as part of the
@@ -3279,6 +3424,7 @@ function createPinDomain(deps) {
 
   async function runPinRecognition(win, action) {
     if (win.isDestroyed() || win._pinRecognition || !recognizePin) return
+    if (live.get(win) && !await freezeLivePin(win)) return
     const pin = win._pinData
     const task = new AbortController()
     win._pinRecognition = task
@@ -3334,6 +3480,10 @@ function createPinDomain(deps) {
     ipcMain.on('pin:render-ready', (event) => {
       const win = BrowserWindow.fromWebContents(event.sender)
       revealPinWindow(win)
+      if (win?._pendingLiveSelection) {
+        live.start(win, win._pendingLiveSelection)
+        win._pendingLiveSelection = null
+      }
       const autoAction = win?._pendingRecognition
       if (!autoAction) return
       win._pendingRecognition = ''
@@ -3373,7 +3523,7 @@ function createPinDomain(deps) {
         return exportPinToPdf(win)
       })
     }
-    ipcMain.on('pin:resize', (event, { factor } = {}) => {
+    ipcMain.on('pin:resize', (event, { factor, anchor } = {}) => {
       const win = BrowserWindow.fromWebContents(event.sender)
       if (!win || !win._pinData?.zoomWithMouse) return
       // While the pin ignores mouse events the wheel is not forwarded, so this
@@ -3390,12 +3540,7 @@ function createPinDomain(deps) {
       // tall, not wide).
       const sized = getPinWindowSize({ ...data, zoom: nextZoom }, { workAreaHeight: display.workArea.height })
       data.zoom = sized.zoom
-      win.setBounds(clampPinBoundsToWorkArea({
-        x: bounds.x,
-        y: bounds.y,
-        width: sized.width,
-        height: sized.height
-      }, display.workArea), false)
+      win.setBounds(resizePinBounds(bounds, sized, display.workArea, live.get(win) ? anchor : null), false)
       sendToRenderer(win, 'pin:zoom-changed', Math.round(sized.zoom * 100))
     })
     // Ctrl+wheel in the renderer (plan §9.2-②). A click-through pin cannot reach
@@ -3458,6 +3603,7 @@ function createPinDomain(deps) {
   registerIpc()
 
   return {
+    startLivePin,
     MAX_PINNED,
     ownsWindow,
     getPinnedCount,

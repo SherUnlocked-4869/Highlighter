@@ -146,7 +146,15 @@ contextBridge.exposeInMainWorld('pinAPI', {  // P0-1-T2：语言广播（主→�
   copy: () => ipcRenderer.send('pin:copy'),
   save: () => ipcRenderer.send('pin:save'),
   contextMenu: (imageBounds) => ipcRenderer.send('pin:context-menu', imageBounds),
-  resize: (factor) => ipcRenderer.send('pin:resize', { factor }),
+  liveControl(action, options = {}) {
+    if (!['shown', 'staged', 'pause', 'resume', 'freeze', 'fluid', 'rate', 'reselect'].includes(action)) return
+    ipcRenderer.send('pin:context-menu', null, { type: 'live-pin', action,
+      generation: Number(options.generation), sequence: Number(options.sequence), rate: Number(options.rate) })
+  },
+  onLiveStatus(callback) { ipcRenderer.on('pin:live-status', (_event, value) => callback(value)) },
+  onLiveCropPreview(callback) { ipcRenderer.on('pin:live-crop-preview', (_event, value) => callback(value)) },
+  onLiveFrame(callback) { ipcRenderer.on('pin:live-frame', (_event, value) => callback(value)) },
+  resize: (factor, anchor) => ipcRenderer.send('pin:resize', { factor, anchor }),
   // P0 (plan §9.2-②): Ctrl+wheel changes opacity by 0.05 per notch. `direction`
   // is +1 for wheel-up (more opaque) and -1 for wheel-down; the main process
   // clamps to 0.25-1 and answers with the pin:opacity-changed receipt.
@@ -210,7 +218,8 @@ contextBridge.exposeInMainWorld('pinAPI', {  // P0-1-T2：语言广播（主→�
     const handler = (_event, request) => {
       if (!request || typeof request !== 'object' || typeof request.requestId !== 'string') return
       if (!VIEW_EXPORT_REQUEST_ID.test(request.requestId)) return
-      callback({ requestId: request.requestId })
+      callback({ requestId: request.requestId,
+        ...(request.snapshot ? { snapshot: request.snapshot } : {}) })
     }
     ipcRenderer.on('pin:view-export-request', handler)
     return () => ipcRenderer.removeListener('pin:view-export-request', handler)

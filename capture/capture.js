@@ -94,6 +94,7 @@ const { sourcePointFromClient, formatColorSample } = window.captureColorPicker |
 // P1 (2026-10-18 snow migration section 6.2 item 2): the image-to-Markdown/HTML trigger and its
 // two-format popover. Both are static markup, so a missing element here is a build
 // error rather than a state to defend against.
+const livePinButton = document.getElementById('livePin')
 const convertDocButton = document.getElementById('convertDoc')
 const convertDocMenu = document.getElementById('convertDocMenu')
 // B03 (docs/reviews/2026-11-24-windows-product-architecture-review.md): the pin button's
@@ -5164,6 +5165,10 @@ async function performAction(action) {
   // actually captured (the alternative is metadata describing pixels that do not exist,
   // which the pin window would then try to place).
   const exportRect=exportSelectionRect()
+  if (action === 'livepin' && (initData.mode !== 'region' || annotations.length || hasOccludableBlur(exportRect))) {
+    alert(t('capture.live.unavailable'))
+    return
+  }
   const selectionBounds={x:Math.round(captureBounds.x+exportRect.x),y:Math.round(captureBounds.y+exportRect.y),width:Math.max(1,Math.round(exportRect.w)),height:Math.max(1,Math.round(exportRect.h))}
   if(action==='record'){
     try{await window.captureAPI.startRegionRecording(selectionBounds,serialMeta())}catch(error){alert(error.message||String(error))}
@@ -5188,7 +5193,7 @@ async function performAction(action) {
   //   mask               - must the model be prevented from reading what I covered?
   // A recognition entry is `false / false / true`; every user-facing export is `true / true / false`.
   const pixelOnlyActions = recognitionActions.includes(action)
-  const composedActions = !pixelOnlyActions
+  const composedActions = !pixelOnlyActions && action !== 'livepin'
   const maskedActions = pixelOnlyActions
   // §3.2②: a level-2 Ctrl+A selection reaches past the captured display; the export runs
   // on its projection into the image (see exportSelectionCanvasForAction).
@@ -5266,6 +5271,12 @@ async function performAction(action) {
       return
     }
     if(openRecognitionPin){await window.captureAPI.pinAndRecognize(imageBuffer,meta,action);return}
+    // Feature 2 (spec section 2): a live pin starts from the finished picture and then
+    // follows the source window; the main process resolves the source from the capture.
+    if(action==='livepin'){
+      await window.captureAPI.startLivePin({ imageBuffer, meta: { ...meta, liveClean: true } })
+      return
+    }
     if(action==='table'||action==='qr'){await window.captureAPI.openRecognition(action,imageBuffer,meta);return}
     if(action==='ocr'||action==='translate'){
       clearOcrResult();setProcessingState(action)
@@ -5462,6 +5473,7 @@ document.getElementById('table').onclick=()=>performAction('table')
 document.getElementById('translate').onclick=()=>performAction('translate')
 document.getElementById('record').onclick=()=>performAction('record')
 document.getElementById('qr').onclick=()=>performAction('qr')
+if (livePinButton) livePinButton.onclick=()=>performAction('livepin')
 // section 6.2 item 2: one trigger, two outputs. The popover follows the colour palette's
 // open/close contract (aria-expanded mirrors the state, an outside click closes it,
 // Escape closes it before the window closes - see the keydown handler).

@@ -18,6 +18,7 @@ const { makeCaptureName } = require('../../services/capture-naming')
 // function, so the two no longer carry separate copies of the same arithmetic.
 const { resolveEditorLayout, scaleFactorFor } = require('../../../shared/editor-layout')
 const { captureForeground } = require('../../services/focused-window-capture')
+const { physicalSelection, probeWindowFrames } = require('../../services/window-frames-probe')
 const { createClipboardImageWriter } = require('../../services/clipboard-publish')
 // B01: the saved-path notice is the one main-process surface a skipped explicit save can
 // use after the overlay is closed. i18n-bootstrap itself is dependency-free.
@@ -828,6 +829,19 @@ function createCaptureDomain(deps) {
   }
 
   let focusedCaptureActive = false
+
+  function probeSelectionWindowFrames(win, selection, options) {
+    const init = win === currentCaptureWindow && !win.isDestroyed() ? win._captureInit : null
+    if (!isWin || init?.mode !== 'region' || init.editPin || init.documentEditor || init.imageBounds) {
+      return Promise.resolve({ ok: false, stage: 'unsupported-capture' })
+    }
+    const captureBounds = init.captureBounds
+    const area = physicalSelection(selection, {
+      captureBounds, physicalBounds: screen.dipToScreenRect(null, captureBounds)
+    })
+    return probeWindowFrames({ appRoot: rootDirectory, resourcesPath: process.resourcesPath, packaged: app.isPackaged }, area, options)
+  }
+
   async function captureFocusedWindow() {
     if (focusedCaptureActive) throw new Error('正在捕获焦点窗口')
     focusedCaptureActive = true
@@ -1572,6 +1586,25 @@ function createCaptureDomain(deps) {
         scheduleHistoryWrite(sender, { ...plan, action: 'pin' }, buffer, meta)
         return null
       },
+      startLivePin: (event, { imageBuffer, meta } = {}) => {
+        const win = BrowserWindow.fromWebContents(event.sender)
+        const init = win === currentCaptureWindow && !win.isDestroyed() ? win._captureInit : null
+        const bounds = init?.captureBounds
+        const region = meta?.selectionBounds
+        if (!isWin || init?.mode !== 'region' || init.editPin || init.imageBounds || meta?.liveClean !== true || !bounds || !region) {
+          throw new Error(t('capture.live.unavailable'))
+        }
+        const physical = physicalSelection({ x: region.x - bounds.x, y: region.y - bounds.y, width: region.width, height: region.height },
+          { captureBounds: bounds, physicalBounds: screen.dipToScreenRect(null, bounds) })
+        if (!physical) throw new Error(t('capture.live.unavailable'))
+        const buffer = imageDataToBuffer(imageBuffer)
+        const skipHistory = resolveSkipHistory(win, meta)
+        const created = pinDomain.pinFromCapture(event, buffer, { ...meta, skipHistory })
+        pinDomain.startLivePin(created.pinWindow, physical)
+        reportCaptureSerial(meta)
+        if (!win.isDestroyed()) win.close()
+        return { ok: true }
+      },
       openRecognition: (event, { type, imageBuffer, dataUrl, meta } = {}) => {
         reportCaptureSerial(meta)
         const captureWindow = BrowserWindow.fromWebContents(event.sender)
@@ -1647,6 +1680,7 @@ function createCaptureDomain(deps) {
     createCaptureController,
     getDisplayCapture,
     captureFocusedWindow,
+    probeSelectionWindowFrames,
     ownsWindow,
     getCurrentWindow,
     isTaskActive

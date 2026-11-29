@@ -108,6 +108,8 @@ const GOLDEN = {
   'capture.toolbar.convert-doc': '图片转文档',
   'capture.toolbar.convert-markdown': '转为 Markdown',
   'capture.toolbar.convert-html': '转为 HTML',
+  'capture.toolbar.live-pin': '实时贴图',
+  'capture.live.unavailable': '请重新框选未加标注的窗口区域',
   'capture.toolbar.copy': '复制',
   'capture.toolbar.copy-tip': '复制 Enter',
   'capture.toolbar.close': '取消',

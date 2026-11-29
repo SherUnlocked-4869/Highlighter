@@ -190,6 +190,8 @@
           <button id="pinAndCopy" type="button" role="menuitem" data-pin-action="pin-copy"></button>
         </div>
       </div>
+      <!-- Feature 2 (spec section 2): pin the selected region to its source window. -->
+      <button id="livePin" data-i18n-title="capture.toolbar.live-pin" data-i18n-aria-label="capture.toolbar.live-pin"><span class="toolbar-icon" style="--icon:url('icons/live-pin.svg')" aria-hidden="true"></span></button>
       <button id="save" data-i18n-title="capture.toolbar.save-tip" data-i18n-aria-label="capture.toolbar.save"><span class="toolbar-icon" style="--icon:url('icons/save.svg')" aria-hidden="true"></span></button>
       <button id="exportPdf" data-i18n-title="capture.toolbar.export-pdf" data-i18n-aria-label="capture.toolbar.export-pdf"><span class="toolbar-icon" style="--icon:url('icons/print.svg')" aria-hidden="true"></span></button>
       <!-- Feature C (plan §6.1): one strip button opens the finished-look panel. It is a button
@@ -340,6 +342,7 @@
   <script src="../shared/locales/en-US.js"></script>
   <script src="../shared/locales/zh-TW.js"></script>
   <script src="../shared/locales/capture.js"></script>
+  <script src="../shared/locales/live-window.js"></script>
   <!-- B03: the capture overlay now names the pin action's outputs, and those strings are
        the pin domain's (the pin window's own context menu shows the same actions). Loading
        the table here keeps one wording for both ends instead of cloning it into capture.js. -->

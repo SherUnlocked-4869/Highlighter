@@ -7,6 +7,7 @@ const {
   PIN_OPACITY_MIN,
   clampPinZoom,
   applyPinZoomFactor,
+  resizePinBounds,
   clampPinOpacity,
   getPixelAlignedPinSize,
   normalizeSelectionBounds,
@@ -33,6 +34,18 @@ test('applyPinZoomFactor multiplies then clamps', () => {
   assert.equal(applyPinZoomFactor(1, 0), 1)
   assert.equal(applyPinZoomFactor(1, Number.NaN), 1)
   assert.equal(applyPinZoomFactor(Number.NaN, 2), 2)
+})
+
+test('resizing a live pin keeps the point under the pointer inside the work area', () => {
+  const workArea = { x: -800, y: 0, width: 800, height: 900 }
+  const bounds = { x: -500, y: 100, width: 200, height: 100 }
+  const size = { width: 240, height: 120 }
+  assert.deepEqual(resizePinBounds(bounds, size, workArea, [0.75, 0.5]),
+    { x: -530, y: 90, width: 240, height: 120 })
+  assert.deepEqual(resizePinBounds(bounds, size, workArea, [2, 0.5]),
+    { x: -500, y: 100, width: 240, height: 120 })
+  assert.deepEqual(resizePinBounds({ ...bounds, x: -800 }, size, workArea, [0.75, 0.5]),
+    { x: -800, y: 90, width: 240, height: 120 })
 })
 
 test('clampPinOpacity floors at 0.25 and defaults invalid input to 1', () => {

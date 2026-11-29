@@ -12,6 +12,8 @@ function registerCaptureIpc({ ipcMain, controller }) {
   ipcMain.on('capture:save', controller.save)
   ipcMain.handle('capture:pin', controller.pin)
   ipcMain.handle('capture:pin-reannotate', controller.pinReannotate)
+  // §2 live pin: capture toolbar entry opens a pin that follows its source window.
+  ipcMain.handle('capture:start-live-pin', controller.startLivePin)
   ipcMain.handle('capture:open-recognition', controller.openRecognition)
   ipcMain.handle('capture:record-history', controller.recordHistory)
   ipcMain.handle('capture:export-pdf', controller.exportPdf)

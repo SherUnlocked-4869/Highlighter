@@ -12,6 +12,7 @@
 <script src="../shared/locales/pin.js"></script>
 <script src="../shared/i18n.js"></script>
 <script src="../shared/ocr-text-overlay.js"></script>
+<script src="../shared/locales/live-window.js"></script>
 <!-- DEV-02: the offscreen current-view compositor. It must load before pin.js (the
      renderer only wires it; all geometry lives in the UMD module for node tests). -->
 <script src="pin-view-export.js"></script>
@@ -27,8 +28,21 @@
 <img id="image" class="pin-surface hidden" draggable="false">
 <canvas id="pixelImage" class="pin-surface hidden"></canvas>
 <div id="pinOcrOverlay"></div>
+<div id="pinLiveCropPreview" aria-hidden="true" hidden></div>
 </div>
 <div id="pinRecognitionStatus" role="status" hidden></div>
+<div id="pinLiveControls" hidden>
+  <span id="pinLiveStatus" role="status"></span>
+  <span id="pinLiveActions">
+    <button type="button" data-live-action="pause" data-i18n="pin.live.pause"></button>
+    <button type="button" data-live-action="resume" data-i18n="pin.live.resume"></button>
+    <button type="button" data-live-action="reselect" data-i18n="pin.live.reselect" hidden></button>
+    <button type="button" data-live-action="fluid" data-i18n="pin.live.fluid-mode" aria-pressed="false" hidden></button>
+    <button type="button" data-live-action="rate"></button>
+    <button type="button" data-live-action="freeze" data-i18n="pin.live.freeze"></button>
+    <button type="button" data-live-action="close" data-i18n="pin.live.close"></button>
+  </span>
+</div>
 <div id="pinRecognitionTools" hidden>
   <button type="button" id="pinToggleSource"></button>
   <button type="button" id="pinCopyText" data-i18n="capture.ocr.copy-all"></button>

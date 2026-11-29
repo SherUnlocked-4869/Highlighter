@@ -27,6 +27,8 @@ native/clipboard/target/
 native/clipboard/bin/
 /native/shutter-sound/bin/
 /native/focused-window/bin/
+/native/window-frames/bin/
+/native/window-frames/target/
 /native/device-battery/bin/
 /native/device-battery/obj/
 test/native/selection-clipboard/build/
