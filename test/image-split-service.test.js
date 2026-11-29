@@ -174,11 +174,8 @@ test('a 200x70000 long capture is opened, previewed and exported without a whole
   const profile = await service.profiles({ filePath, axis: 'vertical', strips: 2 })
   assert.equal(profile.length, 200)
   assert.equal(profile.values.length, 200)
-  // 0..255 ink per column: a solid colour is one constant sample per column, so the
-  // only hard properties are full length and constancy (the exact luma depends on
-  // libvips' colourspace conversion, not on this module).
-  assert.ok(profile.values[0] > 60 && profile.values[0] < 200, 'ink ' + profile.values[0])
-  for (const value of profile.values) assert.equal(value, profile.values[0])
+  // A flat color contributes no ink, independent of its brightness.
+  assert.ok(profile.values.every((value) => value === 0))
 })
 
 // ---------------------------------------------------------------------------
@@ -211,7 +208,9 @@ test('profiles project ink in 0..255 per pixel, strip-by-strip and consistently'
 
   const horizontal = await service.profiles({ filePath, axis: 'horizontal', strips: 3 })
   assert.equal(horizontal.length, height)
-  assert.ok(horizontal.values.every((value) => value >= 120 && value <= 135))
+  // Only the middle strip crosses the boundary. Its 16 light pixels contrast
+  // with the strip's dark background. Both unmixed strips contribute zero.
+  assert.ok(horizontal.values.every((value) => value === Math.round(16 * 255 / width)))
 })
 
 test('smarts cuts on a real rendered article avoid the text boxes', async (t) => {
@@ -244,6 +243,27 @@ test('smarts cuts on a real rendered article avoid the text boxes', async (t) =>
   assert.deepEqual(cuts.map((cut) => cut.kind), ['paragraph', 'paragraph'])
   for (const cut of cuts) assert.equal(profile.values[cut.position], 0, 'cut ' + cut.position + ' must sit in a blank band')
   assert.equal(imageSplit.validate(state).ok, true)
+})
+
+test('smart split finds the same whitespace in light and dark screenshots', async () => {
+  const width = 120
+  const height = 240
+  const light = Buffer.alloc(width * height, 244)
+  for (let y = 12; y < height - 8; y++) {
+    if ((y >= 74 && y < 88) || (y >= 155 && y < 172) || y % 12 >= 8) continue
+    light.fill(20, y * width + 7, (y + 1) * width - 7)
+  }
+  const dark = Buffer.from(light.map((pixel) => 255 - pixel))
+  const service = createService()
+  async function cuts(raw) {
+    const buffer = await sharp(raw, { raw: { width, height, channels: 1 } }).png().toBuffer()
+    const profile = await service.profiles({ buffer, axis: 'horizontal', strips: 8 })
+    return imageSplit.computeSmartCuts({ length: height, expectedBlocks: 3, profiles: profile }, { axis: 'horizontal' })
+  }
+  const [lightResult, darkResult] = await Promise.all([cuts(light), cuts(dark)])
+  assert.deepEqual(darkResult, lightResult)
+  assert.deepEqual(darkResult.cuts.map((cut) => cut.position), [80, 160])
+  assert.deepEqual(darkResult.warnings, [])
 })
 
 // ---------------------------------------------------------------------------

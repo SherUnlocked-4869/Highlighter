@@ -41,6 +41,7 @@
         <canvas id="rulerLeft" class="ruler ruler-left" aria-hidden="true"></canvas>
         <div class="viewport" id="viewport">
           <canvas id="canvas" tabindex="0" aria-label="Split preview"></canvas>
+          <div id="blockChecks" class="block-checks"></div>
           <div id="empty" class="empty" hidden><span data-i18n="image-split.empty.no-image">No image to edit</span></div>
         </div>
       </main>
@@ -86,11 +87,14 @@
         </section>
 
         <section class="group warnings-group">
-          <h3 data-i18n="image-split.warning.pending">Needs confirmation</h3>
+          <div class="warnings-heading">
+            <h3 data-i18n="image-split.warning.pending">Needs confirmation</h3>
+            <button type="button" id="adoptAll" data-i18n="image-split.action.adopt-all" hidden>Adopt all</button>
+          </div>
           <ul id="warnings" class="warnings"></ul>
         </section>
 
-        <p id="status" class="status" data-i18n="image-split.status.loading">Loading the image…</p>
+        <p id="status" class="status" role="status" data-i18n="image-split.status.loading">Loading the image…</p>
       </aside>
     </div>
 

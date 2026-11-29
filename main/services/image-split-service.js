@@ -219,8 +219,28 @@ function createImageSplitService(options = {}) {
     return clamp(Math.ceil(pixels / TARGET_STRIP_PIXELS) || 1, 1, MAX_STRIPS)
   }
 
-  // 0..255 ink projection along one axis: every sample is the mean "darkness" of
-  // the perpendicular row/column, so a blank separator band reads exactly 0.
+  function estimateStripBackground(data, width, height, channels) {
+    // Sample each edge equally so a tall strip does not let text along its sides
+    // outweigh the blank space above and below it.
+    const histogram = new Uint16Array(256)
+    const samples = 64
+    for (let index = 0; index < samples; index++) {
+      const x = Math.round(index * (width - 1) / (samples - 1))
+      const y = Math.round(index * (height - 1) / (samples - 1))
+      histogram[data[x * channels]]++
+      histogram[data[((height - 1) * width + x) * channels]]++
+      histogram[data[y * width * channels]]++
+      histogram[data[(y * width + width - 1) * channels]]++
+    }
+    let background = 255
+    for (let tone = 254; tone >= 0; tone--) {
+      if (histogram[tone] > histogram[background]) background = tone
+    }
+    return background
+  }
+
+  // 0..255 ink projection along one axis: measure contrast against each strip's
+  // background so an empty separator is low ink on light and dark images.
   // Work is done strip by strip, which keeps the peak buffer bounded even for the
   // 200x70000 acceptance image.
   async function profiles(request = {}) {
@@ -251,18 +271,19 @@ function createImageSplitService(options = {}) {
       const info = result.info
       const rawWidth = info.width
       const channels = info.channels || 1
+      const background = estimateStripBackground(data, rawWidth, info.height, channels)
       if (axis === 'vertical') {
         for (let row = 0; row < span; row++) {
           const rowOffset = row * rawWidth * channels
           for (let column = 0; column < length; column++) {
-            accumulator[column] += 255 - data[rowOffset + column * channels]
+            accumulator[column] += Math.abs(background - data[rowOffset + column * channels])
           }
         }
       } else {
         for (let row = 0; row < length; row++) {
           const rowOffset = row * rawWidth * channels
           let sum = 0
-          for (let column = 0; column < span; column++) sum += 255 - data[rowOffset + column * channels]
+          for (let column = 0; column < span; column++) sum += Math.abs(background - data[rowOffset + column * channels])
           accumulator[row] += sum
         }
       }

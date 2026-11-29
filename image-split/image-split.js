@@ -16,6 +16,7 @@ const viewport = document.getElementById('viewport')
 const rulerTop = document.getElementById('rulerTop')
 const rulerLeft = document.getElementById('rulerLeft')
 const emptyState = document.getElementById('empty')
+const blockChecks = document.getElementById('blockChecks')
 const statusElement = document.getElementById('status')
 const imageSizeElement = document.getElementById('imageSize')
 const formatElement = document.getElementById('format')
@@ -29,6 +30,7 @@ const redoButton = document.getElementById('redo')
 const resetButton = document.getElementById('reset')
 const restoreEqualButton = document.getElementById('restoreEqual')
 const adoptButton = document.getElementById('adopt')
+const adoptAllButton = document.getElementById('adoptAll')
 const toggleBoxesButton = document.getElementById('toggleBoxes')
 const selectAllInput = document.getElementById('selectAll')
 const selectedCountElement = document.getElementById('selectedCount')
@@ -68,6 +70,7 @@ let tileTimer = 0
 let selectedCut = { axis: '', index: -1 }
 let drag = null
 let hoverCut = null
+let cutGuide = null
 let showBoxes = false
 let ocrBoxes = []
 let ocrWarning = ''
@@ -165,10 +168,13 @@ function decodeImage(dataUrl) {
 }
 
 async function loadFullPreview() {
+  const model = state
   try {
     const tile = await splitApi.preview({ x0: 0, y0: 0, x1: info.width, y1: info.height, maxEdge: FULL_PREVIEW_EDGE })
-    fullPreview = { image: await decodeImage(tile.dataUrl), meta: tile }
+    const image = await decodeImage(tile.dataUrl)
+    if (state === model) fullPreview = { image, meta: tile }
   } catch (error) {
+    if (state !== model) return
     fullPreview = null
     setErrorStatus([{ code: 'decode-failed', message: String(error && error.message ? error.message : error) }])
   }
@@ -243,6 +249,7 @@ function render() {
     const view = viewSize()
     context.setTransform(devicePixelRatioValue, 0, 0, devicePixelRatioValue, 0, 0)
     context.clearRect(0, 0, view.width, view.height)
+    blockChecks.replaceChildren()
     return
   }
   const view = viewSize()
@@ -250,9 +257,12 @@ function render() {
   context.clearRect(0, 0, view.width, view.height)
   drawImageLayer()
   if (showBoxes) drawOcrBoxes()
-  drawBlocks()
+  const blocks = imageSplit.blocks(state)
+  drawBlocks(blocks, view)
   drawCuts()
+  drawCutGuide()
   drawRulers()
+  syncBlockChecks(blocks, view)
 }
 
 function drawImageLayer() {
@@ -291,8 +301,7 @@ function blockLabel(block) {
   return t('image-split.block.label', { index: block.index + 1, width: block.width, height: block.height })
 }
 
-function drawBlocks() {
-  const blocks = imageSplit.blocks(state)
+function drawBlocks(blocks, view) {
   const primary = colors.primary()
   for (const block of blocks) {
     const topLeft = imageToScreen(block.x0, block.y0)
@@ -300,7 +309,7 @@ function drawBlocks() {
     const width = bottomRight.x - topLeft.x
     const height = bottomRight.y - topLeft.y
     if (width < 1 || height < 1) continue
-    const visible = bottomRight.x > 0 && bottomRight.y > 0 && topLeft.x < viewSize().width && topLeft.y < viewSize().height
+    const visible = bottomRight.x > 0 && bottomRight.y > 0 && topLeft.x < view.width && topLeft.y < view.height
     if (!visible) continue
     if (block.selected) {
       context.save()
@@ -308,14 +317,14 @@ function drawBlocks() {
       context.fillRect(topLeft.x, topLeft.y, width, height)
       context.restore()
     }
-    if (width >= 52 && height >= 22) {
+    if (width >= 52 && height >= 44) {
       const label = blockLabel(block)
       context.save()
       context.font = '11px "Segoe UI", "Microsoft YaHei", system-ui, sans-serif'
       const textWidth = context.measureText(label).width
       context.fillStyle = block.selected ? 'rgba(229, 164, 76, 0.9)' : 'rgba(0, 0, 0, 0.55)'
       context.fillRect(topLeft.x + 3, topLeft.y + 3, textWidth + 8, 16)
-      context.fillStyle = block.selected ? '#1a1205' : colors.text()
+      context.fillStyle = block.selected ? '#1a1205' : '#fff'
       context.fillText(label, topLeft.x + 7, topLeft.y + 15)
       context.restore()
     }
@@ -325,28 +334,59 @@ function drawBlocks() {
     context.lineWidth = 1
     context.strokeRect(topLeft.x + 0.5, topLeft.y + 0.5, Math.max(0, width - 1), Math.max(0, height - 1))
     context.restore()
-    // Selection tick: drawn like a checkbox so the hover target and the exported
-    // set are visually one thing.
-    context.save()
-    const boxSize = 13
-    const boxX = topLeft.x + 4
-    const boxY = topLeft.y + 22
-    context.strokeStyle = primary
-    context.lineWidth = 1.2
-    context.strokeRect(boxX, boxY, boxSize, boxSize)
-    if (block.selected) {
-      context.fillStyle = primary
-      context.fillRect(boxX, boxY, boxSize, boxSize)
-      context.strokeStyle = '#1a1205'
-      context.lineWidth = 1.8
-      context.beginPath()
-      context.moveTo(boxX + 2.5, boxY + 6.5)
-      context.lineTo(boxX + 5.2, boxY + 9.5)
-      context.lineTo(boxX + 10.5, boxY + 3.5)
-      context.stroke()
-    }
-    context.restore()
   }
+}
+
+function syncBlockChecks(blocks, view) {
+  for (const block of blocks) {
+    let label = blockChecks.children[block.index]
+    if (!label) {
+      label = document.createElement('label')
+      label.className = 'block-check'
+      const input = document.createElement('input')
+      input.type = 'checkbox'
+      input.dataset.block = String(block.index)
+      label.append(input)
+      blockChecks.append(label)
+    }
+    const input = label.firstElementChild
+    input.checked = block.selected
+    const name = t('image-split.selection.block', { index: block.index + 1 })
+    if (input.getAttribute('aria-label') !== name) input.setAttribute('aria-label', name)
+    const start = imageToScreen(block.x0, block.y0)
+    const end = imageToScreen(block.x1, block.y1)
+    const right = Math.min(end.x, view.width)
+    const bottom = Math.min(end.y, view.height)
+    label.hidden = right - Math.max(0, start.x) < 24 || bottom - Math.max(0, start.y) < 24
+    if (label.hidden) continue
+    const left = Math.max(0, Math.min(start.x + 3, right - 24))
+    const top = Math.max(0, Math.min(start.y + 22, bottom - 24))
+    label.style.left = `${left}px`
+    label.style.top = `${top}px`
+    label.style.width = `${Math.min(44, right - left)}px`
+    label.style.height = `${Math.min(44, bottom - top)}px`
+  }
+  while (blockChecks.children.length > blocks.length) blockChecks.lastElementChild.remove()
+}
+
+function drawCutGuide() {
+  if (!cutGuide) return
+  const { axis, position } = cutGuide
+  const vertical = axis === 'vertical'
+  const start = imageToScreen(vertical ? position : 0, vertical ? 0 : position)
+  const end = imageToScreen(vertical ? position : info.width, vertical ? info.height : position)
+  context.save()
+  context.setLineDash([4, 4])
+  context.beginPath()
+  context.moveTo(start.x, start.y)
+  context.lineTo(end.x, end.y)
+  context.lineWidth = 3
+  context.strokeStyle = '#142736'
+  context.stroke()
+  context.lineWidth = 1
+  context.strokeStyle = '#81e8ff'
+  context.stroke()
+  context.restore()
 }
 
 function cutStyle(cut, selected) {
@@ -543,8 +583,11 @@ function syncSelectionUi() {
   selectAllInput.indeterminate = selected > 0 && selected < total
   selectedCountElement.textContent = t('image-split.selection.count', { selected, total })
   const planCount = state ? imageSplit.exportPlan(state).length : 0
+  const analyzing = state?.mode === 'smart' && smartRequest !== null
   openButton.disabled = exporting
-  exportButton.disabled = !exporting && (planCount === 0 || (state?.mode === 'smart' && smartRequest !== null))
+  exportButton.disabled = !exporting && (planCount === 0 || analyzing)
+  adoptButton.disabled = analyzing
+  adoptAllButton.disabled = analyzing
   exportButton.textContent = exporting
     ? t('image-split.action.cancel')
     : retryPlan && retryPlan.length
@@ -557,20 +600,22 @@ function renderWarnings() {
   if (state) {
     for (const axis of ['vertical', 'horizontal']) {
       state.cuts[axis].forEach((cut, index) => {
-        if (cut.kind === 'unsafe' && cut.confirmed !== true) items.push({ axis, index, position: cut.position })
+        if (cut.kind === 'unsafe' && cut.confirmed !== true) items.push({ axis, index, cut })
       })
     }
   }
   warningsElement.replaceChildren()
+  adoptAllButton.hidden = items.length === 0
   for (const item of items) {
     const row = document.createElement('li')
-    row.textContent = t('image-split.warning.unsafe', { position: item.position })
-    if (selectedCut.axis === item.axis && selectedCut.index === item.index) row.classList.add('selected')
-    row.addEventListener('click', () => {
-      selectedCut = { axis: item.axis, index: item.index }
-      syncControlsFromState()
-      scheduleRender()
-    })
+    const button = document.createElement('button')
+    button.type = 'button'
+    const axis = t(item.axis === 'vertical' ? 'image-split.ruler.x' : 'image-split.ruler.y')
+    const key = item.cut.warning === 'text-overlap' ? 'image-split.warning.text-overlap' : 'image-split.warning.no-blank-gap'
+    button.textContent = t(key, { axis, position: item.cut.position })
+    if (selectedCut.axis === item.axis && selectedCut.index === item.index) button.classList.add('selected')
+    button.addEventListener('click', () => selectCut(item.axis, item.index))
+    row.append(button)
     warningsElement.appendChild(row)
   }
 }
@@ -743,6 +788,13 @@ function blockAt(x, y) {
   return imageSplit.blocks(state).find((block) => x >= block.x0 && x < block.x1 && y >= block.y0 && y < block.y1) || null
 }
 
+function setBlockSelected(index, value) {
+  pushHistory()
+  imageSplit.toggleBlock(state, index, value)
+  syncSelectionUi()
+  scheduleRender()
+}
+
 function deleteSelectedCut() {
   if (!state || selectedCut.index < 0) return
   pushHistory()
@@ -778,76 +830,97 @@ function localPoint(event) {
   return { x: event.clientX - rect.left, y: event.clientY - rect.top }
 }
 
-function finishDrag() {
-  if (!drag) return
-  canvas.classList.remove('dragging')
-  const before = drag.snapshot
-  const current = snapshotState()
-  if (JSON.stringify(before.cuts) === JSON.stringify(current.cuts)) {
-    history.pop()
-    syncHistoryButtons()
-  }
-  drag = null
-  syncControlsFromState()
+function setCutGuide(axis, position) {
+  if (cutGuide?.axis === axis && cutGuide?.position === position) return
+  cutGuide = axis ? { axis, position } : null
   scheduleRender()
 }
 
+function finishDrag(event) {
+  if (!drag || drag.pointerId !== event.pointerId) return
+  canvas.classList.remove('dragging')
+  drag = null
+  setCutGuide('', null)
+  syncControlsFromState()
+}
+
 canvas.addEventListener('pointerdown', (event) => {
-  if (!state || event.button !== 0) return
+  if (!state || drag || event.button !== 0) return
   const point = localPoint(event)
   const hit = hitCut(point.x, point.y)
   if (hit) {
     selectCut(hit.axis, hit.index)
     canvas.setPointerCapture(event.pointerId)
     canvas.classList.add('dragging')
-    pushHistory()
-    drag = { pointerId: event.pointerId, axis: hit.axis, index: hit.index, snapshot: snapshotState() }
+    const position = state.cuts[hit.axis][hit.index].position
+    const source = screenToImage(point.x, point.y)
+    const offset = (hit.axis === 'vertical' ? source.x : source.y) - position
+    drag = { pointerId: event.pointerId, axis: hit.axis, index: hit.index, offset, snapshot: snapshotState() }
+    setCutGuide(hit.axis, position)
     return
   }
   const source = screenToImage(point.x, point.y)
   const block = blockAt(source.x, source.y)
-  if (block) {
-    pushHistory()
-    imageSplit.toggleBlock(state, block.index)
-    syncSelectionUi()
-    renderWarnings()
-    scheduleRender()
-  }
+  if (block) setBlockSelected(block.index)
+})
+
+blockChecks.addEventListener('change', (event) => {
+  const index = Number(event.target.dataset.block)
+  if (state && Number.isInteger(index)) setBlockSelected(index, event.target.checked)
 })
 
 canvas.addEventListener('pointermove', (event) => {
   if (!state) return
   const point = localPoint(event)
   if (drag) {
-    const displayX = point.x - layout.offsetX
-    const displayY = point.y - layout.offsetY
-    const result = drag.axis === 'vertical'
-      ? imageSplit.setCut(state, 'vertical', drag.index, displayX, { unit: 'pixels', scale: layout.scale })
-      : imageSplit.setCut(state, 'horizontal', drag.index, displayY, { unit: 'pixels', scale: layout.scale })
+    if (event.pointerId !== drag.pointerId) return
+    const source = screenToImage(point.x, point.y)
+    const { axis, index, offset } = drag
+    const position = Math.round((axis === 'vertical' ? source.x : source.y) - offset)
+    const cut = state.cuts[axis][index]
+    if (!cut || position === cut.position) return
+    const result = imageSplit.setCut(state, axis, index, position)
     if (result.errors.length) {
       setErrorStatus(result.errors)
       return
     }
+    if (drag.snapshot) {
+      pushHistory(drag.snapshot)
+      drag.snapshot = null
+    }
+    setCutGuide(axis, position)
     setStatusKey('image-split.status.manual')
     syncControlsFromState()
     scheduleRender()
     return
   }
+  const hadHover = !!hoverCut
   const hit = hitCut(point.x, point.y)
   hoverCut = hit
   canvas.classList.toggle('over-cut', !!hit)
-  if (hit) scheduleRender()
+  if (hit || hadHover) scheduleRender()
 })
 
 canvas.addEventListener('pointerup', finishDrag)
 canvas.addEventListener('pointercancel', finishDrag)
+canvas.addEventListener('lostpointercapture', finishDrag)
+canvas.addEventListener('pointerleave', () => {
+  if (drag || !hoverCut) return
+  hoverCut = null
+  canvas.classList.remove('over-cut')
+  scheduleRender()
+})
 
-function addCutAt(axis, clientX, clientY, rulerElement, horizontal) {
+function rulerPosition(axis, event) {
+  const point = localPoint(event)
+  const source = screenToImage(point.x, point.y)
+  return Math.round(axis === 'vertical' ? source.x : source.y)
+}
+
+function addCutAt(axis, position) {
   if (!state) return
-  const rect = rulerElement.getBoundingClientRect()
-  const display = horizontal ? clientX - rect.left - layout.offsetX : clientY - rect.top - layout.offsetY
   pushHistory()
-  const result = imageSplit.addCut(state, axis, display, { unit: 'pixels', scale: layout.scale })
+  const result = imageSplit.addCut(state, axis, position)
   if (result.errors.length) {
     history.pop()
     syncHistoryButtons()
@@ -859,15 +932,18 @@ function addCutAt(axis, clientX, clientY, rulerElement, horizontal) {
   scheduleRender()
 }
 
-rulerTop.addEventListener('pointerdown', (event) => {
-  if (event.button !== 0) return
-  addCutAt('vertical', event.clientX, event.clientY, rulerTop, true)
-})
-
-rulerLeft.addEventListener('pointerdown', (event) => {
-  if (event.button !== 0) return
-  addCutAt('horizontal', event.clientX, event.clientY, rulerLeft, false)
-})
+for (const [ruler, axis] of [[rulerTop, 'vertical'], [rulerLeft, 'horizontal']]) {
+  ruler.addEventListener('pointermove', (event) => {
+    if (!state || drag) return
+    const position = rulerPosition(axis, event)
+    if (position > 0 && position < imageSplit.effectiveLength(state, axis)) setCutGuide(axis, position)
+    else setCutGuide('', null)
+  })
+  ruler.addEventListener('pointerleave', () => { if (!drag) setCutGuide('', null) })
+  ruler.addEventListener('pointerdown', (event) => {
+    if (state && event.button === 0) addCutAt(axis, rulerPosition(axis, event))
+  })
+}
 
 viewport.addEventListener('wheel', (event) => {
   if (!state) return
@@ -1038,6 +1114,18 @@ adoptButton.addEventListener('click', () => {
   scheduleRender()
 })
 
+adoptAllButton.addEventListener('click', () => {
+  if (!state) return
+  const before = snapshotState()
+  const count = imageSplit.confirmPendingCuts(state)
+  if (!count) return
+  pushHistory(before)
+  setStatusKey('image-split.status.adopted-all', { count })
+  syncControlsFromState()
+  canvas.focus({ preventScroll: true })
+  scheduleRender()
+})
+
 toggleBoxesButton.addEventListener('click', () => {
   showBoxes = !showBoxes
   if (showBoxes) ensureSmartData()
@@ -1063,9 +1151,8 @@ actualSizeButton.addEventListener('click', () => setZoom(1))
 
 openButton.addEventListener('click', async () => {
   try {
-    const result = await splitApi.open()
-    if (!result || result.canceled) return
-    if (result.init) initialize(result.init)
+    // The main process sends the same initialization event used by a new editor.
+    await splitApi.open()
   } catch (error) {
     setErrorStatus([{ code: 'open-failed', params: { detail: String(error && error.message ? error.message : error) } }])
   }
@@ -1176,6 +1263,10 @@ async function initialize(message) {
   smartRequest = null
   analyzedBands = ''
   initData = message || {}
+  drag = null
+  hoverCut = null
+  cutGuide = null
+  canvas.classList.remove('dragging', 'over-cut')
   applyTranslations()
   if (initData.theme === 'dark') document.body.classList.add('dark')
   else if (initData.theme && initData.theme !== 'dark') document.body.classList.remove('dark')
@@ -1195,6 +1286,8 @@ async function initialize(message) {
     })
     disableInteractions()
     setStatusKey('image-split.empty.no-image')
+    renderWarnings()
+    scheduleRender()
     return
   }
   info = { width: initData.width, height: initData.height, format: initData.format }
@@ -1224,7 +1317,9 @@ async function initialize(message) {
   resizeCanvases()
   syncControlsFromState()
   setStatusKey('image-split.status.ready')
+  const model = state
   await loadFullPreview()
+  if (state !== model) return
   if (state.mode === 'smart') await ensureSmartData()
   scheduleRender()
   scheduleTile()

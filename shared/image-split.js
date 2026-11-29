@@ -210,6 +210,12 @@
     return false
   }
 
+  function crossesText(position, boxes, axis) {
+    return boxes.some((box) => axis === 'vertical'
+      ? position > box.x0 && position < box.x1
+      : position > box.y0 && position < box.y1)
+  }
+
   function median(values) {
     if (!values.length) return 0
     const sorted = values.slice().sort((left, right) => left - right)
@@ -281,12 +287,13 @@
       if (!pick) {
         // Every position in the window intersects a protected OCR box: keep the
         // nominal line pending instead of pretending there is a safe cut.
-        cuts.push({ position: target, kind: 'unsafe', warning: 'ink', confirmed: false })
+        const warning = crossesText(target, boxes, axis) ? 'text-overlap' : 'no-blank-gap'
+        cuts.push({ position: target, kind: 'unsafe', warning, confirmed: false })
         warnings.push({ axis, index, code: 'no-safe-cut', position: target })
         continue
       }
       if (pick.rank === 2) {
-        cuts.push({ position: pick.position, kind: 'unsafe', warning: 'ink', confirmed: false })
+        cuts.push({ position: pick.position, kind: 'unsafe', warning: 'no-blank-gap', confirmed: false })
         warnings.push({ axis, index, code: 'no-blank-gap', position: pick.position })
         continue
       }
@@ -686,6 +693,18 @@
     return { state, errors: [] }
   }
 
+  function confirmPendingCuts(state) {
+    let count = 0
+    for (const axis of axesInUse(state)) {
+      for (const cut of state.cuts[axis]) {
+        if (cutIsConfirmed(cut)) continue
+        cut.confirmed = true
+        count++
+      }
+    }
+    return count
+  }
+
   // ---------------------------------------------------------------------------
   // Blocks / selection / export plan
   // ---------------------------------------------------------------------------
@@ -785,6 +804,7 @@
     removeCut,
     resetCuts,
     confirmCut,
+    confirmPendingCuts,
     hasManualCuts,
     countManualCuts,
     blocks,
