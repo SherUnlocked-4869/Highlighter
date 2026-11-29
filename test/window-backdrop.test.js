@@ -223,7 +223,7 @@ test('the recognition window tells its renderer which theme to paint', () => {
   // The page toggles body.dark from the init payload; without `theme` an explicit
   // light/dark setting was ignored and the result page followed the OS instead.
   const domain = fs.readFileSync(path.join(root, 'main/domains/recognition/index.js'), 'utf8')
-  assert.match(domain, /win\._recognitionInit = \{[\s\S]*theme: settings\.theme/)
+  assert.match(domain, /win\._recognitionInit = isDocument[\s\S]{0,2000}theme: settings\.theme/)
 })
 
 // ── the settings window is opaque (2026-10-24, second pass) ─────────────────

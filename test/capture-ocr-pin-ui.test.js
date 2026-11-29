@@ -84,9 +84,9 @@ test('OCR recognition hides the selected image size badge', () => {
 test('OCR translation uses the same positioned overlay interaction as OCR text extraction', () => {
   const captureDomain = fs.readFileSync(path.join(root, 'main/domains/capture/index.js'), 'utf8')
   const ocrIpc = fs.readFileSync(path.join(root, 'main/ipc/ocr-ipc.js'), 'utf8')
-  assert.match(ocrIpc, /translateOcrTextBlocks\([\s\S]*textBlocks\.map/)
-  assert.match(ocrIpc, /translationResult: \{[\s\S]*textBlocks: translatedBlocks/)
-  assert.match(captureDomain, /pinDomain\.pinFromCapture\(event, buffer, meta, action\)/)
+  assert.match(ocrIpc, /createParagraphTranslation\([\s\S]*translateOcrTextBlocks\(/)
+  assert.match(ocrIpc, /translationResult: \{[\s\S]*paragraphs: data\.paragraphs/)
+  assert.match(captureDomain, /pinDomain\.pinFromCapture\(event, buffer, \{ \.\.\.meta, skipHistory \}, action\)/)
   assert.match(captureScript, /openRecognitionPin = \['ocr','translate'\]\.includes\(action\) && !initData\.editPin/)
   assert.match(pinScript, /window\.pinAPI\.onRecognition\(setRecognition\)/)
   assert.match(pinScript, /window\.OcrTextOverlay\.renderBlocks\(ocrOverlay/)

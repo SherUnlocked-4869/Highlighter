@@ -142,6 +142,9 @@ contextBridge.exposeInMainWorld('pinAPI', {  // P0-1-T2：语言广播（主→�
     ipcRenderer.on('pin:recognition', handler)
     return () => ipcRenderer.removeListener('pin:recognition', handler)
   },
+  openParagraphReview: (reviewId, paragraphId) => ipcRenderer.invoke('ocr:paragraph-open', { reviewId, paragraphId }),
+  onParagraphRevised: (callback) => ipcRenderer.on('ocr:paragraph-revised', (_event, state) => callback(state)),
+  onParagraphFocus: (callback) => ipcRenderer.on('ocr:paragraph-focus', (_event, state) => callback(state)),
   close: () => ipcRenderer.send('pin:close'),
   copy: () => ipcRenderer.send('pin:copy'),
   save: () => ipcRenderer.send('pin:save'),
@@ -154,6 +157,23 @@ contextBridge.exposeInMainWorld('pinAPI', {  // P0-1-T2：语言广播（主→�
   onLiveStatus(callback) { ipcRenderer.on('pin:live-status', (_event, value) => callback(value)) },
   onLiveCropPreview(callback) { ipcRenderer.on('pin:live-crop-preview', (_event, value) => callback(value)) },
   onLiveFrame(callback) { ipcRenderer.on('pin:live-frame', (_event, value) => callback(value)) },
+  openAnnotation: () => ipcRenderer.send('pin:context-menu', null, { type: 'annotation-open' }),
+  onAnnotationIntent: (callback) => ipcRenderer.on('pin:annotation-intent', () => callback()),
+  onAnnotationScanIntent: (callback) => ipcRenderer.on('pin:annotation-scan-intent', () => callback()),
+  onAnnotationScanResult: (callback) => ipcRenderer.on('pin:annotation-scan-result', (_event, result) => callback(result)),
+  scanAnnotationRegion(digest, rect) {
+    if (typeof digest === 'string' && digest.length <= 64 && Array.isArray(rect) && rect.length === 4 && rect.every(Number.isSafeInteger)) {
+      ipcRenderer.send('pin:context-menu', null, { type: 'annotation-scan', digest, rect })
+    }
+  },
+  exportAnnotation: (action) => {
+    if (['copy', 'save'].includes(action)) ipcRenderer.send('pin:context-menu', null, { type: 'annotation-export', action })
+  },
+  updateAnnotations: (digest, payload) => {
+    if (/^[0-9a-f]{64}$/.test(digest) && (payload === null || (Array.isArray(payload?.ranges) && payload.ranges.length <= 2000))) {
+      ipcRenderer.send('pin:context-menu', null, { type: 'text-annotations', digest, payload })
+    }
+  },
   resize: (factor, anchor) => ipcRenderer.send('pin:resize', { factor, anchor }),
   // P0 (plan §9.2-②): Ctrl+wheel changes opacity by 0.05 per notch. `direction`
   // is +1 for wheel-up (more opaque) and -1 for wheel-down; the main process
@@ -218,7 +238,7 @@ contextBridge.exposeInMainWorld('pinAPI', {  // P0-1-T2：语言广播（主→�
     const handler = (_event, request) => {
       if (!request || typeof request !== 'object' || typeof request.requestId !== 'string') return
       if (!VIEW_EXPORT_REQUEST_ID.test(request.requestId)) return
-      callback({ requestId: request.requestId,
+      callback({ requestId: request.requestId, ...(request.full === true ? { full: true } : {}),
         ...(request.snapshot ? { snapshot: request.snapshot } : {}) })
     }
     ipcRenderer.on('pin:view-export-request', handler)

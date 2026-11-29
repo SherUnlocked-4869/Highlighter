@@ -79,22 +79,27 @@
   // pushes the toolbar back inside the image - the real-device defect the header describes.
   //
   // It cannot simply be raised arbitrarily, though. `stripRows = ceil(ROW_MIN_CONTENT / (width -
-  // STRIP_CHROME))`, and the narrowest standard window is TOOLBAR_SPACE (1125), i.e. 1111 content
+  // STRIP_CHROME))`, and the narrowest standard window is TOOLBAR_SPACE (1088), i.e. 1074 content
   // px. A value above 1074 makes every narrow window reserve TWO rows while it still renders one -
   // wasting STRIP_ROW_HEIGHT. So the invariant is:
   //
   //     measured <= ROW_MIN_CONTENT <= TOOLBAR_SPACE - STRIP_CHROME
-  //     (1078 <= 1098 <= 1111)
+  //     (1044 <= 1064 <= 1074)
   //
-  // The live-pin action takes the measured row to 1078px. Keep 20px of headroom.
-  const ROW_MIN_CONTENT = 1098
+  // 20px of headroom is what remains. The next tool that needs more must raise TOOLBAR_SPACE too,
+  // and that is a deliberate size decision rather than a silent one: at 1044 + 33 = 1077 the row
+  // would already fold.
+  // 2026-11-29: three independent action buttons joined the main row (document recognition,
+  // text annotation, live pin). The measured single-row width is 1143; keep 20px headroom.
+  const ROW_MIN_CONTENT = 1163 // 主行单行的最小内容宽度（实测 1143，留 20px 余量）
   const STRIP_ROW_HEIGHT = 34 // 30px 按钮 + 3px 行间距，向上取整
   const OPTIONS_ROW_HEIGHT = 30
   const STRIP_CHROME = 14 // 6px 工具条内边距 ×2 + 1px 边框 ×2
   const STRIP_SLACK = 22 // 图像下方 10px 间隙 + 6px 视口内边距 + 6px 外边距
   // 窗口宽度足够让主行**单行**放下（与区域截图一致），这样条带只需要两行的高度。
   // 变量名在 pin 里是驼峰 toolbarSpace；这里改成全大写与其余常数对齐，测试按名读取。
-  const TOOLBAR_SPACE = 1125
+  // Must stay >= ROW_MIN_CONTENT + STRIP_CHROME + viewport padding (1163 + 14 + 13).
+  const TOOLBAR_SPACE = 1190
 
   // 窗口宽度下限：pin 一直用 420，别改（否则重标注窗口的条带会多折一行）。
   const MINIMUM_EDITOR_WIDTH = 420

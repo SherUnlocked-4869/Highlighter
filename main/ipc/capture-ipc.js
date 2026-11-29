@@ -15,6 +15,12 @@ function registerCaptureIpc({ ipcMain, controller }) {
   // §2 live pin: capture toolbar entry opens a pin that follows its source window.
   ipcMain.handle('capture:start-live-pin', controller.startLivePin)
   ipcMain.handle('capture:open-recognition', controller.openRecognition)
+  // Split editor entry (feature 5). The handler comes from
+  // createImageSplitCaptureEntry() spread into the capture controller in main/ipc/index.js.
+  // Conditional on purpose: a controller built without that spread (older tests, a partial
+  // wiring) must not register an undefined listener; secureIpcMain.assertComplete() still
+  // fails loudly at startup if the ipc-security surface landed without the handler.
+  if (typeof controller.startSplit === 'function') ipcMain.handle('capture:start-split', controller.startSplit)
   ipcMain.handle('capture:record-history', controller.recordHistory)
   ipcMain.handle('capture:export-pdf', controller.exportPdf)
   // Batch 1 (docs/plans/2026-10-25-history-reedit-batch0-contracts.md §12): commit / status /
@@ -41,6 +47,20 @@ function registerCaptureIpc({ ipcMain, controller }) {
   ipcMain.handle('recognition:export-excel', controller.recognitionExportExcel)
   ipcMain.handle('recognition:export-pdf', controller.recognitionExportPdf)
   ipcMain.on('recognition:close', controller.recognitionClose)
+  // Feature 3 (spec section 3): document recognition channels. All of them are bound to the
+  // 'recognition' page by main/services/ipc-security.js; the recognizer owns crops and files.
+  ipcMain.handle('recognition:document-run', controller.recognitionDocumentRun)
+  ipcMain.handle('recognition:document-retry', controller.recognitionDocumentRetry)
+  ipcMain.handle('recognition:document-figure-frame', controller.recognitionDocumentFigureFrame)
+  ipcMain.handle('recognition:document-insert-figure', controller.recognitionDocumentInsertFigure)
+  ipcMain.handle('recognition:document-replace-figure', controller.recognitionDocumentReplaceFigure)
+  ipcMain.handle('recognition:document-formula', controller.recognitionDocumentFormula)
+  ipcMain.handle('recognition:document-block', controller.recognitionDocumentBlock)
+  ipcMain.handle('recognition:document-move-block', controller.recognitionDocumentMoveBlock)
+  ipcMain.handle('recognition:document-cancel', controller.recognitionDocumentCancel)
+  ipcMain.handle('recognition:document-export', controller.recognitionDocumentExport)
+  ipcMain.handle('recognition:document-copy-figure', controller.recognitionDocumentCopyFigure)
+  ipcMain.handle('recognition:document-save-figure', controller.recognitionDocumentSaveFigure)
 }
 
 module.exports = {

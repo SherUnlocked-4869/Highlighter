@@ -1,0 +1,61 @@
+
+/* Feature 4 (spec section 4): in-pin text annotation layer + quick bar.
+   The wash sits BELOW #pinOcrOverlay (it is inserted before it) and the line
+   layer ABOVE it, so a highlight reads as a marker under the glyphs while the
+   underline/strikethrough stays visible across them. In annotation mode the OCR
+   chips lose their opaque card background, otherwise no wash could ever show
+   through; the text itself stays crisp and selectable. */
+.pt-annotation-layer{position:absolute;inset:0;overflow:hidden;border-radius:6px;pointer-events:none;z-index:0}
+#pinTextAnnotationLines{z-index:2}
+#pinOcrOverlay{z-index:1}
+#pinOcrOverlay .ocr-text-block{z-index:1}
+.pt-annotation-wash,.pt-annotation-line{position:absolute;pointer-events:none;border-radius:1px}
+.pt-annotation-line{border-radius:0}
+
+/* The wash must be visible through the text card: in annotation mode (and while
+   marks exist) the card background becomes translucent instead of opaque. */
+body.pin-text-annotation-active #pinOcrOverlay .ocr-text-block:not(.translation),
+body.pin-text-annotation-has-marks #pinOcrOverlay .ocr-text-block:not(.translation){background:transparent;color:transparent}
+body.pin-text-annotation-active #pinOcrOverlay .ocr-text-block.translation,
+body.pin-text-annotation-has-marks #pinOcrOverlay .ocr-text-block.translation{background:rgba(255,255,255,.42)}
+body.pin-text-annotation-active #pinOcrOverlay .ocr-text-block{cursor:text;outline:none}
+body.pin-text-annotation-active #pinOcrOverlay .ocr-text-block:focus-visible{outline:none}
+
+/* Quick bar: fixed to the window, positioned by pin-text-annotation.js. Buttons
+   keep the contract hit area (>=28x28 CSS px) and a 2 px focus ring. */
+#pinTextAnnotationBar{position:fixed;z-index:7;display:flex;align-items:center;gap:2px;padding:3px;border-radius:8px;background:rgba(24,25,30,.96);box-shadow:0 6px 22px rgba(0,0,0,.38);color:#fff;font:12px/1.2 system-ui,sans-serif;user-select:none;pointer-events:auto;touch-action:none}
+#pinTextAnnotationBar[hidden]{display:none}
+#pinTextAnnotationBar .pt-annotation-group{display:flex;align-items:center;gap:2px;padding:0 2px}
+#pinTextAnnotationBar .pt-annotation-group+.pt-annotation-group{border-left:1px solid rgba(255,255,255,.16)}
+#pinTextAnnotationBar button{display:inline-flex;align-items:center;justify-content:center;min-width:28px;min-height:28px;margin:0;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;font:12px/1 system-ui,sans-serif;cursor:pointer}
+#pinTextAnnotationBar button:hover{background:rgba(255,255,255,.14)}
+#pinTextAnnotationBar button:focus-visible{outline:2px solid #7db7ff;outline-offset:1px}
+#pinTextAnnotationBar button.active{background:rgba(125,183,255,.30);box-shadow:inset 0 0 0 1px rgba(125,183,255,.72)}
+#pinTextAnnotationBar .pt-annotation-color{position:relative;border-radius:50%}
+#pinTextAnnotationBar .pt-annotation-color::before{content:"";display:block;width:18px;height:18px;border-radius:50%;background:var(--pt-annotation-color,#FFD54F);box-shadow:inset 0 0 0 1px rgba(0,0,0,.28)}
+#pinTextAnnotationBar .pt-annotation-line-button.underline::before{content:"";display:block;width:16px;height:10px;border-bottom:2px solid #fff}
+#pinTextAnnotationBar .pt-annotation-line-button.strikethrough::before{content:"";display:block;width:18px;height:2px;background:#fff}
+#pinTextAnnotationBar .pt-annotation-width-button{font-weight:600}
+#pinTextAnnotationBar .pt-annotation-clear::before{content:"";display:block;width:14px;height:14px;background:linear-gradient(135deg,transparent 44%,#ff8a80 44%,#ff8a80 56%,transparent 56%)}
+#pinTextAnnotationBar.compact .pt-annotation-optional{display:none}
+#pinAnnotationScan {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+#pinAnnotationScanBox {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #1686e5;
+  background: #1686e530;
+  pointer-events: none;
+}
+
+body.pin-annotation-scanning #pinRecognitionTools,
+body.pin-annotation-scanning #pinTextAnnotationBar {
+  visibility: hidden;
+  pointer-events: none;
+}

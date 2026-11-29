@@ -94,6 +94,9 @@ const { sourcePointFromClient, formatColorSample } = window.captureColorPicker |
 // P1 (2026-10-18 snow migration section 6.2 item 2): the image-to-Markdown/HTML trigger and its
 // two-format popover. Both are static markup, so a missing element here is a build
 // error rather than a state to defend against.
+const splitImageButton = document.getElementById('splitImage')
+const documentRecognitionButton = document.getElementById('documentRecognition')
+const textAnnotateButton = document.getElementById('textAnnotate')
 const livePinButton = document.getElementById('livePin')
 const convertDocButton = document.getElementById('convertDoc')
 const convertDocMenu = document.getElementById('convertDocMenu')
@@ -321,6 +324,8 @@ let smartQueryPending = null
 let activeOcrResult = null
 let processingAction = null
 let recognitionHandoff = false
+let captureTranslationSequence = 0
+let pendingCaptureTranslation = ''
 let renderRequest = 0
 let toolbarSize = null
 let imageObjectUrl = ''
@@ -5105,7 +5110,8 @@ function setProcessingState(action) {
 function renderActiveOcrOverlay() {
   if(!activeOcrResult)return
   const showingSource=activeOcrResult.mode==='translate'&&activeOcrResult.showingSource
-  const result=showingSource?activeOcrResult.sourceResult:activeOcrResult.displayResult
+  const result=showingSource?{...activeOcrResult.sourceResult,
+    paragraphs:activeOcrResult.displayResult.paragraphs,reviewId:activeOcrResult.displayResult.reviewId}:activeOcrResult.displayResult
   const configuredConfidence = Number(initData?.settings?.ocr?.minConfidence)
   const visibleCount = selection ? window.OcrTextOverlay.renderBlocks(ocrOverlay, result, {
     width: selection.w,
@@ -5114,6 +5120,7 @@ function renderActiveOcrOverlay() {
     minConfidence: Number.isFinite(configuredConfidence) ? configuredConfidence : .3,
     t
   }) : 0
+  window.OcrTextOverlay.focusParagraph(ocrOverlay, activeOcrResult.focusedParagraph)
   if(activeOcrResult.mode==='translate'){
     ocrSummary.textContent=showingSource?t('capture.ocr.source-count',{count:visibleCount}):t('capture.ocr.translated-count',{count:visibleCount})
     ocrToggleSource.textContent=showingSource?t('capture.ocr.show-translation'):t('capture.ocr.show-source')
@@ -5126,6 +5133,7 @@ function showOcrOverlay(result, options = {}) {
   clearOcrResult()
   if(!selection||!result||!Array.isArray(result.textBlocks))return
   const mode=options.mode==='translate'?'translate':'ocr'
+  ocrPlainText.textContent=mode==='translate'?t('capture.ocr.full-translation'):t('capture.ocr.plain-text')
   activeOcrResult={
     mode,
     displayResult:result,
@@ -5185,7 +5193,7 @@ async function performAction(action) {
   // Recognition and image-to-document actions feed the model the pixels of the image
   // only, so they take the unannotated canvas; every other action is the
   // user-facing picture and keeps the annotations.
-  const recognitionActions=['ocr','translate','table','qr','convert']
+  const recognitionActions=['ocr','translate','table','qr','convert','document','annotate']
   // Feature C (plan §6.1) + R0.4 (contracts §8): the three switches are INDEPENDENT, never inferred
   // from the action and never folded into each other.
   //   includeAnnotations - may the consumer see my arrows/boxes/text?
@@ -5210,7 +5218,7 @@ async function performAction(action) {
   // commit all decide their writes from it in the main process.
   const meta={source:initData.source,width:output.width,height:output.height,scaleFactor:initData.scaleFactor,selectionBounds,skipHistory:skipHistoryThisCapture}
   const openRecognitionPin = ['ocr','translate'].includes(action) && !initData.editPin
-  recognitionHandoff = openRecognitionPin
+  recognitionHandoff = openRecognitionPin || action === 'annotate'
   try {
     const imageBuffer=await canvasPngBuffer(output)
     // 序号只在导出/编码完成后取值，保证带上本次截图已落的号（P0-7-T7 精确接续）。
@@ -5270,7 +5278,19 @@ async function performAction(action) {
       catch(error){alert(error.message||String(error))}
       return
     }
+    // Feature 4 (spec UX): one click on the capture toolbar text-annotation entry opens
+    // the pin, runs OCR and enters annotation mode without a prior manual OCR.
+    if(action==='annotate'){await window.captureAPI.pinAndRecognize(imageBuffer,meta,'annotate');return}
     if(openRecognitionPin){await window.captureAPI.pinAndRecognize(imageBuffer,meta,action);return}
+    // Feature 3: document recognition opens the result window in document mode; it takes
+    // the same already-masked recognition pixels as table/QR.
+    if(action==='document'){await window.captureAPI.openRecognition('document',imageBuffer,meta);return}
+    // Feature 5: the split editor takes the user-facing composed picture (annotations
+    // included), so it is deliberately outside the recognitionActions list.
+    if(action==='split'){
+      try{await window.captureAPI.startSplit({imageBuffer:await canvasPngBuffer(output),meta:{baseName:'Highlighter_split'}})}catch(error){alert(error.message||String(error))}
+      return
+    }
     // Feature 2 (spec section 2): a live pin starts from the finished picture and then
     // follows the source window; the main process resolves the source from the capture.
     if(action==='livepin'){
@@ -5282,13 +5302,15 @@ async function performAction(action) {
       clearOcrResult();setProcessingState(action)
       try {
         const options={scaleFactor:Number(initData.scaleFactor)||1}
+        if(action==='translate')options.requestId=pendingCaptureTranslation=String(++captureTranslationSequence)
         const result=action==='ocr'?await window.captureAPI.ocr(imageBuffer,options):await window.captureAPI.translate(imageBuffer,options)
-        showResult(action,result)
+        if(result)showResult(action,result)
+        else if(action==='translate')clearOcrResult()
         if(initData.autoAction===action)initData.autoAction=''
-      } finally {setProcessingState(null)}
+      } finally {pendingCaptureTranslation='';setProcessingState(null)}
     }
   } catch(error){alert(error.message||String(error))}
-  finally { if (openRecognitionPin) recognitionHandoff = false }
+  finally { recognitionHandoff = false }
 }
 
 function showResult(type,result) {
@@ -5303,7 +5325,7 @@ function showResult(type,result) {
   }
   if(type==='translate'&&result?.translationResult){
     resultText.value=result.translation||''
-    showOcrOverlay(result.translationResult,{mode:'translate',sourceResult:result.ocrResult,text:result.translation,sourceText:result.text})
+    showOcrOverlay(result.translationResult,{mode:'translate',sourceResult:result.sourceResult||result.ocrResult,text:result.translation,sourceText:result.sourceResult?.text||result.text})
     return
   }
   resultPanel.classList.remove('hidden'); resultSource.classList.add('hidden'); resultTitle.textContent=t('capture.result.title-ocr'); resultSource.textContent=''; resultText.value=result||''
@@ -5473,7 +5495,10 @@ document.getElementById('table').onclick=()=>performAction('table')
 document.getElementById('translate').onclick=()=>performAction('translate')
 document.getElementById('record').onclick=()=>performAction('record')
 document.getElementById('qr').onclick=()=>performAction('qr')
+if (documentRecognitionButton) documentRecognitionButton.onclick=()=>performAction('document')
+if (textAnnotateButton) textAnnotateButton.onclick=()=>performAction('annotate')
 if (livePinButton) livePinButton.onclick=()=>performAction('livepin')
+if (splitImageButton) splitImageButton.onclick=()=>{closePinMenu();performAction('split')}
 // section 6.2 item 2: one trigger, two outputs. The popover follows the colour palette's
 // open/close contract (aria-expanded mirrors the state, an outside click closes it,
 // Escape closes it before the window closes - see the keydown handler).
@@ -5497,7 +5522,37 @@ document.getElementById('close').onclick=()=>closeCaptureWindow()
 document.getElementById('resultClose').onclick=document.getElementById('resultDone').onclick=()=>resultPanel.classList.add('hidden')
 document.getElementById('resultCopy').onclick=async()=>{await navigator.clipboard.writeText(resultText.value);document.getElementById('resultCopy').textContent=t('capture.action.copied');setTimeout(()=>document.getElementById('resultCopy').textContent=t('capture.result.copy'),1000)}
 ocrToggleSource.onclick=()=>{if(!activeOcrResult||activeOcrResult.mode!=='translate')return;activeOcrResult.showingSource=!activeOcrResult.showingSource;renderActiveOcrOverlay()}
-ocrPlainText.onclick=()=>{if(!activeOcrResult)return;const translated=activeOcrResult.mode==='translate';resultSource.classList.toggle('hidden',!translated);resultTitle.textContent=translated?t('capture.result.title-translate'):t('capture.result.title-ocr');resultSource.textContent=translated?activeOcrResult.sourceText:'';resultText.value=activeOcrResult.text||'';resultPanel.classList.remove('hidden')}
+function openCaptureParagraph(id) {
+  const review = activeOcrResult?.displayResult?.reviewId
+  if (!review || !window.captureAPI.openParagraphReview) return false
+  void window.captureAPI.openParagraphReview(review, id)
+  return true
+}
+ocrPlainText.onclick=()=>{if(!activeOcrResult||openCaptureParagraph(null))return;const translated=activeOcrResult.mode==='translate';resultSource.classList.toggle('hidden',!translated);resultTitle.textContent=translated?t('capture.result.title-translate'):t('capture.result.title-ocr');resultSource.textContent=translated?activeOcrResult.sourceText:'';resultText.value=activeOcrResult.text||'';resultPanel.classList.remove('hidden')}
+ocrOverlay.addEventListener('dblclick', (event) => {
+  const id = event.target.closest('[data-paragraph-id]')?.dataset.paragraphId
+  if (id) openCaptureParagraph(id)
+})
+ocrOverlay.addEventListener('click', (event) => {
+  const id = event.target.closest('.ocr-paragraph-marker')?.dataset.paragraphId
+  if (id) openCaptureParagraph(id)
+})
+window.captureAPI.onParagraphRevised?.((result) => {
+  if (activeOcrResult?.displayResult?.reviewId !== result.reviewId) return
+  activeOcrResult.displayResult = result
+  activeOcrResult.text = result.text
+  renderActiveOcrOverlay()
+})
+window.captureAPI.onParagraphProgress?.(({ requestId, step, progress }) => {
+  if (processingAction !== 'translate' || requestId !== pendingCaptureTranslation) return
+  showResult('translate', step)
+  loadingText.textContent = t('capture.loading.translate-progress', progress)
+})
+window.captureAPI.onParagraphFocus?.(({ reviewId, paragraphId }) => {
+  if (activeOcrResult?.displayResult?.reviewId !== reviewId) return
+  activeOcrResult.focusedParagraph = paragraphId
+  window.OcrTextOverlay.focusParagraph(ocrOverlay, paragraphId)
+})
 ocrCopyAll.onclick=async()=>{if(!activeOcrResult)return;const text=activeOcrResult.mode==='translate'&&activeOcrResult.showingSource?activeOcrResult.sourceText:activeOcrResult.text;await navigator.clipboard.writeText(text||'');ocrCopyAll.textContent=t('capture.action.copied');setTimeout(()=>ocrCopyAll.textContent=t('capture.ocr.copy-all'),1000)}
 document.getElementById('ocrResultClose').onclick=clearOcrResult
 

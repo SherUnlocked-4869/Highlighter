@@ -134,8 +134,8 @@ async function waitFor(win, expression, timeoutMs = 8000) {
   throw new Error('timeout waiting for ' + expression.slice(0, 120))
 }
 
-async function requestViewExport(win, requestId) {
-  win.webContents.send('pin:view-export-request', { requestId })
+async function requestViewExport(win, requestId, full = false) {
+  win.webContents.send('pin:view-export-request', { requestId, full })
   const started = Date.now()
   while (Date.now() - started < 20000) {
     const found = envelopes.find((entry) => entry.requestId === requestId)
@@ -255,6 +255,7 @@ async function runOcrPhase(win, state, payload) {
   }
   const exported = await requestViewExport(win, state.requestId)
   if (!exported.ok) return { facts, exported: { ok: false, code: exported.code } }
+  if (state.pngPath) fs.writeFileSync(state.pngPath, toBuffer(exported.png))
   const analysis = await analysePng(win, exported.png, spec)
   return {
     facts,
@@ -628,6 +629,78 @@ app.whenReady().then(async () => {
       phase: 'result',
       result: { imageWidth: 400, imageHeight: 6000, text: VERTICAL_TEXT, textBlocks: TRANSLATED_BLOCKS }
     })
+
+    const box = (x, y, w, h) => [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }]
+    const narrow = { text: 'short source', lineId: 'l1', paragraphId: 'p1', box_points: box(12, 24, 120, 20), text_score: 1 }
+    const wide = { text: 'wide source', lineId: 'l2', paragraphId: 'p2', box_points: box(12, 64, 190, 60), text_score: 1 }
+    const full = '七个汉字验收项'
+    const paragraphResult = await runOcrPhase(win, {
+      requestId: 'req-paragraph', pngPath: path.join(path.dirname(OUTPUT_PATH), 'paragraph-view.png')
+    }, {
+      action: 'translate', phase: 'result',
+      result: {
+        imageWidth: 400, imageHeight: 6000, text: full + '\n\n译文可以在框内显示', textBlocks: [narrow, wide],
+        sourceText: narrow.text + '\n\n' + wide.text,
+        paragraphs: [
+          { id: 'p1', orientation: 'horizontal', translation: full, lines: [{ lineId: 'l1' }], quad: { points: narrow.box_points } },
+          { id: 'p2', orientation: 'horizontal', translation: '译文可以在框内显示', lines: [{ lineId: 'l2' }], quad: { points: wide.box_points } }
+        ]
+      }
+    })
+    paragraphResult.fullText = await win.webContents.executeJavaScript(`(() => {
+      document.getElementById('pinPlainText').click()
+      const field = document.getElementById('pinRecognizedText')
+      const value = field.hidden ? null : field.value
+      document.getElementById('pinPlainText').click()
+      return value
+    })()`)
+    paragraphResult.sourceToggle = await win.webContents.executeJavaScript(`(() => {
+      document.getElementById('pinToggleSource').click()
+      return Array.from(document.querySelectorAll('#pinOcrOverlay .ocr-text-block'), (node) => node.textContent)
+    })()`)
+    win.webContents.send('pin:recognition', { action: 'ocr', phase: 'result',
+      result: { imageWidth: 400, imageHeight: 6000, text: narrow.text, textBlocks: [narrow] } })
+    await waitFor(win, 'document.getElementById("pinOcrOverlay").textContent === "short source"', 5000)
+    report.phases.paragraph = paragraphResult
+
+    const stripe = { text: 'Hello from Highlighter', text_score: 1, box_points: box(20, 40, 275, 29) }
+    win.setContentSize(320, 180, false)
+    win.webContents.send('pin:update', {
+      imageBuffer: makePng(320, 180, () => [255, 255, 255]), imageMime: 'image/png',
+      imageDigest: 'a'.repeat(64), longCapture: false, rotation: 0, opacity: 1, zoom: 1
+    })
+    await waitFor(win, 'document.getElementById("pixelImage").width === 320 && !document.getElementById("pixelImage").classList.contains("hidden")')
+    win.webContents.send('pin:recognition', { action: 'annotate', phase: 'result', enterAnnotation: true,
+      result: { imageWidth: 320, imageHeight: 180, text: stripe.text, textBlocks: [stripe] } })
+    await waitFor(win, 'document.body.classList.contains("pin-text-annotation-active")')
+    await win.webContents.executeJavaScript(`(() => {
+      const node = document.querySelector('#pinOcrOverlay .ocr-text-block').firstChild
+      const span = document.createRange()
+      span.setStart(node, 0)
+      span.setEnd(node, 5)
+      const selection = getSelection()
+      selection.removeAllRanges()
+      selection.addRange(span)
+      document.dispatchEvent(new Event('selectionchange'))
+    })()`)
+    await waitFor(win, '!document.getElementById("pinTextAnnotationBar").hidden')
+    await win.webContents.executeJavaScript('document.querySelector("#pinTextAnnotationBar [data-color]").click()')
+    const mark = await waitFor(win, `(() => {
+      const first = document.querySelector('.pt-annotation-wash')
+      if (!first) return null
+      const rect = first.getBoundingClientRect()
+      const image = document.getElementById('pixelImage').getBoundingClientRect()
+      return { x: (rect.x + rect.width / 2 - image.x) * 320 / image.width,
+        y: (rect.y + rect.height / 2 - image.y) * 180 / image.height }
+    })()`)
+    const marked = await requestViewExport(win, 'req-annotation-full', true)
+    if (!marked.ok) throw new Error('Annotation PNG: ' + marked.code)
+    const sampled = await analysePng(win, marked.png, { devicePixelRatio: 1, samples: [[mark.x, mark.y], [2, 2]] })
+    fs.writeFileSync(path.join(path.dirname(OUTPUT_PATH), 'annotated-pin.png'), toBuffer(marked.png))
+    report.phases.annotation = { width: marked.width, height: marked.height, ...sampled }
+    win.setContentSize(400, 422, false)
+    win.webContents.send('pin:update', { imageBuffer: WHITE, imageMime: 'image/png', longCapture: false, rotation: 0, opacity: 1, zoom: 1 })
+    await waitFor(win, 'document.getElementById("pixelImage").width === 400')
 
     // ---- phase D: P2-02 vertical-rl glyph orientation --------------------------------
     // The re-review's counterexample: a single Latin `I` in a 40x180 vertical translation chip

@@ -1,0 +1,16 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0; block-size: 100vh; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+header, main { padding: 12px; }
+header { border-block-end: 1px solid color-mix(in srgb, CanvasText 20%, Canvas); }
+h1 { margin: 0 0 8px; font-size: 1.125rem; }
+main { overflow: auto; overscroll-behavior: contain; }
+article { padding: 10px; margin-block-end: 12px; border: 1px solid color-mix(in srgb, CanvasText 20%, Canvas); border-radius: 6px; }
+article[data-active] { border-color: Highlight; }
+article > p { margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+article > p:first-of-type { font-size: .875rem; line-height: 1.5; }
+article > p:nth-of-type(2) { line-height: 1.6; }
+.actions, #copyActions { display: flex; flex-wrap: wrap; gap: 5px; }
+button { min-inline-size: 24px; min-block-size: 24px; }
+button:focus-visible, textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+textarea { inline-size: 100%; min-block-size: 7rem; resize: vertical; box-sizing: border-box; font: inherit; }
+#status { min-block-size: 1.2em; font-size: .875rem; }

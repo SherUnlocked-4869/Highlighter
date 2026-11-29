@@ -834,7 +834,7 @@ test('N05 wiring: the snapshot store uses the atomic JSON writer, a 10-entry cap
   assert.match(pinDomainSource, /suspendPinWorkspace,/)
   assert.match(pinDomainSource, /resumePinWorkspace,/)
   // Restore reuses the existing create path instead of re-implementing a window.
-  assert.match(pinDomainSource, /const win = createPinWindow\(bytes, snapshotRestoreMeta\(item\.pin\)\)/)
+  assert.match(pinDomainSource, /const win = createPinWindow\(bytes, snapshotRestoreMeta\(item\.pin\), \{/)
   // The pin menu is the snapshot entry point: no tray wiring is added in main.js.
   assert.match(pinDomainSource, /label: t\('pin\.workspace\.menu-label'\)/)
   assert.match(pinDomainSource, /sendToRenderer\(win, 'pin:workspace-name-request'\)/)

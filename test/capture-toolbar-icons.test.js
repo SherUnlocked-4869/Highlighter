@@ -18,6 +18,9 @@ const expectedIcons = [
   'undo', 'redo', 'long-capture', 'qr', 'table', 'ocr', 'translate',
   // P1 (2026-10-18 snow migration §6.2②): image -> Markdown/HTML trigger, directly after
   // the translate button (both turn the picture into text).
+  // 2026-11-29: document recognition and text annotation are independent toolbar entries
+  // right after the recognition group; live pin sits next to the static pin it follows from.
+  'document-recognition', 'text-annotate',
   'doc-convert',
   'record', 'pin', 'live-pin', 'save', 'print',
   // Feature C (plan §6.1): the finished-look panel toggle, directly after export-PDF

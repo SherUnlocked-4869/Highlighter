@@ -5,6 +5,8 @@
 // dependencies stay injected for the same reason: this module never reaches for
 // a global, so node:test can drive it with fakes.
 const { convertImageToDocument } = require('../services/ai-document')
+const { createParagraphTranslation } = require('../services/paragraph-translation')
+const { createParagraphReview } = require('../services/paragraph-review')
 
 function createOcrIpcController({
   getSettings,
@@ -25,37 +27,49 @@ function createOcrIpcController({
     if (!getSettings().plugins.ocr) throw new Error('请先在插件页面启用文本识别')
   }
 
-  async function translateResult(ocrResult, settings, signal) {
+  function makeService(settings) {
+    const provider = resolveAiAssignment(settings, 'ocr-translate')
+    return createParagraphTranslation({
+      translateTexts: (texts, options) => aiClient.translateOcrTextBlocks(
+        provider, texts, 'auto', settings.ai.targetLanguage, { ...options, allowPartial: true }
+      )
+    })
+  }
+  const review = createParagraphReview({ getSettings, makeService })
+
+  async function translateResult(ocrResult, settings, signal, onProgress) {
     const text = ocrResult.text.trim()
     if (!text) throw new Error('未识别到可翻译的文本')
     const textBlocks = (Array.isArray(ocrResult.textBlocks) ? ocrResult.textBlocks : [])
       .filter((block) => String(block?.text || '').trim())
     if (!textBlocks.length) throw new Error('未识别到可定位的翻译文本')
-    const translations = await aiClient.translateOcrTextBlocks(
-      resolveAiAssignment(settings, 'ocr-translate'),
-      textBlocks.map((block) => String(block.text).trim()),
-      'auto',
-      settings.ai.targetLanguage,
-      { signal }
-    )
-    const translatedBlocks = textBlocks.map((block, index) => ({
-      ...block,
-      sourceText: String(block.text).trim(),
-      text: translations[index]
-    }))
-    const translation = translations.join('\n')
-    return {
-      text,
-      translation,
-      ocrResult,
-      translationResult: { ...ocrResult, text: translation, textBlocks: translatedBlocks }
+    function receipt(data) {
+      const translation = data.paragraphs.map((paragraph) => paragraph.translation || paragraph.sourceText).join('\n\n')
+      const originals = data.paragraphs.flatMap((paragraph) => paragraph.lines.map(({ sourceIndex }) => data.blocks[sourceIndex]))
+      const sourceText = data.paragraphs.map((paragraph) => paragraph.lines.map((line) => line.text).join('\n')).join('\n\n')
+      return {
+        text, translation, ocrResult,
+        sourceResult: { ...ocrResult, text: sourceText, textBlocks: originals },
+        translationStatus: data.status,
+        translationResult: { ...ocrResult, text: translation, textBlocks: originals, sourceText,
+          paragraphs: data.paragraphs, failedParagraphIds: data.failedParagraphIds }
+      }
     }
+    const data = await makeService(settings).translate(ocrResult, {
+      signal,
+      onProgress: onProgress && ((step, progress) => onProgress(receipt(step), progress))
+    })
+    signal?.throwIfAborted()
+    if (data.status === 'empty') throw new Error('未识别到可定位的翻译文本')
+    return receipt(data)
   }
 
   return {
     ocrStatus: () => getOcrService().getStatus(),
+    openParagraphReview: review.open,
 
-    recognizePin: async (action, payload, { signal, onTranslating }) => {
+    recognizePin: async (action, payload, { signal, onTranslating, onParagraphProgress, owner, isCurrent }) => {
+      review.clear(owner)
       assertOcrEnabled()
       const settings = getSettings()
       const ocrResult = await recognizeWithPerformance(readImage(payload), {
@@ -68,8 +82,10 @@ function createOcrIpcController({
       if (action === 'ocr') return { phase: 'result', result: ocrResult }
       onTranslating()
       try {
-        const result = await translateResult(ocrResult, settings, signal)
-        return { phase: 'result', result: result.translationResult }
+        const result = await translateResult(ocrResult, settings, signal, onParagraphProgress &&
+          ((step, progress) => onParagraphProgress(step.translationResult, progress)))
+        return { phase: result.translationStatus === 'failed' ? 'translation-failed' : 'result',
+          result: review.bind(owner, result.translationResult, settings.ai.targetLanguage, isCurrent) }
       } catch {
         signal.throwIfAborted()
         return { phase: 'translation-failed', result: ocrResult }
@@ -87,16 +103,34 @@ function createOcrIpcController({
       }, 'capture')
     },
 
-    translate: async (_event, payload) => {
+    translate: async (event, payload) => {
       assertOcrEnabled()
       const buffer = readImage(payload)
       const settings = getSettings()
-      const ocrResult = await recognizeWithPerformance(buffer, {
-        scaleFactor: payload?.scaleFactor,
-        detectAngle: settings.ocr.detectAngle,
-        minConfidence: settings.ocr.minConfidence
-      }, 'capture-translate')
-      return translateResult(ocrResult, settings)
+      const targetLanguage = settings.ai.targetLanguage
+      const controller = new AbortController()
+      review.clear(event?.sender)
+      const cancel = () => controller.abort()
+      event?.sender?.once('destroyed', cancel)
+      try {
+        const ocrResult = await recognizeWithPerformance(buffer, {
+          scaleFactor: payload?.scaleFactor,
+          detectAngle: settings.ocr.detectAngle,
+          minConfidence: settings.ocr.minConfidence
+        }, 'capture-translate')
+        controller.signal.throwIfAborted()
+        if (getSettings().ai.targetLanguage !== targetLanguage) return null
+        const requestId = typeof payload?.requestId === 'string' && /^\d{1,12}$/.test(payload.requestId) ? payload.requestId : ''
+        const result = await translateResult(ocrResult, settings, controller.signal, requestId && ((step, progress) => {
+          if (!event?.sender?.isDestroyed?.() && getSettings().ai.targetLanguage === targetLanguage) {
+            event?.sender?.send?.('ocr:paragraph-progress', { requestId, step, progress })
+          }
+        }))
+        if (getSettings().ai.targetLanguage !== targetLanguage) return null
+        return { ...result, translationResult: review.bind(event?.sender, result.translationResult, targetLanguage) }
+      } finally {
+        event?.sender?.removeListener('destroyed', cancel)
+      }
     },
 
     // Image → Markdown/HTML (2026-10-18 snow migration §6.2②).
@@ -126,6 +160,7 @@ function registerOcrIpc({ ipcMain, controller }) {
   ipcMain.handle('ocr:status', controller.ocrStatus)
   ipcMain.handle('capture:ocr', controller.ocr)
   ipcMain.handle('capture:translate', controller.translate)
+  if (controller.openParagraphReview) ipcMain.handle('ocr:paragraph-open', controller.openParagraphReview)
   ipcMain.handle('capture:convert-image', controller.convertImage)
 }
 

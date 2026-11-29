@@ -2,6 +2,8 @@
 
 const { capabilities } = require('../../../shared/long-capture-limits')
 const { copyExclusive } = require('../../services/long-capture-output')
+const { t } = require('../../services/i18n-bootstrap')
+const { imageDataToBuffer } = require('../../services/image-buffer')
 
 function createLongCaptureDomain(deps) {
   const {
@@ -31,6 +33,20 @@ function createLongCaptureDomain(deps) {
   } = deps
 
   let currentLongCapture = null
+  // The split editor is a normal (non-always-on-top) window owned by this domain:
+  // it needs the same createLocalWindow/path/rootDirectory/dialog collaborators the
+  // long-capture session already holds, and main.js must not grow a second window
+  // factory (it is under a 1205-line ceiling).
+  let currentImageSplit = null
+  // Feature 5: the pin window's right-click split-image entry. The pin domain is
+  // constructed before this one, so the opener is installed here instead of growing
+  // main.js past its line ceiling.
+  if (pinDomain && typeof pinDomain.setImageSplitOpener === 'function') {
+    pinDomain.setImageSplitOpener({
+      open: (payload) => openImageSplitEditor(payload),
+      openFile: () => openImageSplitEditorFromFile()
+    })
+  }
 
   function isTaskActive() {
     return !!currentLongCapture
@@ -202,6 +218,114 @@ function createLongCaptureDomain(deps) {
       closeLongCapture()
       throw error
     }
+  }
+
+  function closeImageSplit() {
+    const state = currentImageSplit
+    if (!state || state.closing) return
+    state.closing = true
+    currentImageSplit = null
+    if (state.window && !state.window.isDestroyed()) state.window.close()
+  }
+
+  function getImageSplitState() {
+    return currentImageSplit
+  }
+
+  function ownsImageSplitWindow(win) {
+    return win != null && win === currentImageSplit?.window
+  }
+
+  // Opens the split editor for one source image. A capture/pin passes the finished
+  // pixels as a buffer/data URL; the "Open PNG" path (history, an oversized long
+  // capture that could only be saved) passes a file path, which the service then
+  // streams block by block instead of decoding the whole image.
+  function openImageSplitEditor({ mode, imageData, filePath, meta } = {}) {
+    let source
+    if (typeof filePath === 'string' && filePath) {
+      const resolved = path.resolve(filePath)
+      if (!fs.existsSync(resolved)) throw new Error('The split-image source file was not found')
+      source = { kind: 'file', filePath: resolved }
+    } else {
+      const buffer = imageDataToBuffer(imageData)
+      if (!buffer.length) throw new Error('The split-image source is empty')
+      source = { kind: 'buffer', buffer: Buffer.from(buffer) }
+    }
+    closeImageSplit()
+    const pagePath = path.join(rootDirectory, 'image-split', 'image-split.html')
+    const win = createLocalWindow(pagePath, {
+      role: 'image-split',
+      width: 1180,
+      height: 820,
+      minWidth: 720,
+      minHeight: 560,
+      show: false,
+      title: t('image-split.title.window'),
+      webPreferences: {
+        preload: path.join(rootDirectory, 'preload-image-split.js')
+      }
+    })
+    const session = {
+      window: win,
+      source,
+      mode: ['smart', 'equal', 'precise'].includes(mode) ? mode : 'smart',
+      meta: meta && typeof meta === 'object' ? { ...meta } : {},
+      baseName: meta && typeof meta.baseName === 'string' && meta.baseName ? meta.baseName : 'Highlighter_split',
+      exportDirectory: '',
+      exportAbort: null,
+      exporting: false,
+      closing: false,
+      info: null
+    }
+    currentImageSplit = session
+    win.on('closed', () => {
+      if (currentImageSplit === session) currentImageSplit = null
+    })
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed()) win.show()
+    })
+    win.loadFile(pagePath).catch((error) => {
+      log('Image split window load failed:', error?.message || error)
+      if (currentImageSplit === session) closeImageSplit()
+    })
+    return { ok: true, mode: session.mode }
+  }
+
+  // "Open PNG": the oversized long-capture branch saves the stitched image and the
+  // split editor then reopens it for precise cuts, without ever creating a pin.
+  async function openImageSplitEditorFromFile() {
+    const settings = getSettings()
+    const result = await dialog.showOpenDialog({
+      title: t('image-split.action.open'),
+      defaultPath: settings?.screenshot?.lastSaveDirectory || settings?.screenshot?.saveDirectory || '',
+      properties: ['openFile'],
+      filters: [{ name: 'PNG / JPEG / WebP / BMP', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] }]
+    })
+    if (!result || result.canceled || !result.filePaths?.[0]) return { canceled: true }
+    return openImageSplitEditor({ filePath: result.filePaths[0], mode: 'precise', meta: { source: 'file' } })
+  }
+
+  // Capture-window entry ("More -> Split image"). The secure IPC facade has already
+  // verified that the sender is the live capture window; the ownership probe here is
+  // the defensive second check for a superseded window.
+  function openImageSplitEditorFromCapture(event, payload = {}) {
+    const captureWindow = typeof event?.sender?.getOwnerBrowserWindow === 'function'
+      ? event.sender.getOwnerBrowserWindow()
+      : null
+    if (captureWindow && captureDomain && typeof captureDomain.ownsWindow === 'function' && !captureDomain.ownsWindow(captureWindow)) {
+      throw new Error('The capture window is no longer available')
+    }
+    const imageData = payload?.imageData ?? payload?.dataUrl ?? payload?.imageBuffer
+    const opened = openImageSplitEditor({
+      mode: payload?.mode,
+      imageData,
+      meta: {
+        source: 'capture',
+        ...(payload?.meta && typeof payload.meta === 'object' ? payload.meta : {})
+      }
+    })
+    if (opened && captureWindow && !captureWindow.isDestroyed()) captureWindow.close()
+    return opened
   }
 
   async function finishLongCapture(action, fast = false) {
@@ -401,6 +525,7 @@ function createLongCaptureDomain(deps) {
   }
 
   async function shutdown() {
+    closeImageSplit()
     const longCapture = currentLongCapture
     if (longCapture?.finishingPromise) {
       await longCapture.finishingPromise.catch((error) => log('Long capture shutdown failed:', error.message))
@@ -414,6 +539,12 @@ function createLongCaptureDomain(deps) {
     ownsControllerWindow,
     ownsOverlayWindow,
     closeLongCapture,
+    openImageSplitEditor,
+    openImageSplitEditorFromFile,
+    openImageSplitEditorFromCapture,
+    getImageSplitState,
+    ownsImageSplitWindow,
+    closeImageSplit,
     createLongCaptureFromSelection,
     finishLongCapture,
     createLongCaptureController,

@@ -15,6 +15,8 @@ const openLink = document.getElementById('openLink')
 const exportExcel = document.getElementById('exportExcel')
 const exportPdf = document.getElementById('exportPdf')
 const copyButton = document.getElementById('copy')
+const documentViewElement = document.getElementById('documentView')
+const documentActionsElement = document.getElementById('documentActions')
 
 // P0-1-T5 (S12): `shared/i18n.js` is a classic script, so its `t`, `setLanguage`
 // and `applyTranslations` bindings are already visible here. They must NOT be
@@ -25,6 +27,12 @@ let tableResult = null
 let qrResult = ''
 let activeUrl = ''
 let loadingKey = 'recognition.status.loading'
+// Document-recognition mode (spec §3 / plan §3.7-§3.8). The view holds the versioned
+// result; this script only owns the window chrome (title, summary, badge) and the
+// language switch. documentLastState is kept so a language switch can re-render the
+// summary from the state that produced it instead of a stale key capture.
+let documentActive = false
+let documentLastState = null
 // The summary line doubles as the status line for an export error, so the keys
 // that produced the current view are kept to restore it after the message.
 let summarySpec = { key: '', params: null }
@@ -57,6 +65,11 @@ function setBadge(text, failed = false) {
 // re-rendered here from the branch that is actually on screen.
 function renderCurrentView() {
   loadingText.textContent = t(loadingKey)
+  if (documentActive) {
+    renderDocumentState(null)
+    if (documentView) documentView.refreshLanguage()
+    return
+  }
   if (!errorView.classList.contains('hidden')) {
     title.textContent = t('recognition.error.title')
     setBadge(t('recognition.error.title'), true)
@@ -72,6 +85,56 @@ function renderCurrentView() {
   }
   // Still loading, or nothing recognized yet: the markup's own header copy.
   title.textContent = t('recognition.header.title')
+}
+
+// Document mode owns the window while active: the OCR/QR views and their buttons are
+// hidden and the footer shows the Markdown actions instead. There is no switching between
+// modes inside one window (the capture entry decides before the window opens).
+function showDocument() {
+  documentActive = true
+  loading.classList.add('hidden')
+  errorView.classList.add('hidden')
+  tableView.classList.add('hidden')
+  qrView.classList.add('hidden')
+  if (documentViewElement) documentViewElement.classList.remove('hidden')
+  actions.classList.remove('hidden')
+  if (documentActionsElement) documentActionsElement.classList.remove('hidden')
+  format.classList.add('hidden')
+  openLink.classList.add('hidden')
+  exportExcel.classList.add('hidden')
+  exportPdf.classList.add('hidden')
+  copyButton.classList.add('hidden')
+  const saveAndOpenButton = document.getElementById('saveAndOpen')
+  if (saveAndOpenButton) saveAndOpenButton.classList.add('hidden')
+  title.textContent = t('recognition.document.title')
+  setBadge(t('recognition.document.badge.vision'))
+}
+
+function renderDocumentState(state) {
+  if (state) documentLastState = state
+  const current = documentLastState
+  title.textContent = t('recognition.document.title')
+  if (!current) {
+    setSummary('recognition.document.status.analyzing')
+    return
+  }
+  if (current.status === 'running') {
+    setBadge(t('recognition.document.badge.vision'))
+    setSummary('recognition.document.status.analyzing')
+    return
+  }
+  if (current.status === 'cancelled') {
+    setBadge(t('recognition.document.status.cancelled'), true)
+    setSummary('recognition.document.status.cancelled')
+    return
+  }
+  const blockCount = Array.isArray(current.blocks) ? current.blocks.length : 0
+  const figureCount = Array.isArray(current.figures) ? current.figures.length : 0
+  const warningCount = Array.isArray(current.warnings) ? current.warnings.length : 0
+  const partial = current.status === 'partial'
+  setBadge(partial ? t('recognition.document.status.partial') : t('recognition.document.badge.vision'), partial)
+  if (warningCount > 0) setSummary('recognition.document.summary.warnings', { blocks: blockCount, figures: figureCount, warnings: warningCount })
+  else setSummary('recognition.document.summary.blocks', { blocks: blockCount, figures: figureCount })
 }
 
 function showError(error) {
@@ -285,6 +348,14 @@ window.recognitionAPI.onInit(async (data) => {
   document.body.classList.toggle('dark', resolvedTheme === 'dark')
   document.documentElement.style.setProperty('--primary', data.mainColor || '#e5a44c')
   try {
+    if (data.type === 'document') {
+      loadingKey = 'recognition.document.status.analyzing'
+      loadingText.textContent = t(loadingKey)
+      showDocument()
+      if (!documentView) throw new Error(t('recognition.document.error.unavailable'))
+      await documentView.mount(data)
+      return
+    }
     if (data.type === 'table') {
       // The title is owned by renderTable() (and by renderCurrentView() for the
       // loading state), so reloading the language mid-flight cannot leave two
@@ -336,6 +407,20 @@ const exportResultBar = window.exportResultBar
       translate: (key, params) => t(key, params),
       getAction: (resultId, action) => window.recognitionAPI.exportAction(resultId, action),
       log: (...args) => console.warn(...args)
+    })
+  : null
+
+// Document view (spec §3 / plan §3.7-§3.8): built once, inert until a document init arrives.
+// It receives the window API, the translator and three callbacks so it never touches the
+// OCR/QR state or the export-result bar directly.
+const documentView = window.recognitionDocument
+  ? window.recognitionDocument.createDocumentView({
+      document,
+      api: window.recognitionAPI,
+      translate: (key, params) => t(key, params),
+      onState: (state) => renderDocumentState(state),
+      onExported: (result) => showExportResult(result),
+      onError: (error) => showTransientError(error)
     })
   : null
 

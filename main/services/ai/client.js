@@ -750,7 +750,7 @@ async function forEachWithConcurrency(items, limit, worker) {
   await Promise.all(runners)
 }
 
-async function translateOcrTextBlocks(provider, texts, sourceLanguage = 'auto', targetLanguage = '中文', { signal } = {}) {
+async function translateOcrTextBlocks(provider, texts, sourceLanguage = 'auto', targetLanguage = '中文', { signal, allowPartial = false, onEntries } = {}) {
   const normalized = (Array.isArray(texts) ? texts : []).map((text) => String(text || '').trim())
   if (!normalized.length || normalized.some((text) => !text)) throw new Error('OCR 文本块为空，无法建立翻译位置对应关系')
   const config = normalizeProviderInput(provider)
@@ -767,28 +767,42 @@ async function translateOcrTextBlocks(provider, texts, sourceLanguage = 'auto', 
     const positions = batch.map((item) => item.index)
     const prompt = buildOcrTranslationIndexedPrompt(positions.map((index) => indexed[index]), sourceLanguage, targetLanguage)
     let output
-    if (isTranslationOnlyModel(config)) {
-      output = await completeChat(provider, [{ role: 'user', content: prompt }], completionOptions)
-    } else {
-      output = await completeChat(provider, [
-        {
-          role: 'system',
-          content: '你是专业 OCR 翻译引擎。严格保持输入数组的条目数量和顺序，只返回指定 JSON，不添加解释。'
-        },
-        { role: 'user', content: prompt }
-      ], completionOptions)
+    try {
+      if (isTranslationOnlyModel(config)) {
+        output = await completeChat(provider, [{ role: 'user', content: prompt }], completionOptions)
+      } else {
+        output = await completeChat(provider, [
+          {
+            role: 'system',
+            content: '你是专业 OCR 翻译引擎。严格保持输入数组的条目数量和顺序，只返回指定 JSON，不添加解释。'
+          },
+          { role: 'user', content: prompt }
+        ], completionOptions)
+      }
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (!allowPartial) throw error
+      onEntries?.(positions.map((index) => [index, undefined]))
+      continue
     }
     const parsed = parseOcrTranslationIndexedOutput(output, positions)
     for (const [index, translation] of parsed) translations[index] = translation
+    if (parsed.size) onEntries?.([...parsed])
     // Only the indices the model dropped are repaired, and they are translated
     // concurrently: one merged line no longer serialises the whole batch.
     const missing = batch.filter((item) => translations[item.index] == null)
     await forEachWithConcurrency(missing, OCR_TRANSLATION_REPAIR_CONCURRENCY, async (item) => {
       signal?.throwIfAborted()
-      const value = String(await translateText(provider, item.text, sourceLanguage, targetLanguage, completionOptions)).trim()
-      if (!value) throw new Error('翻译模型返回了空文本，无法覆盖对应的 OCR 文本块')
-      translations[item.index] = value
+      try {
+        const value = String(await translateText(provider, item.text, sourceLanguage, targetLanguage, completionOptions)).trim()
+        if (!value) throw new Error('翻译模型返回了空文本，无法覆盖对应的 OCR 文本块')
+        translations[item.index] = value
+      } catch (error) {
+        signal?.throwIfAborted()
+        if (!allowPartial) throw error
+      }
     })
+    if (missing.length) onEntries?.(missing.map(({ index }) => [index, translations[index]]))
   }
   return translations
 }

@@ -108,6 +108,12 @@ const GOLDEN = {
   'capture.toolbar.convert-doc': '图片转文档',
   'capture.toolbar.convert-markdown': '转为 Markdown',
   'capture.toolbar.convert-html': '转为 HTML',
+  // Feature 3（需求 §3）：图片转文档菜单内的文档识别入口。
+  'capture.toolbar.document-recognition': '文档识别…',
+  // Feature 5（需求 §5）：贴图按钮二级菜单里的拆图入口。
+  'capture.toolbar.split-image': '拆图…',
+  // Feature 3/4/2：工具栏独立入口（文档识别、文字标注、实时贴图）。
+  'capture.toolbar.text-annotation': '文字标注',
   'capture.toolbar.live-pin': '实时贴图',
   'capture.live.unavailable': '请重新框选未加标注的窗口区域',
   'capture.toolbar.copy': '复制',
@@ -192,6 +198,7 @@ const GOLDEN = {
   'capture.ocr.show-source': '查看原文',
   'capture.ocr.show-translation': '查看译文',
   'capture.ocr.plain-text': '纯文本',
+  'capture.ocr.full-translation': '查看完整译文',
   'capture.ocr.copy-all': '复制全部',
   'capture.ocr.close-tip': '关闭识别结果',
   'capture.ocr.tooltip-source': { source: '原文：${block.sourceText}', params: { text: '${block.sourceText}' } },
@@ -210,6 +217,7 @@ const GOLDEN = {
   'capture.loading.text': '处理中…',
   'capture.loading.ocr': '正在识别文字…',
   'capture.loading.translate': '正在识别并翻译…',
+  'capture.loading.translate-progress': { source: '正在翻译 · ${done}/${total} 段', params: { done: '${done}', total: '${total}' } },
   'capture.input.text': '输入文字',
   'capture.confirm.reset-selection': '重新划选将清除已添加的标注，是否继续？',
   'capture.confirm.long-capture': '进入长截图将忽略当前标注，是否继续？',

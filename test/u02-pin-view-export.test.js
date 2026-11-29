@@ -1340,7 +1340,7 @@ test('preload: the composed PNG travels on the existing pin:context-menu channel
   const editChannels = new Set()
   for (const channel of read('preload-pin.js').matchAll(/ipcRenderer\.(?:send|invoke)\('([^']+)'/g)) editChannels.add(channel[1])
   for (const channel of editChannels) {
-    assert.ok(['pin:context-menu', 'pin:close', 'pin:copy', 'pin:save', 'pin:resize', 'pin:set-opacity', 'pin:rotate', 'pin:move-start', 'pin:move', 'pin:move-end', 'pin:set-click-through', 'pin:ready', 'pin:render-ready', 'pin:export-pdf'].includes(channel), channel)
+    assert.ok(['pin:context-menu', 'pin:close', 'pin:copy', 'pin:save', 'pin:resize', 'pin:set-opacity', 'pin:rotate', 'pin:move-start', 'pin:move', 'pin:move-end', 'pin:set-click-through', 'pin:ready', 'pin:render-ready', 'pin:export-pdf', 'ocr:paragraph-open'].includes(channel), channel)
   }
 })
 

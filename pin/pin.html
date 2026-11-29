@@ -4,15 +4,22 @@
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: file:; media-src 'self' blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'">
 <link rel="stylesheet" href="pin.css">
+<link rel="stylesheet" href="pin-text-annotation.css">
+<link rel="stylesheet" href="../shared/ocr-text-overlay.css">
 <!-- The locale tables and the runtime must load before pin.js (plan §10.3). -->
 <script src="../shared/locales/zh-CN.js"></script>
 <script src="../shared/locales/en-US.js"></script>
 <script src="../shared/locales/zh-TW.js"></script>
 <script src="../shared/locales/capture.js"></script>
+<script src="../shared/locales/paragraph-review.js"></script>
 <script src="../shared/locales/pin.js"></script>
 <script src="../shared/i18n.js"></script>
 <script src="../shared/ocr-text-overlay.js"></script>
+<script src="../shared/locales/pin-text-annotation.js"></script>
 <script src="../shared/locales/live-window.js"></script>
+<script src="../shared/text-annotation.js"></script>
+<script src="../shared/ocr-annotation-regions.js"></script>
+<script src="pin-text-annotation.js"></script>
 <!-- DEV-02: the offscreen current-view compositor. It must load before pin.js (the
      renderer only wires it; all geometry lives in the UMD module for node tests). -->
 <script src="pin-view-export.js"></script>
@@ -29,6 +36,9 @@
 <canvas id="pixelImage" class="pin-surface hidden"></canvas>
 <div id="pinOcrOverlay"></div>
 <div id="pinLiveCropPreview" aria-hidden="true" hidden></div>
+<div id="pinAnnotationScan" tabindex="-1" role="region" data-i18n-aria-label="pin.text-annotation.scan" hidden>
+  <div id="pinAnnotationScanBox" aria-hidden="true"></div>
+</div>
 </div>
 <div id="pinRecognitionStatus" role="status" hidden></div>
 <div id="pinLiveControls" hidden>
@@ -48,6 +58,10 @@
   <button type="button" id="pinCopyText" data-i18n="capture.ocr.copy-all"></button>
   <button type="button" id="pinPlainText" data-i18n="pin.recognition.plain-text"></button>
   <button type="button" id="pinHideResult" data-i18n="pin.recognition.hide"></button>
+  <button type="button" id="pinTextAnnotate" data-i18n="capture.toolbar.text-annotation"></button>
+  <button type="button" id="pinScanAnnotation" data-i18n="pin.text-annotation.scan" hidden></button>
+  <button type="button" id="pinCopyAnnotated" data-i18n="pin.text-annotation.copy-image" hidden></button>
+  <button type="button" id="pinSaveAnnotated" data-i18n="pin.text-annotation.save-image" hidden></button>
 </div>
 <textarea id="pinRecognizedText" readonly hidden data-i18n-aria-label="pin.recognition.plain-text"></textarea>
 <div id="zoomBadge">100%</div>

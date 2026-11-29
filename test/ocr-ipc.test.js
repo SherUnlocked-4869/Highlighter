@@ -1,5 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const { EventEmitter } = require('node:events')
 const { createOcrIpcController } = require('../main/ipc/ocr-ipc')
 
 function createHarness(overrides = {}) {
@@ -65,25 +66,52 @@ test('translate rejects results with no text or no locatable blocks', async () =
   await assert.rejects(() => unlocatable.controller.translate(null, 'bytes'), /未识别到可定位的翻译文本/)
 })
 
-test('translate pairs each source block with its translation and rewrites the result text', async () => {
+test('both screenshot translation routes send one paragraph and preserve reversed input line geometry', async () => {
+  const original = [
+    { text: 'needs more power.', box_points: box(10, 148, 120, 20) },
+    { text: 'It releases it when the grid', box_points: box(10, 124, 190, 20) },
+    { text: 'The battery stores energy.', box_points: box(10, 100, 190, 20) }
+  ]
   const { controller, calls } = createHarness({
     recognize: () => Promise.resolve({
-      text: 'hello',
-      textBlocks: [{ text: 'hello', box: [0, 0, 1, 1] }, { text: ' world ', box: [2, 2, 3, 3] }]
+      text: original.map(({ text }) => text).join('\n'),
+      textBlocks: original
     })
   })
-  const result = await controller.translate(null, { dataUrl: 'bytes', scaleFactor: 1 })
+  const payload = { dataUrl: 'bytes', scaleFactor: 1 }
+  const result = await controller.translate(null, payload)
+  const pin = await controller.recognizePin('translate', payload, { signal: new AbortController().signal, onTranslating() {} })
 
-  assert.deepEqual(calls.translateOcrTextBlocks[0][1], ['hello', 'world'])
+  const sourceText = 'The battery stores energy. It releases it when the grid needs more power.'
+  assert.deepEqual(calls.translateOcrTextBlocks.map((entry) => entry[1]), [[sourceText], [sourceText]])
   assert.equal(calls.translateOcrTextBlocks[0][2], 'auto')
   assert.equal(calls.translateOcrTextBlocks[0][3], '中文')
-  assert.equal(result.text, 'hello')
-  assert.equal(result.translation, '你好\n世界')
-  assert.deepEqual(result.translationResult.textBlocks, [
-    { text: '你好', box: [0, 0, 1, 1], sourceText: 'hello' },
-    { text: '世界', box: [2, 2, 3, 3], sourceText: 'world' }
-  ])
-  assert.equal(result.translationResult.text, '你好\n世界')
+  assert.equal(result.translation, '你好')
+  assert.deepEqual(pin.result, result.translationResult)
+  assert.equal(pin.result.paragraphs.length, 1)
+  assert.equal(pin.result.paragraphs[0].sourceText, sourceText)
+  assert.deepEqual(pin.result.textBlocks.map(({ text, box_points }) => ({ text, box_points })), original.slice().reverse())
+  assert.deepEqual(pin.result.paragraphs[0].lines.map(({ lineId, sourceQuad }) => [lineId, sourceQuad.points[0].y]),
+    [['l3', 100], ['l2', 124], ['l1', 148]])
+})
+
+function box(x, y, width, height) {
+  return [{ x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }]
+}
+
+test('closing the re-edit window cancels its in-flight translation', async () => {
+  const sender = new EventEmitter()
+  const ocrResult = { text: 'source', textBlocks: [{ text: 'source', box_points: box(0, 0, 100, 20) }] }
+  const { controller } = createHarness({
+    recognize: async () => ocrResult,
+    translate: async (_provider, _texts, _source, _target, { signal }) => {
+      sender.emit('destroyed')
+      assert.ok(signal.aborted)
+      return ['late']
+    }
+  })
+  await assert.rejects(controller.translate({ sender }, 'bytes'), { name: 'AbortError' })
+  assert.equal(sender.listenerCount('destroyed'), 0)
 })
 
 test('pin translation returns positioned source text when the provider fails', async () => {
@@ -98,5 +126,8 @@ test('pin translation returns positioned source text when the provider fails', a
     signal, onTranslating: () => { translating = true }
   })
   assert.equal(translating, true)
-  assert.deepEqual(response, { phase: 'translation-failed', result: ocrResult })
+  assert.equal(response.phase, 'translation-failed')
+  assert.equal(response.result.textBlocks[0].text, 'hello')
+  assert.deepEqual(response.result.textBlocks[0].box, ocrResult.textBlocks[0].box)
+  assert.equal(response.result.paragraphs[0].status, 'failed')
 })

@@ -1,0 +1,443 @@
+/*
+ * Document-recognition mode of the recognition result window (spec §3 / plan §3.7-§3.8).
+ *
+ * Layout: source pane 45% / splitter / result pane 55%, both scroll independently. A window
+ * narrower than 720px collapses to the Source / Result tabs (recognition-document.js toggles
+ * data-active-pane). Frames on the source image are 2px and numbered in block order; the
+ * selected block's frame is emphasized. Formula source is 14px monospace at 1.5 line height.
+ */
+
+#documentView {
+  --document-split: 45%;
+  height: 100%;
+  min-height: 0;
+}
+
+.document-view {
+  display: block;
+  height: 100%;
+  min-height: 0;
+}
+
+.document-view.hidden { display: none; }
+
+.document-panes {
+  display: grid;
+  grid-template-columns: var(--document-split) 6px minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+
+.document-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.document-pane-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.document-meta {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* ---------- source pane ---------- */
+
+.document-source-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+  background:
+    linear-gradient(45deg, rgba(128, 128, 128, .07) 25%, transparent 25%) 0 0 / 16px 16px,
+    linear-gradient(-45deg, rgba(128, 128, 128, .07) 25%, transparent 25%) 0 0 / 16px 16px,
+    var(--bg);
+}
+
+.document-source-image {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  margin: 0 auto;
+  user-select: none;
+  -webkit-user-drag: none;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, .25);
+}
+
+.document-source-frames {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.document-frame-box{position:absolute;box-sizing:border-box;border:2px solid var(--primary);pointer-events:none}
+
+/* The overlay is positioned against the stage, not the image, so a frame uses the same
+   percentage origin the JS reads from the image rect: the frames container is sized by JS
+   to the rendered image box. */
+.document-source-frames {
+  position: absolute;
+  pointer-events: none;
+}
+
+.document-frame {
+  position: absolute;
+  border: 1px dashed var(--muted);
+  opacity: .55;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.document-frame[data-type="figure"] {
+  border: 2px solid var(--primary);
+  opacity: .9;
+  background: rgba(229, 164, 76, .08);
+}
+
+.document-frame.is-selected {
+  border-color: var(--ok);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, .35) inset;
+  opacity: 1;
+}
+
+.document-frame-number {
+  position: absolute;
+  top: -16px;
+  left: -1px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 2px;
+  color: var(--bg);
+  background: var(--primary);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.document-frame[data-type="figure"] .document-frame-number { background: var(--primary); }
+.document-frame:not([data-type="figure"]) .document-frame-number { background: var(--muted); }
+
+.document-draw-preview {
+  position: absolute;
+  border: 2px solid var(--ok);
+  background: rgba(107, 195, 138, .12);
+  pointer-events: none;
+}
+
+.document-frame-edit {
+  position: absolute;
+  border: 2px solid var(--ok);
+  background: rgba(107, 195, 138, .08);
+  pointer-events: auto;
+}
+
+.document-frame-handle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--bg);
+  background: var(--ok);
+}
+
+.document-frame-handle[data-handle="nw"] { top: -6px; left: -6px; cursor: nwse-resize; }
+.document-frame-handle[data-handle="ne"] { top: -6px; right: -6px; cursor: nesw-resize; }
+.document-frame-handle[data-handle="sw"] { bottom: -6px; left: -6px; cursor: nesw-resize; }
+.document-frame-handle[data-handle="se"] { bottom: -6px; right: -6px; cursor: nwse-resize; }
+
+.document-source-frames.is-drawing,
+.document-view.is-drawing .document-source-stage { cursor: crosshair; }
+
+/* ---------- splitter + tabs ---------- */
+
+.document-splitter {
+  position: relative;
+  z-index: 2;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: var(--surface);
+  cursor: col-resize;
+}
+
+.document-splitter:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.document-tabs { display: none; gap: 4px; margin-left: auto; }
+
+.document-tabs button {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: .06em;
+  cursor: pointer;
+}
+
+.document-tabs button[aria-selected="true"] {
+  color: var(--bg);
+  border-color: var(--primary);
+  background: var(--primary);
+}
+
+.document-region-select {
+  max-width: 180px;
+  padding: 2px 4px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font: inherit;
+  font-size: 10px;
+}
+
+/* ---------- result pane ---------- */
+
+.document-blocks {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 16px 40px;
+}
+
+.document-block {
+  position: relative;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: var(--surface);
+}
+
+.document-block:hover { border-color: var(--line); }
+.document-block.is-selected { border-color: var(--primary); }
+
+.document-block-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.document-block-type-chip {
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2, rgba(128, 128, 128, .12));
+  color: var(--muted);
+}
+
+.document-block-order {
+  min-width: 24px;
+  color: var(--muted);
+}
+
+.document-block-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  opacity: 0;
+  transition: opacity .12s ease;
+}
+
+.document-block:hover .document-block-controls,
+.document-block:focus-within .document-block-controls,
+.document-block.is-selected .document-block-controls { opacity: 1; }
+
+.document-block-controls button,
+.document-block-controls select,
+.document-figure-actions button,
+.document-formula-actions button,
+.document-region-banner button {
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.document-block-controls button:disabled { opacity: .4; cursor: default; }
+
+.document-block-text {
+  min-height: 1.3em;
+  padding: 2px 4px;
+  border-radius: 3px;
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  outline: none;
+}
+
+.document-block-text:focus { background: rgba(128, 128, 128, .08); }
+.document-block-heading .document-block-text { font-size: 15px; font-weight: 600; }
+.document-block-caption .document-block-text { color: var(--muted); font-size: 12px; }
+
+.document-block-issues {
+  margin-top: 4px;
+  color: var(--warn, var(--muted));
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+/* ---------- formula block ---------- */
+
+.document-formula { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+
+.document-formula-label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.document-formula-source {
+  width: 100%;
+  min-height: 68px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--ink);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.document-formula-source.is-invalid { border-color: var(--danger); }
+.document-formula-preview { overflow: auto; padding: 6px 8px; border: 1px dashed var(--line); border-radius: 3px; }
+.document-formula-error { margin-top: 4px; color: var(--danger); font-family: var(--font-mono); font-size: 10px; }
+.document-formula-source-fallback { margin-top: 4px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 3px; font-family: var(--font-mono); font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+.document-formula-actions { display: flex; gap: 6px; margin-top: 6px; }
+
+/* ---------- figure block ---------- */
+
+.document-figure { margin: 0; }
+
+.document-figure-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 2px;
+  background: var(--bg);
+}
+
+.document-figure.is-original .document-figure-image {
+  max-width: none;
+  cursor: zoom-out;
+}
+
+.document-figure-viewport { max-width: 100%; overflow: auto; }
+
+.document-figure-meta {
+  margin-top: 4px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.document-figure-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+
+.document-figure-pending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--warn, var(--danger));
+  border-radius: 3px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+/* ---------- region error banner ---------- */
+
+.document-region-banner { margin-bottom: 10px; }
+
+.document-region-banner-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--danger);
+  border-radius: 4px;
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.document-region-banner-row + .document-region-banner-row { margin-top: 6px; }
+
+.document-status-line {
+  padding: 24px 16px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-align: center;
+}
+
+/* ---------- footer actions ---------- */
+
+.document-actions { display: flex; gap: 8px; margin-left: auto; }
+.document-actions.hidden { display: none !important; }
+
+/* ---------- narrow window: tabs replace the split layout ---------- */
+
+@media (max-width: 719px) {
+  .document-panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .document-splitter { display: none; }
+  .document-tabs { display: flex; }
+  .document-region-select { margin-left: 8px; }
+
+  .document-panes[data-active-pane="source"] .document-result-pane { display: none; }
+  .document-panes[data-active-pane="result"] .document-source-pane { display: none; }
+
+  .document-formula { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media print {
+  .document-splitter,
+  .document-block-controls,
+  .document-figure-actions,
+  .document-formula-actions,
+  .document-region-banner { display: none !important; }
+}

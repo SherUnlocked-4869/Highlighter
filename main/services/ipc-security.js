@@ -139,9 +139,12 @@ const IPC_SURFACES = Object.freeze([
       'capture:load-document',
       'capture:ocr',
       'capture:translate',
+      'ocr:paragraph-open',
       // P1 (2026-10-18 snow migration §6.2②): screenshot → Markdown/HTML through
       // a vision-capable AI model.
       'capture:convert-image',
+      // Feature 5: open the split-image editor from the capture toolbar's pin menu.
+      'capture:start-split',
       // Feature 2: the capture toolbar's live-pin entry.
       'capture:start-live-pin',
       // Feature A (docs/plans/2026-10-25-snow-apps-feature-development-plan.md §4.2): perform a
@@ -190,11 +193,27 @@ const IPC_SURFACES = Object.freeze([
     listeners: ['long-overlay:ready', 'long-overlay:bounds-changed']
   },
   {
+    // Feature 5 (spec section 5): the split-image editor is a normal window owned by the
+    // long-capture domain. Its channels never accept a path from the renderer: the main
+    // process owns the dialog, the export directory and the image source.
+    role: 'image-split',
+    page: 'image-split/image-split.html',
+    handles: [
+      'image-split:preview',
+      'image-split:profiles',
+      'image-split:ocr-boxes',
+      'image-split:open',
+      'image-split:save-dialog',
+      'image-split:export'
+    ],
+    listeners: ['image-split:ready', 'image-split:cancel', 'image-split:close']
+  },
+  {
     role: 'pin',
     page: 'pin/pin.html',
     // P1 (2026-10-18 snow migration): exporting the already-rendered pin window
     // to PDF is a main-side print of *this window*, so it is an invoke.
-    handles: ['pin:export-pdf'],
+    handles: ['pin:export-pdf', 'ocr:paragraph-open'],
     listeners: [
       'pin:ready',
       'pin:render-ready',
@@ -225,6 +244,20 @@ const IPC_SURFACES = Object.freeze([
       'recognition:export-excel',
       // P0 white-pickup (§0.3 #4): the already-rendered result window -> PDF.
       'recognition:export-pdf',
+      // Feature 3 (spec section 3): document recognition. Every payload is geometry/text
+      // only; the recognizer owns the source image, the crops and the output files.
+      'recognition:document-run',
+      'recognition:document-retry',
+      'recognition:document-figure-frame',
+      'recognition:document-insert-figure',
+      'recognition:document-replace-figure',
+      'recognition:document-formula',
+      'recognition:document-block',
+      'recognition:document-move-block',
+      'recognition:document-cancel',
+      'recognition:document-export',
+      'recognition:document-copy-figure',
+      'recognition:document-save-figure',
       // Feature A (plan §4.1): the result bar's open / copy-address / open-folder actions. Same
       // resultId-addressed contract as the capture window, so a result window cannot name a path.
       'export:perform-action'

@@ -8,6 +8,7 @@ const sourceDirectories = [
   'capture',
   'clipboard',
   'config',
+  'image-split',
   'long-capture',
   'main',
   'pin',

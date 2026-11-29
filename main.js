@@ -460,6 +460,7 @@ function authorizeIpcRole(role, win) {
   if (role === 'long-capture') return longCaptureDomain?.ownsControllerWindow(win) === true
   if (role === 'long-overlay') return longCaptureDomain?.ownsOverlayWindow(win) === true
   if (role === 'pin') return pinDomain?.ownsWindow(win) === true
+  if (role === 'image-split') return longCaptureDomain?.ownsImageSplitWindow(win) === true
   if (role === 'recognition') return recognitionDomain?.ownsWindow(win) === true
   if (role === 'clipboard') return clipboardDomain?.ownsWindow(win) === true
   if (role === 'search') return searchDomain?.ownsWindow(win) === true
@@ -559,7 +560,7 @@ const ocrController = createOcrIpcController({
 })
 
 pinDomain = createPinDomain({
-  app, BrowserWindow,
+  app, BrowserWindow, openOcrSettings: () => createMainWindow('settings-general'),
   clipboard,
   nativeImage,
   screen,
@@ -567,7 +568,7 @@ pinDomain = createPinDomain({
   path,
   rootDirectory: __dirname,
   createLocalWindow,
-  getSettings,
+  getSettings, getDataRoot: () => activePaths?.root || app.getPath('userData'),
   saveImageBuffer: (buffer) => saveImageBuffer(buffer),
   createRecognitionWindow: (...args) => recognitionDomain.createRecognitionWindow(...args),
   getCreateCaptureWindow: () => (...args) => captureDomain.createCaptureWindow(...args),

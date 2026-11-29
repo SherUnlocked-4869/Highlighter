@@ -1,6 +1,26 @@
 'use strict'
 
 ;(function () {
+  const overlayBlocks = new WeakMap()
+  const paragraphGeometry = new WeakMap()
+
+  function fitParagraphText(element, vertical) {
+    const range = document.createRange()
+    range.selectNodeContents(element)
+    for (const size of [15, 14, 13]) {
+      element.style.fontSize = `${size / 16}rem`
+      element.style.lineHeight = '1.45'
+      const lineHeight = parseFloat(getComputedStyle(element).lineHeight)
+      if (lineHeight + 8 > (vertical ? element.clientWidth : element.clientHeight) ||
+          element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight) continue
+      const bounds = element.getBoundingClientRect()
+      const rects = Array.from(range.getClientRects()).filter(({ width, height }) => width > 0 && height > 0)
+      if (rects.length && rects.every((rect) => rect.left >= bounds.left - .25 && rect.top >= bounds.top - .25 &&
+          rect.right <= bounds.right + .25 && rect.bottom <= bounds.bottom + .25)) return true
+    }
+    return false
+  }
+
   function fitOverlayText(element, height, initialSize, vertical) {
     const applySize = (size) => {
       element.style.fontSize = `${size}px`
@@ -18,34 +38,38 @@
     applySize(lower)
   }
 
-  function renderBlocks(host, result, { width, height, translated, minConfidence = .3, t }) {
+  function renderBlocks(host, result, { width, height, translated, minConfidence = .3, markerTop = 0, t }) {
     host.replaceChildren()
+    const visibleBlocks = []
+    overlayBlocks.set(host, visibleBlocks)
+    paragraphGeometry.delete(host)
     if (!result || !Array.isArray(result.textBlocks) || !width || !height) return 0
     const scaleX = width / Math.max(1, result.imageWidth || 1)
     const scaleY = height / Math.max(1, result.imageHeight || 1)
-    let visibleCount = 0
-    for (let blockIndex = 0; blockIndex < result.textBlocks.length; blockIndex++) {
-      const block = result.textBlocks[blockIndex]
+    if (result.reviewId && Array.isArray(result.paragraphs)) paragraphGeometry.set(host, { paragraphs: result.paragraphs, scaleX, scaleY })
+    function appendBlock(block, isTranslation, paragraph) {
       if (!block?.text || !Array.isArray(block.box_points) || block.box_points.length < 4 ||
-          Number(block.text_score) < minConfidence) continue
+          Number(block.text_score) < minConfidence) return false
       const points = block.box_points.map((point) => ({ x: Number(point?.x) * scaleX, y: Number(point?.y) * scaleY }))
-      if (points.some((point) => !Number.isFinite(point.x) || !Number.isFinite(point.y))) continue
+      if (points.some((point) => !Number.isFinite(point.x) || !Number.isFinite(point.y))) return false
       const edgeX = points[1].x - points[0].x
       const edgeY = points[1].y - points[0].y
       const blockWidth = Math.hypot(edgeX, edgeY)
       const blockHeight = Math.hypot(points[3].x - points[0].x, points[3].y - points[0].y)
-      if (blockWidth < 2 || blockHeight < 2) continue
+      if (blockWidth < 2 || blockHeight < 2) return false
       const centerX = points.reduce((sum, point) => sum + point.x, 0) / points.length
       const centerY = points.reduce((sum, point) => sum + point.y, 0) / points.length
       const angle = Math.atan2(edgeY, edgeX) * 180 / Math.PI
-      const vertical = blockHeight > blockWidth * 1.5
+      const vertical = paragraph ? paragraph.orientation === 'vertical' : blockHeight > blockWidth * 1.5
       const element = document.createElement('div')
-      element.className = `ocr-text-block${vertical ? ' vertical' : ''}${translated ? ' translation' : ''}`
+      element.className = `ocr-text-block${vertical ? ' vertical' : ''}${isTranslation ? ' translation' : ''}`
       element.textContent = block.text
       // P2-04: keep the source array index on the rendered node so the offscreen export can
       // pair its measured layout with the exact block the plan will iterate.
-      element.dataset.blockIndex = String(blockIndex)
-      element.title = translated && block.sourceText
+      element.dataset.blockIndex = String(visibleBlocks.length)
+      if (block.lineId) element.dataset.lineId = block.lineId
+      if (block.paragraphId) element.dataset.paragraphId = block.paragraphId
+      element.title = isTranslation && block.sourceText
         ? t('capture.ocr.tooltip-source', { text: block.sourceText })
         : t('capture.ocr.tooltip-confidence', { value: Math.round(Number(block.text_score) * 100) })
       element.style.left = `${centerX - blockWidth / 2}px`
@@ -56,14 +80,56 @@
       element.addEventListener('pointerdown', (event) => event.stopPropagation())
       host.appendChild(element)
       const initialSize = Math.max(9, Math.min(36, (vertical ? blockWidth : blockHeight) * .72))
-      if (translated) fitOverlayText(element, blockHeight, initialSize, vertical)
+      if (paragraph) {
+        Object.assign(element.style, { boxSizing: 'border-box', padding: '4px', textAlign: 'start' })
+        if (!fitParagraphText(element, vertical)) {
+          element.remove()
+          return false
+        }
+      } else if (isTranslation) fitOverlayText(element, blockHeight, initialSize, vertical)
       else {
         element.style.fontSize = `${initialSize}px`
         element.style.lineHeight = `${Math.max(10, blockHeight)}px`
       }
-      visibleCount++
+      visibleBlocks.push({ ...block, overlayTranslated: isTranslation })
+      return true
     }
-    return visibleCount
+    if (translated && Array.isArray(result.paragraphs)) {
+      const originals = new Map(result.textBlocks.map((block) => [block.lineId, block]))
+      for (const paragraph of result.paragraphs) {
+        if (paragraph.translation && paragraph.quad && appendBlock({
+          text: paragraph.translation, sourceText: paragraph.sourceText, box_points: paragraph.quad.points,
+          paragraphId: paragraph.id, text_score: 1
+        }, true, paragraph)) continue
+        for (const { lineId } of paragraph.lines) appendBlock(originals.get(lineId), false)
+      }
+    } else {
+      for (const block of result.textBlocks) appendBlock(block, translated)
+    }
+    if (result.reviewId && Array.isArray(result.paragraphs)) {
+      const firstBlocks = new Map()
+      for (const child of host.children) {
+        const id = child.dataset.paragraphId
+        if (id && !firstBlocks.has(id)) firstBlocks.set(id, child)
+      }
+      for (const [index, paragraph] of result.paragraphs.entries()) {
+        const block = firstBlocks.get(paragraph.id)
+        if (!block) continue
+        const marker = document.createElement('button')
+        marker.type = 'button'
+        marker.className = 'ocr-paragraph-marker'
+        marker.dataset.paragraphId = paragraph.id
+        marker.dataset.paragraphMarker = 'true'
+        marker.textContent = String(index + 1)
+        marker.title = t('recognition.paragraph.open', { number: index + 1 })
+        marker.setAttribute('aria-label', marker.title)
+        marker.style.left = `${Math.max(0, Math.min(width - 24, block.offsetLeft - 26))}px`
+        marker.style.top = `${Math.max(0, Math.min(height - 24, Math.max(markerTop, block.offsetTop)))}px`
+        marker.addEventListener('pointerdown', (event) => event.stopPropagation())
+        host.appendChild(marker)
+      }
+    }
+    return visibleBlocks.length
   }
 
   // -------------------------------------------------------------------------
@@ -575,8 +641,9 @@
     if (!host || !host.children) return []
     const rotation = containerRotation(host)
     const elements = []
-    for (let index = 0; index < host.children.length && index < MAX_LAYOUT_BLOCKS; index += 1) {
-      elements.push(host.children[index])
+    for (const element of host.children) {
+      if (elements.length >= MAX_LAYOUT_BLOCKS) break
+      if (!element.dataset?.paragraphMarker && !element.dataset?.paragraphLine) elements.push(element)
     }
     // Measure without the per-block CSS rotation; restoring happens before the browser can
     // paint again (synchronous task), so the visible overlay never flickers.
@@ -612,6 +679,32 @@
   }
 
   window.OcrTextOverlay = {
+    focusParagraph: (host, id) => {
+      for (const old of host.querySelectorAll('[data-paragraph-line]')) old.remove()
+      for (const element of host.querySelectorAll('[data-paragraph-id]')) {
+        if (id && element.dataset.paragraphId === id) element.style.outline = '2px solid #1686e5'
+        else element.style.removeProperty('outline')
+      }
+      const geometry = paragraphGeometry.get(host)
+      const paragraph = geometry?.paragraphs.find((item) => item.id === id)
+      if (!paragraph) return
+      for (const { sourceQuad } of paragraph.lines) {
+        if (!sourceQuad?.points || sourceQuad.points.length !== 4) continue
+        const points = sourceQuad.points.map(({ x, y }) => ({ x: x * geometry.scaleX, y: y * geometry.scaleY }))
+        const [topLeft, topRight, , bottomLeft] = points
+        const width = Math.hypot(topRight.x - topLeft.x, topRight.y - topLeft.y)
+        const height = Math.hypot(bottomLeft.x - topLeft.x, bottomLeft.y - topLeft.y)
+        const x = points.reduce((sum, point) => sum + point.x, 0) / 4 - width / 2
+        const y = points.reduce((sum, point) => sum + point.y, 0) / 4 - height / 2
+        const angle = Math.atan2(topRight.y - topLeft.y, topRight.x - topLeft.x)
+        const border = document.createElement('span')
+        border.className = 'ocr-paragraph-line'
+        border.dataset.paragraphLine = 'true'
+        Object.assign(border.style, { left: `${x}px`, top: `${y}px`, width: `${width}px`, height: `${height}px`, transform: `rotate(${angle}rad)` })
+        host.appendChild(border)
+      }
+    },
+    visibleBlocks: (host) => overlayBlocks.get(host) || [],
     renderBlocks,
     measureLayout,
     verticalTextIsSideways,

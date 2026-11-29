@@ -10,11 +10,13 @@
   <title data-i18n="recognition.title.window">Recognition result</title>
   <link rel="stylesheet" href="../shared/tokens.css">
   <link rel="stylesheet" href="recognition.css">
+  <link rel="stylesheet" href="recognition-document.css">
   <!-- The locale tables and the runtime must load before recognition.js. -->
   <script src="../shared/locales/zh-CN.js"></script>
   <script src="../shared/locales/en-US.js"></script>
   <script src="../shared/locales/zh-TW.js"></script>
   <script src="../shared/locales/recognition.js"></script>
+  <script src="../shared/locales/document-recognition.js"></script>
   <script src="../shared/i18n.js"></script>
 </head>
 <body>
@@ -32,6 +34,37 @@
     <div id="error" class="error hidden"><strong data-i18n="recognition.error.title">Recognition failed</strong><p id="errorText"></p></div>
     <div id="tableView" class="table-view hidden"><table id="table"></table></div>
     <div id="qrView" class="qr-view hidden"><textarea id="qrText" readonly data-i18n-aria-label="recognition.qr.content-label" aria-label="QR-code content"></textarea></div>
+
+    <!-- Document recognition (spec §3 / plan §3.7-§3.8): source pane 45% / result pane 55%,
+         2px numbered frames on the source image, narrow windows switch to tabs. The view is
+         rendered by recognition-document.js from the versioned result. -->
+    <section id="documentView" class="document-view hidden" aria-live="polite">
+      <div class="document-panes" id="documentPanes">
+        <div class="document-pane document-source-pane" id="documentSourcePane">
+          <div class="document-pane-head">
+            <span data-i18n="recognition.document.source.label">Source</span>
+            <select id="documentRegionSelect" class="document-region-select hidden" data-i18n-aria-label="recognition.document.source.region-label" aria-label="Selection"></select>
+            <span id="documentSourceSize" class="document-meta"></span>
+          </div>
+          <div class="document-source-stage" id="documentSourceStage">
+            <img id="documentSourceImage" class="document-source-image" alt="" draggable="false" data-i18n-aria-label="recognition.document.source.image-label">
+            <div id="documentSourceFrames" class="document-source-frames"></div>
+          </div>
+        </div>
+        <div class="document-splitter" id="documentSplitter" role="separator" aria-orientation="vertical" tabindex="0"></div>
+        <div class="document-pane document-result-pane" id="documentResultPane">
+          <div class="document-pane-head">
+            <span data-i18n="recognition.document.result.label">Recognized content</span>
+            <div class="document-tabs" id="documentTabs" role="tablist">
+              <button type="button" role="tab" data-document-tab="source" data-i18n="recognition.document.tab.source">Source</button>
+              <button type="button" role="tab" data-document-tab="result" data-i18n="recognition.document.tab.result">Result</button>
+            </div>
+            <span id="documentResultMeta" class="document-meta"></span>
+          </div>
+          <div id="documentBlocks" class="document-blocks" role="list"></div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer id="actions" class="actions hidden">
@@ -49,11 +82,21 @@
     <!-- Both result kinds: the rendered window is printed as-is. -->
     <button id="exportPdf" class="hidden" data-i18n="recognition.action.export-pdf" data-i18n-title="recognition.action.export-pdf">Export PDF</button>
     <button id="copy" class="primary" data-i18n="recognition.action.copy">Copy</button>
+    <!-- Document-recognition actions own the footer in that mode; recognition.js hides the
+         OCR/QR buttons above and shows this group instead. -->
+    <div id="documentActions" class="document-actions hidden">
+      <button id="documentCopyMarkdown" type="button" data-i18n="recognition.document.action.copy-markdown">Copy Markdown</button>
+      <button id="documentExportMarkdown" type="button" class="primary" data-i18n="recognition.document.action.export-markdown">Export Markdown</button>
+    </div>
   </footer>
 
   <script src="../node_modules/jsqr/dist/jsQR.js"></script>
   <!-- Feature A (plan §4.3/A3): the export result bar, shared with the capture window. -->
   <script src="../capture/export-result-bar.js"></script>
+  <!-- Document mode: shared pure logic (coordinate mapping, Markdown, LaTeX) then the view. -->
+  <script src="../shared/latex-mathml.js"></script>
+  <script src="../shared/document-recognition.js"></script>
+  <script src="recognition-document.js"></script>
   <script src="recognition.js"></script>
 </body>
 </html>

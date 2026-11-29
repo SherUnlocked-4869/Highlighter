@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: file:; media-src 'self' blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'self'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title data-i18n="image-split.title.window">Highlighter split image</title>
+  <link rel="stylesheet" href="../shared/tokens.css">
+  <link rel="stylesheet" href="image-split.css">
+  <!-- Locale tables and the i18n runtime must load before image-split.js. -->
+  <script src="../shared/locales/zh-CN.js"></script>
+  <script src="../shared/locales/en-US.js"></script>
+  <script src="../shared/locales/zh-TW.js"></script>
+  <script src="../shared/locales/image-split.js"></script>
+  <script src="../shared/i18n.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="toolbar">
+      <div class="brand">
+        <strong data-i18n="image-split.header.title">Split image</strong>
+        <span id="imageSize" class="meta"></span>
+      </div>
+      <div class="modes" role="tablist" data-i18n-aria-label="image-split.mode.label" aria-label="Mode">
+        <button type="button" data-mode="smart" class="active" data-i18n="image-split.mode.smart">Smart</button>
+        <button type="button" data-mode="equal" data-i18n="image-split.mode.equal">Equal</button>
+        <button type="button" data-mode="precise" data-i18n="image-split.mode.precise">Precise</button>
+      </div>
+      <div class="toolbar-actions">
+        <button type="button" id="open" data-i18n-title="image-split.action.open" title="Open PNG" data-i18n="image-split.action.open">Open PNG</button>
+        <button type="button" id="fit" data-i18n-title="image-split.action.fit" title="Fit window" data-i18n="image-split.action.fit">Fit window</button>
+        <button type="button" id="actualSize" data-i18n-title="image-split.action.actual-size" title="100%" data-i18n="image-split.action.actual-size">100%</button>
+        <button type="button" id="close" class="icon" data-i18n-title="image-split.header.close" title="Close the split editor" aria-label="Close">×</button>
+      </div>
+    </header>
+
+    <div class="body">
+      <main class="canvas-area" id="canvasArea">
+        <div class="corner"><span data-i18n="image-split.ruler.x">X</span><span data-i18n="image-split.ruler.y">Y</span></div>
+        <canvas id="rulerTop" class="ruler ruler-top" aria-hidden="true"></canvas>
+        <canvas id="rulerLeft" class="ruler ruler-left" aria-hidden="true"></canvas>
+        <div class="viewport" id="viewport">
+          <canvas id="canvas" tabindex="0" aria-label="Split preview"></canvas>
+          <div id="empty" class="empty" hidden><span data-i18n="image-split.empty.no-image">No image to edit</span></div>
+        </div>
+      </main>
+
+      <aside class="side">
+        <section class="group">
+          <h3 data-i18n="image-split.axis.label">Split direction</h3>
+          <div class="axis-buttons" role="group">
+            <button type="button" data-axis="vertical" data-i18n-title="image-split.axis.vertical" title="Vertical split"><span data-i18n="image-split.axis.vertical-short">Vertical</span></button>
+            <button type="button" data-axis="horizontal" data-i18n-title="image-split.axis.horizontal" title="Horizontal split"><span data-i18n="image-split.axis.horizontal-short">Horizontal</span></button>
+            <button type="button" data-axis="grid" data-i18n-title="image-split.axis.grid" title="Grid"><span data-i18n="image-split.axis.grid-short">Grid</span></button>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3 data-i18n="image-split.params.label">Parameters</h3>
+          <label class="field"><span data-i18n="image-split.params.count">Blocks</span><input id="count" type="number" min="1" max="100" step="1" value="3"></label>
+          <p class="hint" data-i18n="image-split.params.count-hint">Remainder pixels go to the first blocks</p>
+          <label class="field"><span data-i18n="image-split.params.unit">Unit</span>
+            <select id="unit">
+              <option value="pixels" data-i18n="image-split.params.unit-pixels">Pixels</option>
+              <option value="percent" data-i18n="image-split.params.unit-percent">Percent</option>
+            </select>
+          </label>
+          <label class="field"><span data-i18n="image-split.params.step">Step</span><input id="step" type="number" min="1" step="1" value="300"></label>
+          <p class="hint" data-i18n="image-split.params.smart-hint">Smart mode prefers paragraph gaps</p>
+        </section>
+
+        <section class="group">
+          <h3 data-i18n="image-split.params.position">Cut coordinate</h3>
+          <label class="field"><input id="position" type="number" min="1" step="1" inputmode="numeric"></label>
+          <button type="button" id="applyPosition" data-i18n="image-split.params.apply">Apply</button>
+          <p class="hint" data-i18n="image-split.params.position-hint">Source pixels</p>
+        </section>
+
+        <section class="group actions">
+          <button type="button" id="undo" data-i18n="image-split.action.undo">Undo</button>
+          <button type="button" id="redo" data-i18n="image-split.action.redo">Redo</button>
+          <button type="button" id="reset" data-i18n="image-split.action.reset">Reset</button>
+          <button type="button" id="restoreEqual" data-i18n="image-split.action.restore-equal">Restore equal split</button>
+          <button type="button" id="adopt" data-i18n="image-split.action.adopt">Adopt this line</button>
+          <button type="button" id="toggleBoxes" aria-pressed="false" data-i18n="image-split.action.show-boxes">Show text boxes</button>
+        </section>
+
+        <section class="group warnings-group">
+          <h3 data-i18n="image-split.warning.pending">Needs confirmation</h3>
+          <ul id="warnings" class="warnings"></ul>
+        </section>
+
+        <p id="status" class="status" data-i18n="image-split.status.loading">Loading the image…</p>
+      </aside>
+    </div>
+
+    <footer class="statusbar">
+      <label class="select-all"><input id="selectAll" type="checkbox" checked> <span data-i18n="image-split.selection.all">Select all</span></label>
+      <span id="selectedCount" class="selection-count"></span>
+      <span class="format"><span data-i18n="image-split.format.label">Format</span><strong id="format">PNG</strong></span>
+      <div class="progress" data-i18n-title="image-split.progress.label" title="Export progress"><div id="progressBar" class="progress-bar"></div></div>
+      <span id="progressText" class="progress-text"></span>
+      <button type="button" id="export" class="primary" data-i18n="image-split.action.export">Export PNG</button>
+    </footer>
+  </div>
+
+  <div id="modeConfirm" class="modal" hidden>
+    <div class="modal-card">
+      <p data-i18n="image-split.mode-confirm.message">Switching modes recomputes the cuts and drops your hand adjustments.</p>
+      <div class="modal-actions">
+        <button type="button" id="modeKeep" data-i18n="image-split.mode-confirm.keep">Keep current layout</button>
+        <button type="button" id="modeRecompute" class="primary" data-i18n="image-split.mode-confirm.recompute">Recompute with the new mode</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="../shared/image-split.js"></script>
+  <script src="image-split.js"></script>
+</body>
+</html>

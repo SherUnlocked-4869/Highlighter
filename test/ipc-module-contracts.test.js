@@ -111,6 +111,7 @@ test('capture IPC module owns capture, long-capture, and recognition channels', 
       'pinReannotate',
       'startLivePin',
       'openRecognition',
+      'startSplit',
       'recordHistory',
       'exportPdf',
       'longReady',
@@ -127,7 +128,19 @@ test('capture IPC module owns capture, long-capture, and recognition channels', 
       'recognitionCopy',
       'recognitionExportExcel',
       'recognitionExportPdf',
-      'recognitionClose'
+      'recognitionClose',
+      'recognitionDocumentRun',
+      'recognitionDocumentRetry',
+      'recognitionDocumentFigureFrame',
+      'recognitionDocumentInsertFigure',
+      'recognitionDocumentReplaceFigure',
+      'recognitionDocumentFormula',
+      'recognitionDocumentBlock',
+      'recognitionDocumentMoveBlock',
+      'recognitionDocumentCancel',
+      'recognitionDocumentExport',
+      'recognitionDocumentCopyFigure',
+      'recognitionDocumentSaveFigure'
     ])
   })
 
@@ -155,6 +168,8 @@ test('capture IPC module owns capture, long-capture, and recognition channels', 
     // Feature 2: capture toolbar live-pin entry.
     'capture:start-live-pin',
     'capture:open-recognition',
+    // Feature 5：截图工具栏的拆图入口（handler 由 createImageSplitCaptureEntry 提供）。
+    'capture:start-split',
     'capture:record-history',
     'capture:export-pdf',
     // 批次 1（docs/plans/2026-10-25-history-reedit-batch0-contracts.md §12）：可编辑文档的
@@ -170,7 +185,20 @@ test('capture IPC module owns capture, long-capture, and recognition channels', 
     'recognition:table',
     'recognition:copy',
     'recognition:export-excel',
-    'recognition:export-pdf'
+    'recognition:export-pdf',
+    // Feature 3：文档识别（需求 §3）的 12 个通道。
+    'recognition:document-run',
+    'recognition:document-retry',
+    'recognition:document-figure-frame',
+    'recognition:document-insert-figure',
+    'recognition:document-replace-figure',
+    'recognition:document-formula',
+    'recognition:document-block',
+    'recognition:document-move-block',
+    'recognition:document-cancel',
+    'recognition:document-export',
+    'recognition:document-copy-figure',
+    'recognition:document-save-figure'
   ])
 })
 

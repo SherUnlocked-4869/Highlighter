@@ -386,7 +386,7 @@ test('the combined path rides the existing capture:pin channel end to end', () =
 test('every pin.* key the two main-process domains render exists in all three tables', () => {
   const tables = {}
   globalThis.__LOCALES = {}
-  for (const name of ['zh-CN.js', 'en-US.js', 'zh-TW.js', 'capture.js', 'pin.js', 'live-window.js']) {
+  for (const name of ['zh-CN.js', 'en-US.js', 'zh-TW.js', 'capture.js', 'pin.js', 'live-window.js', 'pin-text-annotation.js']) {
     const file = path.join(root, 'shared/locales', name)
     delete require.cache[require.resolve(file)]
     require(file)

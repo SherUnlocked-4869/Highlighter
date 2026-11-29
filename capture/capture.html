@@ -7,6 +7,7 @@
   <title data-i18n="capture.window.title"></title>
   <link rel="stylesheet" href="../shared/tokens.css">
   <link rel="stylesheet" href="capture.css">
+  <link rel="stylesheet" href="../shared/ocr-text-overlay.css">
 </head>
 <body>
   <canvas id="backgroundStage"></canvas>
@@ -163,6 +164,10 @@
       <button id="table" data-i18n-title="capture.toolbar.table" data-i18n-aria-label="capture.toolbar.table"><span class="toolbar-icon" style="--icon:url('icons/table.svg')" aria-hidden="true"></span></button>
       <button id="ocr" data-i18n-title="capture.toolbar.ocr" data-i18n-aria-label="capture.toolbar.ocr"><span class="toolbar-icon" style="--icon:url('icons/ocr.svg')" aria-hidden="true"></span></button>
       <button id="translate" data-i18n-title="capture.toolbar.translate" data-i18n-aria-label="capture.toolbar.translate"><span class="toolbar-icon" style="--icon:url('icons/translate.svg')" aria-hidden="true"></span></button>
+      <!-- Feature 3 (spec section 3): document recognition is its own toolbar entry. -->
+      <button id="documentRecognition" data-i18n-title="capture.toolbar.document-recognition" data-i18n-aria-label="capture.toolbar.document-recognition"><span class="toolbar-icon" style="--icon:url('icons/document-recognition.svg')" aria-hidden="true"></span></button>
+      <!-- Feature 4 (spec section 4): one click runs OCR and enters text annotation. -->
+      <button id="textAnnotate" data-i18n-title="capture.toolbar.text-annotation" data-i18n-aria-label="capture.toolbar.text-annotation"><span class="toolbar-icon" style="--icon:url('icons/text-annotate.svg')" aria-hidden="true"></span></button>
       <!-- P1 (2026-10-18 snow migration section 6.2 item 2): screenshot -> Markdown/HTML through a
            vision-capable AI model. The control is a small popover so one strip button
            covers both formats without a second icon. -->
@@ -188,6 +193,7 @@
         <div id="pinMenu" class="color-palette doc-convert-menu hidden" role="menu">
           <button id="pinOnly" type="button" role="menuitem" data-pin-action="pin"></button>
           <button id="pinAndCopy" type="button" role="menuitem" data-pin-action="pin-copy"></button>
+          <button id="splitImage" type="button" role="menuitem" data-i18n="capture.toolbar.split-image"></button>
         </div>
       </div>
       <!-- Feature 2 (spec section 2): pin the selected region to its source window. -->
@@ -342,6 +348,7 @@
   <script src="../shared/locales/en-US.js"></script>
   <script src="../shared/locales/zh-TW.js"></script>
   <script src="../shared/locales/capture.js"></script>
+  <script src="../shared/locales/paragraph-review.js"></script>
   <script src="../shared/locales/live-window.js"></script>
   <!-- B03: the capture overlay now names the pin action's outputs, and those strings are
        the pin domain's (the pin window's own context menu shows the same actions). Loading

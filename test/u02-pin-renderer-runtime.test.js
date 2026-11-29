@@ -239,6 +239,22 @@ test('pin renderer runtime: visible-rect export, real-diff parity and measured O
   assert.ok(translated.facts.blocks[0].layout.lines.length >= 2)
   assert.ok(translated.facts.blocks[1].layout.lines.length >= 2)
 
+  const paragraph = report.phases.paragraph
+  assert.equal(paragraph.exported.ok, true)
+  assert.deepEqual(paragraph.facts.blocks.map(({ text }) => text), ['short source', '译文可以在框内显示'])
+  assert.deepEqual(paragraph.sourceToggle, ['short source', 'wide source'])
+  assert.equal(paragraph.fullText, '七个汉字验收项\n\n译文可以在框内显示')
+  assertOcrPhase(paragraph, [
+    { lines: 1, ink: 'present', vertical: false },
+    { lines: 1, ink: 'present', vertical: false }
+  ])
+  const annotation = report.phases.annotation
+  assert.deepEqual([annotation.width, annotation.height], [320, 180])
+  annotation.samples[0].rgba.slice(0, 3).forEach((value, channel) => {
+    assert.ok(Math.abs(value - [255, 240, 194][channel]) <= 1)
+  })
+  assert.deepEqual(annotation.samples[1].rgba, [255, 255, 255, 255])
+
   // ---- P2-02: vertical-rl glyph orientation parity (the re-review's `I` defect) ----------
   // The real pin window (shown inactive off-screen so the frame is live) and the exported view
   // to PNG are compared per measured glyph box: bounds, centre and pixel-mask IoU. The defect

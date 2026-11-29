@@ -74,6 +74,34 @@
     'window-border'
   ])
   const VALID_ROTATIONS = Object.freeze([0, 90, 180, 270])
+  // Feature 4: the text-annotation layer is planned with the same picture matrix as the
+  // OCR chips. MAX_ANNOTATION_RECTS is the same bounded payload the renderer caps.
+  const MAX_ANNOTATION_RECTS = 4000
+
+  function textAnnotationApi() {
+    if (typeof require === 'function') {
+      try {
+        return require('../shared/text-annotation.js')
+      } catch {}
+    }
+    const globalRoot = typeof globalThis === 'object' ? globalThis : (typeof window === 'object' ? window : null)
+    return globalRoot && globalRoot.textAnnotation ? globalRoot.textAnnotation : null
+  }
+
+  function planAnnotationRects(annotations, pictureRect, viewport, rotation, scale, longCapture) {
+    const api = textAnnotationApi()
+    if (!api || !Array.isArray(annotations) || !annotations.length) return []
+    const marks = annotations
+      .filter((mark) => mark && (mark.kind === 'highlight' || mark.kind === 'line'))
+      .slice(0, MAX_ANNOTATION_RECTS)
+    return api.mapDecorationRects(marks, {
+      pictureRect,
+      viewport,
+      rotation,
+      scale,
+      clipHeight: longCapture ? viewport.height * scale : 0
+    }).slice(0, MAX_ANNOTATION_RECTS)
+  }
 
   function finiteOr(value, fallback) {
     if (value === null || value === undefined || value === '' || typeof value === 'boolean') return fallback
@@ -341,12 +369,14 @@
     for (let blockIndex = 0; blockIndex < ocr.blocks.length; blockIndex += 1) {
       if (blocks.length >= MAX_OCR_BLOCKS) break
       const block = ocr.blocks[blockIndex]
+      if (block?.imageOnly) continue
       if (typeof block?.text !== 'string' || !block.text) continue
       if (Number(block.text_score) < 0) continue
+      const translated = typeof block.overlayTranslated === 'boolean' ? block.overlayTranslated : ocr.translated === true
       if (glyphBudget > 0) {
         const measured = measuredByIndex.get(blockIndex)
         const mapped = measured
-          ? mapMeasuredOcrBlock(measured, block, pictureRect, viewport, rotation, scale, longCapture, glyphBudget, ocr.translated === true)
+          ? mapMeasuredOcrBlock(measured, block, pictureRect, viewport, rotation, scale, longCapture, glyphBudget, translated)
           : null
         if (mapped) {
           glyphBudget -= mapped.glyphCount
@@ -380,7 +410,7 @@
         angle: geometry.angle + rotation,
         rotated: rotation !== 0,
         vertical: geometry.vertical,
-        translated: ocr.translated === true,
+        translated,
         fontSize
       })
     }
@@ -396,12 +426,20 @@
     const viewport = normalizeViewport(source.viewport)
     const surface = normalizeSurface(source.surface)
     const rotation = normalizeRotation(source.rotation)
-    const longCapture = source.longCapture === true
+    const full = source.full === true
+    const longCapture = !full && source.longCapture === true
     const ocr = resolveVisibleOcr(source.ocr)
     if (!surface.width || !surface.height) return { ok: false, code: 'empty-image' }
-    const scale = viewport.devicePixelRatio
-    const width = Math.max(1, Math.round(viewport.width * scale))
-    const height = Math.max(1, Math.round(viewport.height * scale))
+    const sideways = rotation === 90 || rotation === 270
+    const naturalWidth = sideways ? surface.height : surface.width
+    const naturalHeight = sideways ? surface.width : surface.height
+    const scale = full ? naturalWidth / positiveOr(source.viewport?.width, naturalWidth) : viewport.devicePixelRatio
+    if (full) {
+      viewport.width = naturalWidth / scale
+      viewport.height = naturalHeight / scale
+    }
+    const width = full ? naturalWidth : Math.max(1, Math.round(viewport.width * scale))
+    const height = full ? naturalHeight : Math.max(1, Math.round(viewport.height * scale))
     if (width > MAX_EXPORT_DIMENSION || height > MAX_EXPORT_DIMENSION) {
       return { ok: false, code: 'too-large', width, height }
     }
@@ -429,6 +467,7 @@
       center: { x: center.x * scale, y: center.y * scale }
     }
     const ocrBlocks = planOcrBlocks(ocr, surface, pictureRect, viewport, rotation, scale, longCapture)
+    const annotationRects = planAnnotationRects(source.annotations, pictureRect, viewport, rotation, scale, longCapture)
     return {
       ok: true,
       width,
@@ -441,6 +480,7 @@
       visibleRect,
       picture,
       ocrBlocks,
+      annotationRects,
       ocrOverlay: ocrBlocks.length > 0,
       exclusions: [...VIEW_EXPORT_EXCLUSIONS]
     }
@@ -465,7 +505,25 @@
     context.drawImage(picture, source.x, source.y, source.width, source.height,
       dest.x, dest.y, dest.width, dest.height)
     context.restore()
+    // Feature 4: wash BELOW the text chips, lines ABOVE them - the same z-order the live
+    // pin uses (#pinTextAnnotationWash / #pinTextAnnotationLines).
+    for (const mark of plan.annotationRects || []) {
+      if (mark.kind !== 'highlight') continue
+      context.save()
+      context.globalAlpha = Math.max(0, Math.min(1, Number(mark.opacity) || 0.35))
+      context.fillStyle = mark.color
+      context.fillRect(mark.rect.x, mark.rect.y, mark.rect.width, mark.rect.height)
+      context.restore()
+    }
     for (const block of plan.ocrBlocks) drawOcrBlock(context, block)
+    for (const mark of plan.annotationRects || []) {
+      if (mark.kind !== 'line') continue
+      context.save()
+      context.globalAlpha = 1
+      context.fillStyle = mark.color
+      context.fillRect(mark.rect.x, mark.rect.y, mark.rect.width, mark.rect.height)
+      context.restore()
+    }
     return true
   }
 

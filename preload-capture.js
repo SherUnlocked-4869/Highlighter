@@ -51,8 +51,20 @@ contextBridge.exposeInMainWorld('captureAPI', {
     imageBuffer: payload && payload.imageBuffer,
     meta: payload && payload.meta && typeof payload.meta === 'object' ? payload.meta : {}
   }),
+  // Feature 5: open the split-image editor with the finished picture. The renderer sends
+  // pixels only; the editor window and the export path are owned by the main process.
+  startSplit: (payload) => ipcRenderer.invoke('capture:start-split', {
+    imageData: payload && payload.imageData,
+    imageBuffer: payload && payload.imageBuffer,
+    mode: payload && payload.mode,
+    meta: payload && payload.meta && typeof payload.meta === 'object' ? payload.meta : {}
+  }),
   ocr: (imageBuffer, options) => ipcRenderer.invoke('capture:ocr', { imageBuffer, ...options }),
   translate: (imageBuffer, options) => ipcRenderer.invoke('capture:translate', { imageBuffer, ...options }),
+  openParagraphReview: (reviewId, paragraphId) => ipcRenderer.invoke('ocr:paragraph-open', { reviewId, paragraphId }),
+  onParagraphRevised: (callback) => ipcRenderer.on('ocr:paragraph-revised', (_event, state) => callback(state)),
+  onParagraphProgress: (callback) => ipcRenderer.on('ocr:paragraph-progress', (_event, state) => callback(state)),
+  onParagraphFocus: (callback) => ipcRenderer.on('ocr:paragraph-focus', (_event, state) => callback(state)),
   // P1 (2026-10-18 snow migration §6.2②): screenshot -> Markdown/HTML through the
   // vision-capable chat model. The main process owns the save dialog and the file
   // write, so the renderer only sends pixels plus the requested format.

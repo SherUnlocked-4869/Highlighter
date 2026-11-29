@@ -30,6 +30,12 @@ const { registerSearchIpc } = require('./search-ipc')
 const { registerRecordingIpc } = require('./recording-ipc')
 const { registerRecordingWorkbenchIpc, registerRecordingEditorIpc } = require('./recording-workbench-ipc')
 const { registerSelectionIpc } = require('./selection-ipc')
+// Feature 5: the split-image editor window and its bounded geometry/export IPC.
+const { createImageSplitService } = require('../services/image-split-service')
+const { registerImageSplitIpc, createImageSplitCaptureEntry } = require('./image-split-ipc')
+// Feature 3: document recognition orchestration (vision layout -> local crops -> Markdown).
+const { createDocumentRecognitionService } = require('../services/document-recognition')
+const { resolveVisionAiProvider } = require('../services/ai-providers')
 const {
   registerExportFeatureIpc,
   registerRecordingExportFeatureIpc,
@@ -329,14 +335,49 @@ function registerAllIpc({
     BrowserWindow
   })
 
+  // Feature 3 (spec section 3): construct the document recognizer and attach it to the
+  // recognition domain before any result window can ask for it. Collaborators are the
+  // same AI client / provider resolver the rest of the app uses; crops are local sharp.
+  if (recognitionDomain && typeof recognitionDomain.attachDocumentRecognizer === 'function' &&
+      aiClient && typeof aiClient.convertImage === 'function') {
+    recognitionDomain.attachDocumentRecognizer(createDocumentRecognitionService({
+      convertImage: aiClient.convertImage,
+      resolveProvider: (settings) => resolveVisionAiProvider(settings),
+      sharp: (input) => require('sharp')(input),
+      fs,
+      path,
+      log
+    }))
+  }
+
   registerCaptureIpc({
     ipcMain,
     controller: {
       ...captureDomain.createCaptureController(),
       ...longCaptureDomain.createLongCaptureController(),
-      ...recognitionDomain.createRecognitionController()
+      ...recognitionDomain.createRecognitionController(),
+      // Feature 5: capture toolbar's pin-menu split-image entry.
+      ...createImageSplitCaptureEntry({ getDomain: () => longCaptureDomain })
     }
   })
+
+  // Feature 5 (spec section 5): the split-image editor. The service owns bounded
+  // preview/profile/export work; the long-capture domain owns the window and session.
+  // A fake harness (or a partially assembled process) may not have the window domain;
+  // the secure IPC facade still fails loudly at startup when a policy has no registration.
+  if (longCaptureDomain && typeof longCaptureDomain.getImageSplitState === 'function' &&
+      dialog && typeof dialog.showOpenDialog === 'function') {
+    registerImageSplitIpc({
+      ipcMain,
+      imageSplitDomain: longCaptureDomain,
+      service: createImageSplitService({ sharp: (...args) => require('sharp')(...args), fs, path }),
+      ocrController,
+      dialog,
+      path,
+      log,
+      getSettings
+    })
+  }
 
   // Feature A/B IPC (plan §4.2/A2, §5.2/B2). Both wiring bodies live in
   // main/services/feature-services-bootstrap.js: this is assembly-only code (the ownership

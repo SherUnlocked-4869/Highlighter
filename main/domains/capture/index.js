@@ -1569,8 +1569,8 @@ function createCaptureDomain(deps) {
         // existing channel and still stripped before the history write below.
         const editableSnapshot = pullPinEditable(meta, skipHistory)
         const created = editableSnapshot
-          ? pinDomain.pinFromCapture(event, buffer, meta, action, { editableSnapshot })
-          : pinDomain.pinFromCapture(event, buffer, meta, action)
+          ? pinDomain.pinFromCapture(event, buffer, { ...meta, skipHistory }, action, { editableSnapshot })
+          : pinDomain.pinFromCapture(event, buffer, { ...meta, skipHistory }, action)
         const captureWindow = created?.captureWindow
         // B01: this is the same result, so the pin inherits the switch for its editor.
         if (created?.pinWindow) {

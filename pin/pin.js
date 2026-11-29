@@ -134,6 +134,7 @@ function startPinRenderer() {
   let zoomTimer = 0
   let opacityTimer = 0
   let recognition = null
+  let focusedParagraph = null
   let showSource = false
   let recognitionFrame = 0
   let opacityRatio = 1
@@ -218,12 +219,120 @@ function startPinRenderer() {
       picture?.close()
     }
   })
+  const annotationTools = ['pinCopyAnnotated', 'pinSaveAnnotated'].map((id) => document.getElementById(id))
+  const scanButton = document.getElementById('pinScanAnnotation')
+  const scanOverlay = document.getElementById('pinAnnotationScan')
+  const scanBox = document.getElementById('pinAnnotationScanBox')
+  let scanOrigin = null
+  let annotationScans = []
+  function setAnnotationTools(enabled) {
+    for (const tool of annotationTools) if (tool) tool.hidden = !enabled
+    scanButton.hidden = !enabled
+  }
+  const annotation = window.pinTextAnnotation?.create({
+    ocrOverlay, rotor: document.getElementById('rotor'), t,
+    getViewScale: () => activeSurface.offsetWidth / Math.max(1, Number(settings.pixelWidth) || 1),
+    onModeChange: setAnnotationTools,
+    onChange: (payload) => window.pinAPI.updateAnnotations?.(settings.imageDigest, payload)
+  })
+  annotationTools[0]?.addEventListener('click', () => window.pinAPI.exportAnnotation('copy'))
+  annotationTools[1]?.addEventListener('click', () => window.pinAPI.exportAnnotation('save'))
+  document.getElementById('pinTextAnnotate')?.addEventListener('click', () => {
+    if (annotation?.isEnabled()) annotation.disable()
+    else if (!annotation?.enable().ok) window.pinAPI.openAnnotation()
+  })
+  window.pinAPI.onAnnotationIntent?.(() => {
+    if (!annotation?.enable().ok) window.pinAPI.openAnnotation()
+  })
+
+  function endAnnotationScan() {
+    scanOrigin = null
+    scanOverlay.hidden = true
+    scanBox.hidden = true
+    document.body.classList.remove('pin-annotation-scanning')
+  }
+
+  function beginAnnotationScan() {
+    if (!settings.imageDigest || !activeSurface.offsetWidth || !activeSurface.offsetHeight) return
+    annotation?.flush()
+    document.body.classList.add('pin-annotation-scanning')
+    scanOverlay.hidden = false
+    scanOverlay.focus({ preventScroll: true })
+    showToast('pin.text-annotation.scan-guide')
+  }
+
+  function annotationScanPoint(event) {
+    const rect = activeSurface.getBoundingClientRect()
+    const x = Math.max(0, Math.min(1, (event.clientX - rect.x) / rect.width))
+    const y = Math.max(0, Math.min(1, (event.clientY - rect.y) / rect.height))
+    switch (document.body.dataset.rotation) {
+      case '90': return [y, 1 - x]
+      case '180': return [1 - x, 1 - y]
+      case '270': return [1 - y, x]
+      default: return [x, y]
+    }
+  }
+
+  function annotationScanBounds(event) {
+    const [x, y] = annotationScanPoint(event)
+    return [Math.min(x, scanOrigin[0]), Math.min(y, scanOrigin[1]), Math.max(x, scanOrigin[0]), Math.max(y, scanOrigin[1])]
+  }
+
+  scanButton.addEventListener('click', beginAnnotationScan)
+  window.pinAPI.onAnnotationScanIntent?.(beginAnnotationScan)
+  scanOverlay.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return
+    event.stopPropagation()
+    scanOrigin = annotationScanPoint(event)
+    scanBox.hidden = true
+    scanOverlay.setPointerCapture(event.pointerId)
+  })
+  scanOverlay.addEventListener('pointermove', (event) => {
+    if (!scanOrigin) return
+    const [x0, y0, x1, y1] = annotationScanBounds(event)
+    Object.assign(scanBox.style, { left: `${x0 * 100}%`, top: `${y0 * 100}%`, width: `${(x1 - x0) * 100}%`, height: `${(y1 - y0) * 100}%` })
+    scanBox.hidden = false
+  })
+  scanOverlay.addEventListener('pointerup', (event) => {
+    if (!scanOrigin) return
+    event.stopPropagation()
+    const [x0, y0, x1, y1] = annotationScanBounds(event)
+    endAnnotationScan()
+    const { pixelWidth: width, pixelHeight: height, imageDigest } = settings
+    window.pinAPI.scanAnnotationRegion(imageDigest, [Math.floor(x0 * width), Math.floor(y0 * height), Math.ceil(x1 * width), Math.ceil(y1 * height)])
+  })
+  scanOverlay.addEventListener('pointercancel', endAnnotationScan)
+  scanOverlay.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return
+    event.stopImmediatePropagation()
+    endAnnotationScan()
+    scanButton.focus()
+  })
+  window.pinAPI.onAnnotationScanResult?.(({ digest, blocks, code }) => {
+    if (digest !== settings.imageDigest) return
+    if (!blocks?.length) {
+      const key = {
+        'invalid-region': 'pin.text-annotation.scan-invalid-region',
+        empty: 'pin.text-annotation.scan-empty'
+      }[code] || 'pin.text-annotation.scan-failed'
+      showToast(key)
+      return
+    }
+    annotationScans = blocks
+    if (!recognition?.result) recognition = { action: 'annotate', phase: 'result', result: {
+      imageWidth: settings.pixelWidth, imageHeight: settings.pixelHeight, text: '', textBlocks: []
+    } }
+    if (recognition.action === 'translate') showSource = true
+    renderRecognition()
+    annotation?.enable()
+  })
 
   function renderRecognition() {
     if (recognitionFrame) cancelAnimationFrame(recognitionFrame)
     recognitionFrame = 0
-    const { action, phase, result } = recognition || {}
-    const translating = action === 'translate' && phase === 'result'
+    const { action, phase } = recognition || {}
+    const result = withAnnotationScans(recognition?.result)
+    const translating = action === 'translate' && (phase === 'result' || Array.isArray(result?.paragraphs))
     const statusKey = {
       recognizing: 'capture.loading.ocr',
       translating: 'pin.recognition.translating',
@@ -231,19 +340,18 @@ function startPinRenderer() {
       failed: 'pin.recognition.failed',
       'translation-failed': 'pin.recognition.translation-failed'
     }[phase]
-    recognitionStatus.textContent = statusKey ? t(statusKey) : ''
+    recognitionStatus.textContent = recognition?.progress
+      ? t('capture.loading.translate-progress', recognition.progress) : statusKey ? t(statusKey) : ''
     recognitionStatus.hidden = !statusKey
     recognitionStatus.dataset.waiting = String(phase === 'recognizing' || phase === 'translating')
     recognitionTools.hidden = !result
     toggleSource.hidden = !translating
     toggleSource.textContent = t(showSource ? 'capture.ocr.show-translation' : 'capture.ocr.show-source')
-    const displayed = translating && showSource ? {
-      ...result,
-      text: result.textBlocks.map((block) => block.sourceText).join('\n'),
-      textBlocks: result.textBlocks.map((block) => ({ ...block, text: block.sourceText }))
-    } : result
+    plainText.textContent = t(translating ? 'capture.ocr.full-translation' : 'pin.recognition.plain-text')
+    const displayed = displayedRecognition(result, translating)
     recognizedText.value = displayed?.text || ''
     if (!displayed) {
+      annotation?.setRecognition(null)
       ocrOverlay.replaceChildren()
       recognizedText.hidden = true
       return
@@ -252,8 +360,31 @@ function startPinRenderer() {
     const height = activeSurface.offsetHeight
     ocrOverlay.style.height = `${height}px`
     window.OcrTextOverlay.renderBlocks(ocrOverlay, displayed, {
-      width, height, translated: translating && !showSource, minConfidence: 0, t
+      width, height, translated: translating && !showSource, minConfidence: 0,
+      markerTop: recognitionTools.getBoundingClientRect().bottom + 2 - ocrOverlay.getBoundingClientRect().top, t
     })
+    const visibleBlocks = window.OcrTextOverlay.visibleBlocks(ocrOverlay)
+    annotation?.setRecognition(Array.isArray(result.paragraphs) ? result : { ...displayed, textBlocks: visibleBlocks }, {
+      translated: translating, showSource, visibleBlocks
+    })
+    window.OcrTextOverlay.focusParagraph(ocrOverlay, focusedParagraph)
+  }
+
+  function withAnnotationScans(result) {
+    if (!result || !annotationScans.length) return result
+    const textBlocks = window.ocrAnnotationRegions.merge(result.textBlocks, annotationScans)
+    const sourceText = textBlocks.map(({ text }) => text).join('\n')
+    return { ...result, textBlocks, ...(result.paragraphs ? { sourceText } : { text: sourceText }) }
+  }
+
+  function displayedRecognition(result, translating) {
+    if (!translating || !showSource) return result
+    if (Array.isArray(result.paragraphs)) return { ...result, text: result.sourceText }
+    return {
+      ...result,
+      text: result.textBlocks.map((block) => block.sourceText).join('\n'),
+      textBlocks: result.textBlocks.map((block) => ({ ...block, text: block.sourceText }))
+    }
   }
 
   function queueRecognitionLayout() {
@@ -262,9 +393,11 @@ function startPinRenderer() {
 
   function setRecognition(next) {
     recognition = next
+    focusedParagraph = null
     recognizedText.hidden = true
     showSource = false
     renderRecognition()
+    if (next?.enterAnnotation) annotation?.enable()
   }
 
   // -------------------------------------------------------------------------
@@ -296,14 +429,14 @@ function startPinRenderer() {
 
   function currentViewExportOcr() {
     if (!recognition || !recognition.result) return { visible: false }
-    const translating = recognition.action === 'translate' && recognition.phase === 'result'
-    const displayed = translating && showSource ? {
-      ...recognition.result,
-      text: recognition.result.textBlocks.map((block) => block.sourceText).join('\n'),
-      textBlocks: recognition.result.textBlocks.map((block) => ({ ...block, text: block.sourceText }))
-    } : recognition.result
+    const translating = recognition.action === 'translate' &&
+      (recognition.phase === 'result' || Array.isArray(recognition.result.paragraphs))
+    const displayed = displayedRecognition(withAnnotationScans(recognition.result), translating)
     const overlay = document.getElementById('pinOcrOverlay')
-    const blocks = displayed?.textBlocks || []
+    const blocks = (window.OcrTextOverlay?.visibleBlocks?.(overlay) || displayed?.textBlocks || []).map((block) => ({
+      ...block,
+      imageOnly: !block.overlayTranslated && (annotation?.isEnabled() || document.body.classList.contains('pin-text-annotation-has-marks'))
+    }))
     // P2-04: hand the export the layout measured from the RENDERED overlay (browser wrap
     // points, vertical-rl columns, per-glyph boxes) instead of letting the painter guess.
     // Measurement is bounded and read-only; any failure keeps the deterministic fallback.
@@ -354,7 +487,7 @@ function startPinRenderer() {
     }
   }
 
-  async function composeViewExport(requestId, snapshot = null) {
+  async function composeViewExport(requestId, full = false, snapshot = null) {
     if (viewExportBusy) {
       respondViewExport({ requestId, ok: false, code: 'busy' })
       return
@@ -373,16 +506,18 @@ function startPinRenderer() {
       const rotation = Number(document.body.dataset.rotation) || 0
       const plan = viewExportApi.planViewExport({
         viewport: {
-          width: window.innerWidth,
+          width: full ? ([90, 270].includes(rotation) ? surface.offsetHeight : surface.offsetWidth) : window.innerWidth,
           height: window.innerHeight,
           devicePixelRatio: window.devicePixelRatio || 1
         },
         surface: surfaceSize,
         rotation,
+        full,
         longCapture: settings.longCapture === true,
         scrollTop: 0,
         visibleRect: measureVisibleSurfaceRect(),
-        ocr: bitmap ? { visible: false } : currentViewExportOcr()
+        ocr: bitmap ? { visible: false } : currentViewExportOcr(),
+        annotations: bitmap ? undefined : annotation?.exportDecorations()
       })
       if (!plan.ok) {
         respondViewExport({ requestId, ok: false, code: plan.code || 'empty-image' })
@@ -433,7 +568,7 @@ function startPinRenderer() {
   if (typeof window.pinAPI.onViewExportRequest === 'function') {
     window.pinAPI.onViewExportRequest((request) => {
       const requestId = request && typeof request.requestId === 'string' ? request.requestId : ''
-      if (requestId) void composeViewExport(requestId, request.snapshot)
+      if (requestId) void composeViewExport(requestId, request.full === true, request.snapshot)
     })
   }
 
@@ -488,6 +623,7 @@ function startPinRenderer() {
     }
     closeWorkspaceNaming()
     if (typeof window.pinAPI.workspaceCommand === 'function') {
+      annotation?.flush()
       window.pinAPI.workspaceCommand({ type: 'workspace-save', name })
     }
     return true
@@ -778,9 +914,38 @@ function startPinRenderer() {
     }
   }
   plainText.onclick = () => {
+    if (recognition?.result?.reviewId) {
+      void window.pinAPI.openParagraphReview(recognition.result.reviewId, null)
+      return
+    }
     recognizedText.hidden = !recognizedText.hidden
-    if (!recognizedText.hidden) recognizedText.focus()
+    if (!recognizedText.hidden) {
+      if (recognition?.action === 'translate' && recognition.phase === 'result') recognizedText.value = recognition.result.text
+      recognizedText.focus()
+    } else {
+      recognizedText.value = displayedRecognition(recognition?.result, recognition?.action === 'translate' && recognition.phase === 'result')?.text || ''
+    }
   }
+  ocrOverlay.addEventListener('dblclick', (event) => {
+    const id = event.target.closest('[data-paragraph-id]')?.dataset.paragraphId
+    const review = recognition?.result?.reviewId
+    if (id && review) void window.pinAPI.openParagraphReview(review, id)
+  })
+  ocrOverlay.addEventListener('click', (event) => {
+    const id = event.target.closest('.ocr-paragraph-marker')?.dataset.paragraphId
+    const review = recognition?.result?.reviewId
+    if (id && review) void window.pinAPI.openParagraphReview(review, id)
+  })
+  window.pinAPI.onParagraphRevised?.((result) => {
+    if (recognition?.result?.reviewId !== result.reviewId) return
+    recognition = { ...recognition, phase: 'result', result }
+    renderRecognition()
+  })
+  window.pinAPI.onParagraphFocus?.(({ reviewId, paragraphId }) => {
+    if (recognition?.result?.reviewId !== reviewId) return
+    focusedParagraph = paragraphId
+    window.OcrTextOverlay.focusParagraph(ocrOverlay, paragraphId)
+  })
   document.getElementById('pinHideResult').onclick = () => setRecognition(null)
 
   // The main process is the single writer of this state; the renderer only mirrors
@@ -869,6 +1034,9 @@ function startPinRenderer() {
     const url = URL.createObjectURL(new Blob([imageBuffer], { type: imageMime }))
     pendingImageUrl = url
     settings = data
+    annotationScans = window.ocrAnnotationRegions.sanitize(data.textAnnotations?.ocrSupplement, data.pixelWidth, data.pixelHeight)
+    endAnnotationScan()
+    annotation?.setImage(data.imageDigest, data.textAnnotations)
     if (Number.isFinite(Number(data.opacity))) opacityRatio = Number(data.opacity)
     document.body.classList.toggle('long-capture', !!data.longCapture)
     if (typeof data.clickThrough === 'boolean') applyClickThrough(data.clickThrough)
@@ -905,6 +1073,7 @@ function startPinRenderer() {
   }
 
   addEventListener('pagehide', () => {
+    annotation?.flush()
     releasePendingImage()
     if (activeImageUrl) URL.revokeObjectURL(activeImageUrl)
     activeImageUrl = null

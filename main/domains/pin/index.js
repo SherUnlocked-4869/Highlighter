@@ -31,6 +31,9 @@ const { resolveEditorLayout, scaleFactorFor } = require('../../../shared/editor-
 const { imageDataToBuffer } = require('../../services/image-buffer')
 const { readPngSize } = require('../../services/capture-geometry')
 const { createPinImageStore } = require('../../services/pin-image-store')
+const { createHash } = require('node:crypto')
+const { createTextAnnotationStore } = require('../../services/text-annotation-store')
+const { LIMIT: ANNOTATION_SCAN_LIMIT, sanitize: sanitizeAnnotationScans, place: placeAnnotationScan, merge: mergeAnnotationScans } = require('../../../shared/ocr-annotation-regions')
 const { createLiveWindowPins } = require('../../services/live-window-pin')
 const { startWindowPresentation } = require('../../services/window-frames-probe')
 // D05: the abnormal-renderer retention policy. The domain owns window/image
@@ -393,6 +396,32 @@ function workspaceImageExtension(mime) {
   return 'png'
 }
 
+// Feature 4 (spec section 4): the renderer persists its text annotations through the
+// SAME authorized pin:context-menu envelope the workspace/view-export commands use, so
+// no new sender channel (and no policy entry) is created. Only the shape is validated
+// here; the content rules live in shared/text-annotation.js.
+const TEXT_ANNOTATION_COMMAND_TYPE = 'text-annotations'
+const TEXT_ANNOTATION_SCHEMA = 1
+const MAX_TEXT_ANNOTATION_RANGES = 2000
+const MAX_TEXT_ANNOTATION_BYTES = 512 * 1024
+
+function normalizeTextAnnotationCommand(command) {
+  if (!command || typeof command !== 'object' || command.type !== TEXT_ANNOTATION_COMMAND_TYPE) return null
+  if (command.payload === null) return { type: TEXT_ANNOTATION_COMMAND_TYPE, payload: null }
+  const payload = command.payload
+  if (!payload || typeof payload !== 'object' || payload.schema !== TEXT_ANNOTATION_SCHEMA) return null
+  if (!Array.isArray(payload.layers) || payload.layers.length > 2) return null
+  if (!Array.isArray(payload.ranges) || payload.ranges.length > MAX_TEXT_ANNOTATION_RANGES) return null
+  let text = ''
+  try {
+    text = JSON.stringify(payload)
+  } catch {
+    return null
+  }
+  if (text.length > MAX_TEXT_ANNOTATION_BYTES) return null
+  return { type: TEXT_ANNOTATION_COMMAND_TYPE, payload }
+}
+
 // One pin entry: the placement fields the window needs to be rebuilt exactly
 // (position, zoom, rotation, opacity, click-through, always-on-top), the picture
 // reference, and the vector-annotation payload when the pin entry carries one.
@@ -430,6 +459,7 @@ function normalizeWorkspaceSnapshotPin(raw) {
     baseHeight: positive(raw.baseHeight ?? raw.pixelHeight),
     displayScaleFactor: Number(raw.displayScaleFactor) > 0 ? Number(raw.displayScaleFactor) : 1,
     annotations: raw.annotations === undefined ? null : cloneJsonValue(raw.annotations),
+    textAnnotations: raw.textAnnotations === undefined ? null : cloneJsonValue(raw.textAnnotations),
     meta
   }
 }
@@ -620,6 +650,8 @@ function createPinDomain(deps) {
     sendToRenderer(win, 'pin:live-status', { state: 'static' })
     return true
   }
+  let imageSplitOpener = null
+  function setImageSplitOpener(opener) { imageSplitOpener = opener }
   // A spill write that fails (disk full, read-only volume) degrades to resident
   // pixels; log it so the fallback is visible in diagnostics instead of silent.
   const pinImages = deps.pinImages || createPinImageStore({
@@ -1012,7 +1044,7 @@ function createPinDomain(deps) {
     return settlePinViewExport(win, { ok: false, code })
   }
 
-  async function requestRenderedViewExport(win) {
+  async function requestRenderedViewExport(win, full = false) {
     const imageId = win._pinData?.imageId
     const session = live.get(win)
     const snapshot = session ? await live.snapshot(win) : null
@@ -1034,11 +1066,32 @@ function createPinDomain(deps) {
       // A unit-test fake clock must not keep the node process alive on the production default.
       if (typeof request.timer?.unref === 'function') request.timer.unref()
       const sent = sendToRenderer(win, 'pin:view-export-request', {
-        requestId, ...(snapshot ? { snapshot } : {})
+        requestId, ...(full ? { full: true } : {}), ...(snapshot ? { snapshot } : {})
       })
       if (sent) return
       settlePinViewExport(win, { ok: false, code: 'unavailable' })
     })
+  }
+
+  async function exportAnnotatedPin(win, action) {
+    const session = live.get(win)
+    if (session) {
+      if (action === 'copy') return copyPin(win)
+      if (action === 'save') return savePin(win)
+      if (await freezeLivePin(win) && session.last) {
+        await imageSplitOpener?.open({ imageData: session.last, meta: win._pinData.meta })
+      }
+      return
+    }
+    const imageId = win._pinData.imageId
+    const rendered = await requestRenderedViewExport(win, true)
+    if (!rendered.ok || win.isDestroyed() || win._pinData?.imageId !== imageId) {
+      reportViewExportFailure(t(pinViewExportFailureKey(rendered.code)))
+      return
+    }
+    if (action === 'copy') clipboard.writeImage(nativeImage.createFromBuffer(rendered.bytes))
+    if (action === 'save') await saveImageBuffer(rendered.bytes)
+    if (action === 'split') await imageSplitOpener?.open({ imageData: rendered.bytes, meta: win._pinData.meta })
   }
 
   // Renderer answer -> deferred. The window/request identity checks are what stop a
@@ -2151,6 +2204,125 @@ function createPinDomain(deps) {
   let workspaceOperation = null
   let suspendedWorkspace = null
 
+  // Feature 4: text annotations are keyed by the IMAGE DIGEST (content), not by a
+  // window or history id, so a restored workspace pin or a re-opened history entry
+  // finds its marks again. Root mirrors the snapshot directory rule: the pin domain's
+  // own userData directory.
+  let textAnnotationStore = deps.textAnnotationStore && typeof deps.textAnnotationStore === 'object'
+    ? deps.textAnnotationStore
+    : null
+
+  function resolveTextAnnotationsDirectory() {
+    const dataRoot = deps.getDataRoot?.()
+    if (dataRoot) return path.join(dataRoot, 'text-annotations')
+    try {
+      const { app } = require('electron')
+      if (app && typeof app.getPath === 'function') return path.join(app.getPath('userData'), 'text-annotations')
+    } catch {}
+    return path.join(os.tmpdir(), 'highlighter-text-annotations')
+  }
+
+  function getTextAnnotationStore() {
+    if (!textAnnotationStore) {
+      textAnnotationStore = createTextAnnotationStore({
+        root: resolveTextAnnotationsDirectory(),
+        clock: () => clock(),
+        log: (message, detail) => log(message, detail)
+      })
+    }
+    return textAnnotationStore
+  }
+
+  function imageDigestOf(bytes) {
+    return createHash('sha256').update(bytes).digest('hex')
+  }
+
+  function resolveInitialTextAnnotations(imageDigest, given) {
+    if (given && typeof given === 'object') return given
+    if (!imageDigest) return null
+    try {
+      const loaded = getTextAnnotationStore().load(imageDigest)
+      return loaded ? loaded.annotations : null
+    } catch (error) {
+      log('Pin text annotations load failed:', error.message)
+      return null
+    }
+  }
+
+  function applyTextAnnotationsCommand(win, command) {
+    if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed()) || !win._pinData) return null
+    const extra = win._pinData.textAnnotations?.ocrSupplement
+    const payload = extra?.length ? { layers: [], ranges: [], ...command.payload, ocrSupplement: extra } : command.payload
+    win._pinData.textAnnotations = payload
+    // D05: a "do not record history" capture keeps its marks session-only.
+    if (win._skipHistory || win._pinData.meta?.skipHistory === true) return { status: 'ok', persisted: false }
+    const digest = win._pinData.imageDigest
+    if (!digest) return { status: 'ok', persisted: false }
+    try {
+      const store = getTextAnnotationStore()
+      if (payload === null) {
+        store.delete(digest)
+      } else {
+        const saved = store.save({
+          imageDigest: digest,
+          imageVersion: payload.imageVersion,
+          highlightOpacity: payload.highlightOpacity,
+          layers: payload.layers,
+          ranges: payload.ranges,
+          ocrSupplement: payload.ocrSupplement
+        })
+        if (!saved || saved.ok !== true) log('Pin text annotations save failed:', saved?.code || 'unknown')
+      }
+      store.prune()
+      return { status: 'ok', persisted: true }
+    } catch (error) {
+      log('Pin text annotations persist failed:', error.message)
+      return { status: 'ok', persisted: false }
+    }
+  }
+
+  async function runPinAnnotationScan(win, command) {
+    const pin = win._pinData
+    if (command.digest !== pin.imageDigest || win._pinRecognition || live.get(win) || !recognizePin) return
+    const [x0, y0, x1, y1] = Array.isArray(command.rect) ? command.rect : []
+    if (![x0, y0, x1, y1].every(Number.isSafeInteger) || x0 < 0 || y0 < 0 || x1 > pin.pixelWidth || y1 > pin.pixelHeight ||
+        x1 - x0 < 4 || y1 - y0 < 4 || (x1 - x0) * (y1 - y0) > 4000000) {
+      sendToRenderer(win, 'pin:annotation-scan-result', { code: 'invalid-region', digest: pin.imageDigest })
+      return
+    }
+    const task = new AbortController()
+    const { signal } = task
+    const current = () => !signal.aborted && !win.isDestroyed() && win._pinData === pin
+    win._pinRecognition = task
+    let code = 'failed'
+    try {
+      const crop = { left: x0, top: y0, width: x1 - x0, height: y1 - y0 }
+      const { bytes } = await pinImages.read(pin.imageId)
+      if (!current()) return
+      const imageBuffer = await require('sharp')(bytes).extract(crop).png().toBuffer()
+      if (!current()) return
+      // The region augments the visible OCR layer and keeps the current translation review.
+      const reply = await recognizePin('ocr', { imageBuffer, scaleFactor: 1 }, { signal })
+      if (!current()) return
+      const found = placeAnnotationScan(reply.result, crop, pin.pixelWidth, pin.pixelHeight)
+      if (found.length) {
+        const previous = pin.textAnnotations || { schema: 1, layers: [], ranges: [] }
+        const existing = sanitizeAnnotationScans(previous.ocrSupplement, pin.pixelWidth, pin.pixelHeight)
+        const blocks = mergeAnnotationScans(existing, found).slice(0, ANNOTATION_SCAN_LIMIT)
+        pin.textAnnotations = { ...previous, ocrSupplement: blocks }
+        applyTextAnnotationsCommand(win, { payload: pin.textAnnotations })
+        sendToRenderer(win, 'pin:annotation-scan-result', { digest: pin.imageDigest, blocks })
+        return
+      }
+      code = 'empty'
+    } catch (error) {
+      if (current()) log('Pin region OCR failed:', error.message)
+    } finally {
+      if (win._pinRecognition === task) win._pinRecognition = null
+    }
+    if (current()) sendToRenderer(win, 'pin:annotation-scan-result', { digest: pin.imageDigest, code })
+  }
+
   function resolveWorkspaceSnapshotFile() {
     if (workspaceSnapshotFile) return workspaceSnapshotFile
     if (typeof deps.getWorkspaceSnapshotsFilePath === 'function') {
@@ -2277,6 +2449,7 @@ function createPinDomain(deps) {
       baseHeight: Math.max(1, Math.round(Number(data.baseHeight) || Number(data.pixelHeight) || 1)),
       displayScaleFactor: Number(data.displayScaleFactor) > 0 ? Number(data.displayScaleFactor) : 1,
       annotations: annotations === undefined ? null : cloneJsonValue(annotations),
+      textAnnotations: data.textAnnotations === undefined ? null : cloneJsonValue(data.textAnnotations),
       meta: cloneJsonValue(data.meta) || {}
     }
   }
@@ -2530,7 +2703,9 @@ function createPinDomain(deps) {
         try {
           const bytes = await fsp.readFile(item.filePath)
           if (!bytes.length) throw new Error('empty asset')
-          const win = createPinWindow(bytes, snapshotRestoreMeta(item.pin))
+          const win = createPinWindow(bytes, snapshotRestoreMeta(item.pin), {
+            textAnnotations: item.pin.textAnnotations || null
+          })
           applyWorkspacePlacement(win, item.pin)
         } catch (error) {
           log('Pin workspace snapshot pin restore failed:', error.message)
@@ -2692,6 +2867,19 @@ function createPinDomain(deps) {
       }
       return live.command(win, command)
     }
+    const annotation = normalizeTextAnnotationCommand(command)
+    if (annotation) {
+      if (command.digest !== win._pinData.imageDigest) return null
+      return applyTextAnnotationsCommand(win, annotation)
+    }
+    if (command?.type === 'annotation-open') {
+      if (!getSettings().plugins?.ocr) return deps.openOcrSettings?.()
+      return runPinRecognition(win, 'annotate')
+    }
+    if (command?.type === 'annotation-scan') return runPinAnnotationScan(win, command)
+    if (command?.type === 'annotation-export' && ['copy', 'save'].includes(command.action)) {
+      return exportAnnotatedPin(win, command.action)
+    }
     // DEV-02: the renderer-composed current-view PNG arrives as a bounded command
     // envelope on this same authorisation surface (no new IPC channel). It is answered
     // before the workspace normaliser, which only understands its own command types.
@@ -2848,6 +3036,16 @@ function createPinDomain(deps) {
           else void getCreateCaptureWindow()?.({ mode: 'region' })
         }
       }] : []),
+      getSettings().plugins?.ocr
+        ? { label: t('capture.toolbar.text-annotation'), click: () => sendToRenderer(win, 'pin:annotation-intent') }
+        : { label: t('pin.text-annotation.need-ocr'), click: () => deps.openOcrSettings?.() },
+      { label: t('pin.text-annotation.scan'), enabled: !!getSettings().plugins.ocr && !live.get(win),
+        click: () => sendToRenderer(win, 'pin:annotation-scan-intent') },
+      ...(imageSplitOpener ? [{ label: t('capture.toolbar.split-image'), click: () => {
+        void exportAnnotatedPin(win, 'split').catch((error) => log('Split pin failed:', error.message))
+      } }, { label: t('image-split.action.open'), click: () => {
+        void imageSplitOpener.openFile().catch((error) => log('Open split source failed:', error.message))
+      } }] : []),
       { label: t('pin.menu.copy-original'), click: () => void copyPin(win) },
       { label: t('pin.menu.save-original'), click: () => savePin(win).catch((error) => log(error.message)) },
       { type: 'separator' },
@@ -3026,6 +3224,8 @@ function createPinDomain(deps) {
       if (inheritedSkipHistory) win._skipHistory = true
       win._pinData = {
         imageId,
+        imageDigest: imageDigestOf(image.bytes),
+        textAnnotations: null,
         // Budget material for the retention policy; the store does not expose a
         // per-asset length and a byte count must survive a spill to disk.
         imageBytes: image.bytes.length,
@@ -3054,6 +3254,9 @@ function createPinDomain(deps) {
       // generation. A rejected/over-budget snapshot degrades to a flat bitmap, never a
       // failed pin.
       if (options.editableSnapshot) attachPinEditable(win, options.editableSnapshot)
+      // Feature 4: workspace-inline payload first, else the digest sidecar.
+      win._pinData.textAnnotations = win._pinData.meta?.skipHistory === true
+        ? null : resolveInitialTextAnnotations(win._pinData.imageDigest, options.textAnnotations)
       if (win._pinData.clickThrough) win.setIgnoreMouseEvents(true, { forward: true })
       win._pinVisible = false
       win.setPosition(display.bounds.x, display.bounds.y, false)
@@ -3106,7 +3309,9 @@ function createPinDomain(deps) {
       displayScaleFactor: aligned.scaleFactor,
       baseWidth: options.keepPlacement ? (sideways ? currentBounds.height : currentBounds.width) / zoom : aligned.width,
       baseHeight: options.keepPlacement ? (sideways ? currentBounds.width : currentBounds.height) / zoom : aligned.height,
-      zoom
+      zoom,
+      imageDigest: imageDigestOf(image.bytes),
+      textAnnotations: null
     }
     // Re-annotating replaces the pixels but keeps the pin's rotation (a rotated
     // pin stays rotated); the window box then has to match the rotated box.
@@ -3135,6 +3340,9 @@ function createPinDomain(deps) {
     // the renderer sent a new snapshot attach it, otherwise the pin stays a bitmap.
     releasePinEditable(win)
     if (options.editableSnapshot) attachPinEditable(win, options.editableSnapshot)
+    // Feature 4: a new image generation starts from its own digest sidecar.
+    win._pinData.textAnnotations = win._skipHistory || win._pinData.meta?.skipHistory === true
+      ? null : resolveInitialTextAnnotations(win._pinData.imageDigest, options.textAnnotations)
     // The read is asynchronous now; the renderer applies whichever payload it
     // receives and ignores one for an image it already replaced.
     void sendPinImage(win, 'pin:update')
@@ -3412,8 +3620,10 @@ function createPinDomain(deps) {
     const pinWindow = editingPinWindow
       ? updatePinWindow(editingPinWindow, imageData, meta, options)
       : createPinWindow(imageData, meta, options)
-    if (!editingPinWindow && ['ocr', 'translate'].includes(recognitionAction)) {
+    if (!editingPinWindow && ['ocr', 'translate', 'annotate'].includes(recognitionAction)) {
       pinWindow._pendingRecognition = recognitionAction
+    } else if (editingPinWindow && recognitionAction === 'annotate' && pinWindow) {
+      setImmediate(() => { void runPinRecognition(pinWindow, 'annotate') })
     }
     if (captureWindow) {
       captureWindow._pendingPinWindow = pinWindow
@@ -3429,24 +3639,39 @@ function createPinDomain(deps) {
     const task = new AbortController()
     win._pinRecognition = task
     const { signal } = task
+    const targetLanguage = getSettings().ai?.targetLanguage
+    const stillCurrent = () => !signal.aborted && !win.isDestroyed() &&
+      win._pinData?.imageId === pin.imageId &&
+      (action !== 'translate' || getSettings().ai?.targetLanguage === targetLanguage)
     const publish = (data) => {
-      if (!signal.aborted && !win.isDestroyed()) sendToRenderer(win, 'pin:recognition', { action, ...data })
+      if (stillCurrent()) sendToRenderer(win, 'pin:recognition', { action, ...data })
     }
     try {
       publish({ phase: 'recognizing' })
       const { bytes } = await pinImages.read(pin.imageId)
-      if (signal.aborted || win.isDestroyed() || win._pinData?.imageId !== pin.imageId) return
-      const outcome = await recognizePin(action, {
+      if (!stillCurrent()) return
+      let outcome = await recognizePin(action === 'annotate' ? 'ocr' : action, {
         imageBuffer: bytes,
         scaleFactor: pin.meta?.scaleFactor || pin.displayScaleFactor
-      }, { signal, onTranslating: () => publish({ phase: 'translating' }) })
-      if (signal.aborted || win.isDestroyed()) return
+      }, { signal, owner: win.webContents, isCurrent: stillCurrent,
+        onTranslating: () => publish({ phase: 'translating' }),
+        onParagraphProgress: (result, progress) => publish({ phase: 'translating', result, progress })
+      })
+      if (!stillCurrent()) {
+        if (!signal.aborted && !win.isDestroyed() && win._pinData?.imageId === pin.imageId) {
+          sendToRenderer(win, 'pin:recognition', { action, phase: 'cancelled' })
+        }
+        return
+      }
       if (action === 'ocr' && outcome.result) {
         const afterAction = getSettings().ocr?.afterAction
         if (['copy', 'copy-and-close'].includes(afterAction)) clipboard.writeText(outcome.result.text)
         if (afterAction === 'copy-and-close') { win.close(); return }
       }
-      publish(outcome)
+      if (action === 'annotate' && !outcome.result && pin.textAnnotations?.ocrSupplement?.length) {
+        outcome = { phase: 'result', result: { text: '', textBlocks: [], imageWidth: pin.pixelWidth, imageHeight: pin.pixelHeight } }
+      }
+      publish(action === 'annotate' ? { ...outcome, enterAnnotation: outcome.phase === 'result' } : outcome)
     } catch (error) {
       if (!signal.aborted) {
         log('Pin recognition failed:', error.message)
@@ -3485,9 +3710,13 @@ function createPinDomain(deps) {
         win._pendingLiveSelection = null
       }
       const autoAction = win?._pendingRecognition
-      if (!autoAction) return
+      const marks = win?._pinData?.textAnnotations
+      const restore = !autoAction && (marks?.ranges?.length || marks?.ocrSupplement?.length) &&
+        !win._annotationRestoreStarted && !live.get(win)
+      if (!autoAction && !restore) return
+      win._annotationRestoreStarted = true
       win._pendingRecognition = ''
-      void runPinRecognition(win, autoAction)
+      void runPinRecognition(win, autoAction || 'annotate')
     })
     ipcMain.on('pin:close', (event) => BrowserWindow.fromWebContents(event.sender)?.close())
     ipcMain.on('pin:copy', (event) => {
@@ -3603,6 +3832,7 @@ function createPinDomain(deps) {
   registerIpc()
 
   return {
+    setImageSplitOpener,
     startLivePin,
     MAX_PINNED,
     ownsWindow,

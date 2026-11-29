@@ -249,7 +249,7 @@ test('the compact editor sizes the strip from the width it picks, for both re-ed
   assert.doesNotMatch(pinDomain, /const stripRows = Math\.max/)
   assert.doesNotMatch(pinDomain, /const ROW_MIN_CONTENT = \d+/)
   // 常数与公式留在共享模块里，形状照旧可读（值另由 is-equivalent 测试钉死）。
-  assert.match(editorLayoutSource, /const TOOLBAR_SPACE = 1125/)
+  assert.match(editorLayoutSource, /const TOOLBAR_SPACE = 1190/)
   assert.match(editorLayoutSource, /const stripRows = Math\.max\(1, Math\.ceil\(ROW_MIN_CONTENT \/ Math\.max\(1, width - STRIP_CHROME\)\)\)/)
   assert.match(editorLayoutSource, /const actionSpace = stripRows \* STRIP_ROW_HEIGHT \+ OPTIONS_ROW_HEIGHT \+ STRIP_CHROME \+ STRIP_SLACK/)
 

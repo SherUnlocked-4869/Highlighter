@@ -104,12 +104,16 @@
       {
         "from": "native/shutter-sound/bin",
         "to": "native/shutter-sound",
-        "filter": ["HighlighterShutterSound.exe"]
+        "filter": [
+          "HighlighterShutterSound.exe"
+        ]
       },
       {
         "from": "native/focused-window/bin",
         "to": "native/focused-window",
-        "filter": ["HighlighterFocusedWindow.exe"]
+        "filter": [
+          "HighlighterFocusedWindow.exe"
+        ]
       },
       {
         "from": "native/window-frames/bin",
@@ -133,9 +137,12 @@
       "preload-long-overlay.js",
       "preload-pin.js",
       "preload-recognition.js",
+      "preload-paragraph-review.js",
       "preload-search.js",
       "preload-clipboard.js",
       "preload-record.js",
+      "preload-image-split.js",
+      "image-split/**/*",
       "preload-record-frame.js",
       "preload-record-editor.js",
       "deepseek.js",

@@ -501,7 +501,7 @@ test('§6.1 recognition entries explicitly bypass the finished look (the model m
   // The three switches are INDEPENDENT: "may the model see my arrows?", "may it see a card frame?"
   // and (R0.4) "must it be stopped from reading what I covered?". Sharing one boolean would block
   // the next dimension and would let a future change silently decorate a recognition input.
-  assert.match(action, /const recognitionActions=\['ocr','translate','table','qr','convert'\]/)
+  assert.match(action, /const recognitionActions=\['ocr','translate','table','qr','convert','document','annotate'\]/)
   assert.match(action, /const pixelOnlyActions = recognitionActions\.includes\(action\)/)
   assert.match(action, /const composedActions = !pixelOnlyActions/)
   assert.match(action, /const maskedActions = pixelOnlyActions/)
