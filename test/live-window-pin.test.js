@@ -106,14 +106,14 @@ test('a temporary crop failure leaves the native host available for restore and 
   await flush()
   captures[0].resolve({ source: source('301'), frame: frame(1, 11) })
   await flush()
-  hosts[0].options.onState('visible')
+  hosts[0].options.onState('visible', true)
   const copying = live.snapshot(win)
   await flush()
   captures[1].resolve({ reason: 'client-no-intersection' })
   assert.equal(await copying, null)
   assert.equal(hosts[0].stopped, false)
   hosts[0].options.onState('source-crop-unavailable')
-  hosts[0].options.onState('visible')
+  hosts[0].options.onState('visible', true)
   assert.equal(live.get(win).state, 'live')
   const retry = live.snapshot(win)
   await flush()
@@ -141,16 +141,18 @@ test('a display option requiring frame mode preserves a paused session', async (
   live.dispose(win)
 })
 
-test('native presentation needs no ongoing frame stream and freezes only the acknowledged snapshot', async () => {
+test('live pins default to native presentation without ongoing frames and freeze the acknowledged snapshot', async () => {
   const { live, captures, hosts, streams, messages, makeWindow } = nativeFixture()
   const win = makeWindow()
-  live.start(win, bounds, null, 'native')
+  live.start(win, bounds)
+  assert.equal(live.get(win).mode, 'native')
   await flush()
   captures[0].resolve({ source: source('301'), frame: frame(1, 11) })
   await flush()
   assert.equal(hosts.length, 1)
-  hosts[0].options.onState('visible')
+  hosts[0].options.onState('visible', false)
   assert.equal(live.get(win).state, 'live')
+  assert.equal(messages.at(-1).payload.nativeRounded, false)
   assert.equal(streams.length, 0)
   assert.equal(messages.some(({ channel }) => channel === 'pin:live-frame'), false)
 
@@ -216,10 +218,10 @@ test('locking stops native presentation and only reopens the authorized source o
   live.dispose(win)
 })
 
-test('a failed DWM host switches only the already-authorized pin to the 5 fps path', async () => {
+test('a failed DWM host switches only the authorized pin to the 5 fps path', async () => {
   const { live, captures, hosts, streams, messages, makeWindow } = nativeFixture()
   const win = makeWindow()
-  live.start(win, bounds, null, 'native')
+  live.start(win, bounds)
   await flush()
   captures[0].resolve({ source: source('301'), frame: frame(1, 11) })
   await flush()

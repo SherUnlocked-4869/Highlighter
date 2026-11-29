@@ -23,7 +23,7 @@ function createLiveWindowPins({ sourcePaths, send, confirmCrop, startFrames = st
       state, reason, title: session.source?.title, lastTime: session.lastTime,
       generation: session.generation, rate: session.interval === 1000 ? 1 : 5,
       canResume: !!(session.source || session.selection),
-      mode: session.mode, nativeVisible: session.nativeVisible,
+      mode: session.mode, nativeVisible: session.nativeVisible, nativeRounded: session.nativeRounded,
       canUseNative: canUseNative(session.win)
     })
   }
@@ -107,9 +107,10 @@ function createLiveWindowPins({ sourcePaths, send, confirmCrop, startFrames = st
     session.lastTime = Date.now()
     session.process = startPresentation(sourcePaths(), session.win, {
       source: session.source, opacity: getOpacity(session.win),
-      onState(state) {
+      onState(state, rounded) {
         if (!current(session, generation)) return
         session.nativeVisible = state === 'visible'
+        session.nativeRounded = rounded
         if (session.nativeVisible) {
           session.retryIndex = 0
           present(session, 'live')
@@ -196,7 +197,7 @@ function createLiveWindowPins({ sourcePaths, send, confirmCrop, startFrames = st
     return session.last
   }
 
-  function start(win, selection, source = null, mode = 'frames') {
+  function start(win, selection, source = null, mode = 'native') {
     dispose(win)
     const session = {
       win, selection, source, interval: 200, retryIndex: 0, generation: 0,

@@ -168,7 +168,7 @@ function startPinRenderer() {
       Object.assign(liveCropPreview.style, { left: x, top: y, width, height })
     }
   })
-  window.pinAPI.onLiveStatus?.(({ state, reason, generation, rate, lastTime, title, canResume, mode, nativeVisible, canUseNative }) => {
+  window.pinAPI.onLiveStatus?.(({ state, reason, generation, rate, lastTime, title, canResume, mode, nativeVisible, nativeRounded, canUseNative }) => {
     liveGeneration = state === 'static' ? -1 : generation
     liveRate = rate
     liveMode = mode || 'frames'
@@ -177,6 +177,7 @@ function startPinRenderer() {
     liveControls.dataset.mode = liveMode
     document.body.dataset.liveLocked = String(state === 'locked' || reason === 'source-protected')
     document.body.dataset.liveNative = String(!!nativeVisible)
+    document.body.dataset.liveSquare = String(nativeVisible === true && nativeRounded === false)
     const statusKey = {
       'source-closed': 'pin.live.closed',
       'source-hidden': 'pin.live.hidden',
@@ -211,6 +212,7 @@ function startPinRenderer() {
       showSurface(pixelImage)
       if (handoff) {
         document.body.dataset.liveNative = 'false'
+        document.body.dataset.liveSquare = 'false'
         window.pinAPI.liveControl('staged', { generation, sequence })
       } else if (!preview) window.pinAPI.liveControl('shown', { generation, sequence })
     } catch {

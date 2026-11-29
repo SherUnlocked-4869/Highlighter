@@ -83,10 +83,16 @@
 | 流畅贴图，静止源 | 4.71% | 514.4 MiB | 229.5／0.4 MiB | 0.15% |
 | 静态贴图，静止源 | 3.86% | 458.5 MiB | 147.5／9.8 MiB | 0.04% |
 
-这轮滚动 Private Bytes 差约 173 MiB，高于 80 MiB 准入预算。追加的短时逐进程采样中，DWM 助手约 2.1 MiB，兼容取帧助手约 64.3 MiB。原生呈现和冻结后等待 25 秒的整树样本相差约 20 MiB，Electron GPU 进程随阶段变化明显。长测的静态对照发生在同进程冻结后，需用等长、同龄的对照分辨运行时间与模式的影响。保留 5 fps 默认档，资源基线、100%／150% 混合 DPI 和 Snow Shot 相对性能继续列为默认切换门禁。原始记录为 `.tmp-live-dwm/resources-*.json` 和 `.tmp-live-dwm/memory-breakdown.json`。
+这轮滚动 Private Bytes 差约 173 MiB，高于 80 MiB 准入预算。追加的短时逐进程采样中，DWM 助手约 2.1 MiB，兼容取帧助手约 64.3 MiB。原生呈现和冻结后等待 25 秒的整树样本相差约 20 MiB，Electron GPU 进程随阶段变化明显。长测的静态对照发生在同进程冻结后，需用等长、同龄的对照分辨运行时间与模式的影响。该轮候选使用 5 fps 默认档。原始记录为 `.tmp-live-dwm/resources-*.json` 和 `.tmp-live-dwm/memory-breakdown.json`。
 
 ### 操作与打包验证
 
 - 副屏验证流畅画面随 pin 移动。滚轮缩放在本次落点的 X、Y 锚点偏差分别为 0.79 和 0.89 DIP。Win32 命中测试在普通态命中 Electron 贴图，穿透态命中后方桌面。两张流畅贴图依次关闭时，原生助手计数从 2 降为 1 再归零，关最后一张后 806 ms 复查结果为零。
 - 使用滚动编号源，短暂停住画面以对齐各操作。正常 IPC 路径的复制、保存、拆图预览和冻结后再次复制，在整幅 1280×720 上逐像素一致。拆图使用包含拆图功能的组合工作区验证。用隔离文件代替系统剪贴板及保存对话框。冻结后助手数归零。
 - `npm test` 通过 3642 项，`npm run check` 和 `npm run check:version` 通过。Windows x64 解包候选通过启动探针、Electron fuses 和包内 WGC 后台窗口四帧探针。日用安装 ASAR 和旧 stash 校验一致。候选及证据位于 `.tmp-live-dwm/candidate-final`，未签名，实窗交互验证使用隔离开发启动。
+
+### 默认模式和圆角调整
+
+按后续要求，新建实时贴图默认进入流畅模式。原生呈现初始化失败时自动切换至 5 fps，工具栏仍提供 5 fps 与 1 fps 切换。Windows 11 由 DWM 修剪连续画面的外角，Electron 将贴图内容与装饰约束到同一边界。圆角设置不可用时，流畅模式沿用方角轮廓。等长资源对照、100%／150% 混合 DPI 和 Snow Shot 同机对照仍待验证。[Windows 桌面应用圆角](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-rounded-corners)
+
+Windows 11 的 125% 副屏上，以纯色底图检查原生窗口的四个物理角。修复前四角均显示源图像，修复后四角显示底图和窗口阴影，移动与缩放后结果一致。新建直接进入 DWM，连续 PNG 消息为零。验证了切换 5 fps、1 fps、切回流畅、暂停及转静态。截图工具栏使用指定本地图标库 `pip.svg` 的原始路径，沿用现有 17×17 单色遮罩。

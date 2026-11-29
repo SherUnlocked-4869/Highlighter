@@ -8,10 +8,7 @@ use windows::{
     core::w,
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        Graphics::{
-            Dwm::*,
-            Gdi::{ClientToScreen, CreateRoundRectRgn, DeleteObject, SetWindowRgn},
-        },
+        Graphics::{Dwm::*, Gdi::ClientToScreen},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
@@ -71,6 +68,7 @@ struct Host {
     hooks: Vec<HWINEVENTHOOK>,
     layout: Option<(RECT, RECT, bool, u8)>,
     last_state: Option<&'static str>,
+    rounded: bool,
 }
 
 impl Drop for Host {
@@ -138,9 +136,20 @@ impl Host {
             hooks: Vec::new(),
             layout: None,
             last_state: None,
+            rounded: false,
         };
         unsafe {
             SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA)?;
+            // On Windows 11 the thumbnail needs compositor rounding. An HWND region
+            // does not clip it. Older systems can present with matching square corners.
+            let corner = DWMWCP_ROUND;
+            host.rounded = DwmSetWindowAttribute(
+                window,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                std::mem::size_of_val(&corner) as u32,
+            )
+            .is_ok();
             host.thumbnail = Some(DwmRegisterThumbnail(window, source.handle)?);
         }
         WATCH.with(|state| state.set(Some((window, source.handle, shell))));
@@ -174,7 +183,11 @@ impl Host {
 
     fn state(&mut self, output: &mut impl Write, state: &'static str) -> Result<()> {
         if self.last_state != Some(state) {
-            emit(output, json!({"type":"presentation", "state":state}), &[])?;
+            emit(
+                output,
+                json!({"type":"presentation", "state":state, "rounded":self.rounded}),
+                &[],
+            )?;
             self.last_state = Some(state);
         }
         Ok(())
@@ -263,17 +276,6 @@ impl Host {
         if previous.map(|(_, _, _, old)| old) != Some(opacity) {
             unsafe {
                 SetLayeredWindowAttributes(self.window, COLORREF(0), opacity, LWA_ALPHA)?;
-            }
-        }
-        if resized {
-            let radius =
-                (7 * unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shell) } / 96) as i32;
-            let region =
-                unsafe { CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2) };
-            if !region.is_invalid()
-                && unsafe { SetWindowRgn(self.window, Some(region), false) } == 0
-            {
-                let _ = unsafe { DeleteObject(region.into()) };
             }
         }
         let flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;

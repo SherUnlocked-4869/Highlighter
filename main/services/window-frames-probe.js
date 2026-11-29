@@ -228,7 +228,7 @@ function startWindowPresentation(paths, win, { source, opacity, onState, onEnd }
         if (event.type === 'error') return finish(event.stage || 'present-failed')
         if (event.type !== 'presentation' || !states.has(event.state)) throw Error()
         clearTimeout(startup)
-        onState(event.state)
+        onState(event.state, event.rounded === true)
       }
       if (pending.length > 4096) throw Error()
     } catch {
