@@ -16,7 +16,7 @@
            routes/settings-search.js; this markup only owns the box and the panel. -->
       <div class="sidebar-search" role="search">
         <span class="svg-icon sidebar-search-icon" style="--icon:url('icons/search.svg')" aria-hidden="true"></span>
-        <input id="settingsSearchInput" type="search" autocomplete="off" spellcheck="false" aria-controls="settingsSearchResults" aria-expanded="false" data-i18n-placeholder="config.search.placeholder" data-i18n-aria-label="config.search.label">
+        <input id="settingsSearchInput" type="search" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" autocomplete="off" spellcheck="false" aria-controls="settingsSearchResults" aria-expanded="false" data-i18n-placeholder="config.search.placeholder" data-i18n-aria-label="config.search.label">
         <kbd class="sidebar-search-kbd" data-i18n="config.search.shortcut"></kbd>
         <div id="settingsSearchResults" class="search-results" role="listbox" hidden data-i18n-aria-label="config.search.results-label"></div>
       </div>

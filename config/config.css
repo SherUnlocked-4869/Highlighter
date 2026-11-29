@@ -19,7 +19,13 @@ button,input,select,textarea{font:inherit}
   radial-gradient(78% 66% at 2% -6%, color-mix(in srgb, var(--primary) 6%, transparent), transparent 72%),
   radial-gradient(72% 62% at 104% 102%, color-mix(in srgb, #6f7f52 4%, transparent), transparent 70%)}
 .window-shell::after{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;background-image:var(--skin);background-size:cover;background-position:center;opacity:var(--skin-opacity)}
-.sidebar,.workspace{position:relative;z-index:1}
+/* Both columns used to create z-index:1 stacking contexts, so the later-painted
+   workspace swallowed the sidebar's Ctrl+K result popover, which deliberately
+   overhangs it (296 px panel from a 224 px rail). Keep the workspace context at 1
+   and lift the sidebar's above it so the whole result row is hit-testable; the
+   toast and modal dialogs live on <body> and still paint above both. */
+.sidebar{position:relative;z-index:2}
+.workspace{position:relative;z-index:1}
 
 /* ---------- sidebar ---------- */
 /* The chassis side wall, as glass over the bench wash. --glass-1 is the step the

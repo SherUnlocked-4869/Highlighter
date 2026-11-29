@@ -881,7 +881,7 @@ function recordingTargetSectionMarkup(choices) {
   const displays = recordingWorkbenchState && Array.isArray(recordingWorkbenchState.displays) ? recordingWorkbenchState.displays : []
   const title = `<h2 class="section-title">${t('recording.workbench.target-section')}</h2>`
   if (choices.mode === 'window') {
-    return `<section class="section">${title}<div class="card rec-target-card">${recordingWindowTargetMarkup(choices)}</div></section>`
+    return `<section class="section" id="recordingTargetSection">${title}<div class="card rec-target-card">${recordingWindowTargetMarkup(choices)}</div></section>`
   }
   const intro = choices.mode === 'region'
     ? t('recording.workbench.target-region-note')
@@ -893,7 +893,7 @@ function recordingTargetSectionMarkup(choices) {
   const options = choices.mode === 'display' && displays.length
     ? `<div class="rec-display-list">${displays.map((display) => recordingDisplayOptionMarkup(display, choices)).join('')}</div>`
     : ''
-  return `<section class="section">${title}<div class="card rec-target-card"><p class="rec-note">${intro}</p>${empty}${options}${missing}</div></section>`
+  return `<section class="section" id="recordingTargetSection">${title}<div class="card rec-target-card"><p class="rec-note">${intro}</p>${empty}${options}${missing}</div></section>`
 }
 
 // R4 window picker (contract §2.3): manual refresh only, explicit selection, and a

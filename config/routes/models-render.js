@@ -105,7 +105,7 @@ function renderModelsProviderTab(providers) {
 function renderModelsFeatureTab(providers) {
   const featureRows = modelFeatureRows().map((feature) => featureAssignmentMarkup(feature, providers)).join('')
   const saveLabel = featureAssignmentDraft ? t('config.models.save-features-dirty') : t('config.models.save-features')
-  return `<div class="models-view"><div class="models-provider-toolbar"><div class="models-section-head"><h2>${t('config.models.features-section')}</h2><p>${t('config.models.features-description')}</p></div></div><div class="card feature-model-card"><div class="feature-model-head"><div><b>${t('config.models.feature-list')}</b><small>${t('config.models.feature-list-hint')}</small></div></div><div class="feature-model-list">${featureRows || '<div class="empty compact-empty">' + t('config.models.no-features') + '</div>'}</div></div><div class="model-save-row"><button class="button primary" id="saveFeatureAssignments">${saveLabel}</button></div></div>`
+  return `<div class="models-view"><div class="models-provider-toolbar"><div class="models-section-head"><h2>${t('config.models.features-section')}</h2><p>${t('config.models.features-description')}</p></div></div><div class="card feature-model-card" data-section="model-features"><div class="feature-model-head"><div><b>${t('config.models.feature-list')}</b><small>${t('config.models.feature-list-hint')}</small></div></div><div class="feature-model-list">${featureRows || '<div class="empty compact-empty">' + t('config.models.no-features') + '</div>'}</div></div><div class="model-save-row"><button class="button primary" id="saveFeatureAssignments">${saveLabel}</button></div></div>`
 }
 
 

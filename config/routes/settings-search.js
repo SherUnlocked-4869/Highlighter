@@ -20,7 +20,14 @@
 //               tokens such as "scrypt" or "zip". No hardcoded Chinese here: the
 //               Chinese/English/Traditional-Chinese words all come from the
 //               locale tables.
-//   target?     DOM id, or an attribute selector like [data-switch="compact"]
+//   target?     DOM id, a bare data attribute like [data-recording-frame-rate], or
+//               an attribute-value selector like [data-switch="compact"]
+//   preactivate? selector of a control that has to be clicked before `target` exists
+//               (a sub-tab/expander); e.g. the usage custom-range tab gates its Apply
+//               button. Missing preactivate controls fall through to fallbackTarget.
+//   fallbackTarget? selector of the user-visible entry point for a conditionally
+//               rendered target (usage opt-in). Keeps the jump useful instead of
+//               landing on a page with nothing focused.
 //
 // Matching is owned by searchSettings(): case-insensitive, every whitespace-
 // separated token must hit, and earlier/higher-priority field hits rank first.
@@ -105,16 +112,15 @@
     { route: 'recording', tab: 'recent', tabKey: 'recording.records.tab-recent', key: 'recording.records.tab-recent', keywords: ['recording.workbench.records-section'] },
     { route: 'recording', tab: 'all', tabKey: 'recording.records.tab-all', key: 'recording.records.tab-all', keywords: ['recording.records.total'] },
     { route: 'recording', key: 'recording.workbench.start-display', target: 'recordingStartButton', keywords: ['recording.workbench.start-region', 'recording.workbench.start-window'] },
-    { route: 'recording', key: 'recording.workbench.target-section', target: '[data-recording-tab="recent"]', keywords: ['recording.workbench.target-display-note'] },
-    { route: 'recording', key: 'recording.workbench.frame-rate', target: 'frame-rate-select', keywords: ['recording.workbench.fps'] },
-    { route: 'recording', key: 'recording.workbench.quality', target: 'quality-select', keywords: ['recording.workbench.params-section'] },
-    { route: 'recording', key: 'recording.workbench.countdown', target: 'countdown-select', keywords: ['recording.workbench.countdown-seconds'] },
-    { route: 'recording', key: 'recording.workbench.audio-section', target: 'microphone-device', keywords: ['recording.workbench.audio-system', 'recording.workbench.audio-microphone'] },
-    { route: 'recording', key: 'recording.preflight.check-microphone', target: 'preflight-retry', keywords: ['recording.preflight.level-good'] },
+    { route: 'recording', key: 'recording.workbench.target-section', target: 'recordingTargetSection', keywords: ['recording.workbench.target-display-note'] },
+    { route: 'recording', key: 'recording.workbench.frame-rate', target: '[data-recording-frame-rate]', keywords: ['recording.workbench.fps'] },
+    { route: 'recording', key: 'recording.workbench.quality', target: '[data-recording-quality]', keywords: ['recording.workbench.params-section'] },
+    { route: 'recording', key: 'recording.workbench.countdown', target: '[data-recording-countdown]', keywords: ['recording.workbench.countdown-seconds'] },
+    { route: 'recording', key: 'recording.workbench.audio-section', target: '[data-recording-device]', keywords: ['recording.workbench.audio-system', 'recording.workbench.audio-microphone'] },
+    { route: 'recording', key: 'recording.preflight.check-microphone', target: '[data-recording-preflight]', keywords: ['recording.preflight.level-good'] },
 
     // --- device battery ---
-    { route: 'device-battery', key: 'config.route.device-battery', keywords: ['battery', 'device'] },
-    { route: 'device-battery', key: 'config.route.device-battery', target: 'deviceBatteryRefresh', keywords: ['battery', 'refresh'] },
+    { route: 'device-battery', key: 'config.route.device-battery', keywords: ['battery', 'device', 'refresh'] },
 
     // --- selection toolbar ---
     { route: 'selection-toolbar', key: 'config.route.selection-toolbar', keywords: ['config.selection-toolbar.description'] },
@@ -137,7 +143,7 @@
     // --- clipboard history ---
     { route: 'clipboard-history', key: 'clipboard.title', keywords: ['clipboard.description', 'clipboard.manage-enabled'] },
     { route: 'clipboard-history', key: 'clipboard.open', target: 'clipboard-open', keywords: ['clipboard.refresh'] },
-    { route: 'clipboard-history', key: 'clipboard.privacy', target: 'clipboard-excluded', keywords: ['clipboard.excluded-hint'] },
+    { route: 'clipboard-history', key: 'clipboard.excluded', target: 'clipboard-excluded', keywords: ['clipboard.privacy', 'clipboard.excluded-hint'] },
     { route: 'clipboard-history', key: 'clipboard.clear-all', target: 'clipboard-clear-all', keywords: ['clipboard.clear-ordinary'] },
     { route: 'clipboard-history', key: 'clipboard.capacity.title', target: 'clipboard-capacity-card', keywords: ['clipboard.capacity.disk', 'clipboard.capacity.payload'] },
 
@@ -145,9 +151,9 @@
     { route: 'usage', key: 'config.route.usage', keywords: ['config.usage.subtitle', 'token'] },
     { route: 'usage', key: 'config.usage.refresh', target: 'refreshUsage', keywords: ['config.usage.scan.started'] },
     { route: 'usage', key: 'config.usage.coverage.title', target: 'usageCoverage', keywords: ['config.usage.coverage.last-scan'] },
-    { route: 'usage', key: 'config.usage.heatmap.level', target: 'usageHeatmap', keywords: ['config.usage.heatmap.title'] },
-    { route: 'usage', key: 'config.usage.dashboard.snapshot-row', target: 'usageSnapshots', keywords: ['config.usage.dashboard.import-preview'] },
-    { route: 'usage', key: 'config.usage.range.apply', target: 'usageEvery', keywords: ['config.usage.range.from', 'config.usage.range.to'] },
+    { route: 'usage', key: 'config.usage.heatmap.title', target: 'usageHeatmap', fallbackTarget: '[data-usage-enable]', keywords: ['config.usage.heatmap.level', 'config.usage.heatmap.hint'] },
+    { route: 'usage', key: 'config.usage.dashboard.snapshots', target: 'usageSnapshots', fallbackTarget: '[data-usage-enable]', keywords: ['config.usage.dashboard.snapshot-row', 'config.usage.dashboard.import-preview'] },
+    { route: 'usage', key: 'config.usage.range.apply', target: '[data-usage-range-apply]', preactivate: '[data-usage-tab="custom"]', fallbackTarget: '[data-usage-enable]', keywords: ['config.usage.range.from', 'config.usage.range.to', 'config.usage.range.label'] },
 
     // --- general settings ---
     { route: 'settings-general', key: 'config.route.settings-general', keywords: ['config.settings-general.description'] },
@@ -161,7 +167,7 @@
     { route: 'settings-general', key: 'config.settings-system.enable-tray', target: '[data-switch="enableTray"]', keywords: [] },
     { route: 'settings-general', key: 'config.settings-system.game-mode', target: '[data-switch="gameMode"]', keywords: ['config.settings-system.game-mode-hint'] },
     { route: 'settings-general', key: 'config.settings-system.run-log', target: '[data-switch="runLog"]', keywords: [] },
-    { route: 'settings-general', key: 'config.general.modules-section', target: '[data-switch="ocr"]', keywords: ['config.plugin.ocr-title', 'config.plugins.description'] },
+    { route: 'settings-general', key: 'config.general.modules-section', sectionId: 'modules', keywords: ['config.plugin.ocr-title', 'config.plugins.description'] },
     { route: 'settings-general', key: 'config.about.update-channel', target: 'updateChannel', keywords: ['config.about.auto-check-updates', 'config.about.channel-beta'] },
     { route: 'settings-general', key: 'config.about.update-section', target: 'updateCard', keywords: ['config.about.check-update'] },
 
@@ -197,7 +203,7 @@
     { route: 'models', tab: 'providers', key: 'config.models.add-provider', target: 'addModelProvider', keywords: ['config.models.add-coding-plan'] },
     { route: 'models', tab: 'providers', key: 'config.models.save-providers', target: 'saveProviderSettings', keywords: ['config.models.providers-saved'] },
     { route: 'models', tab: 'providers', key: 'config.models.open-config-file', target: 'openModelConfigFile', keywords: ['json'] },
-    { route: 'models', tab: 'features', key: 'config.models.features-section', target: 'saveFeatureAssignments', keywords: ['config.models.feature-list-hint'] },
+    { route: 'models', tab: 'features', key: 'config.models.features-section', sectionId: 'model-features', keywords: ['config.models.feature-list-hint'] },
     { route: 'models', tab: 'defaults', key: 'config.function-settings.ai-max-tokens', target: 'aiMaxTokens', keywords: ['config.models.tab-defaults'] },
     { route: 'models', tab: 'defaults', key: 'config.function-settings.ai-target-language', target: 'aiTargetLanguage', keywords: ['config.models.tab-defaults'] },
     { route: 'models', tab: 'defaults', key: 'config.models.prompt-settings-link', target: 'openPromptSettings', keywords: ['config.route.selection-toolbar'] },
@@ -212,8 +218,8 @@
     { route: 'settings-system', key: 'config.settings-system.backup-archive-export', target: 'exportBackupArchive', keywords: ['zip', 'hlbackup', 'backup'] },
     { route: 'settings-system', key: 'config.settings-system.backup-archive-import', target: 'importBackupArchive', keywords: ['zip', 'hlbackup', 'restore'] },
     { route: 'settings-system', key: 'config.settings-system.backup-archive-password', target: 'backupArchivePassword', keywords: ['password', 'scrypt', 'aes'] },
-    { route: 'settings-system', key: 'config.settings-system.proxy-section', target: 'proxyPort', keywords: ['proxy', 'config.settings-system.proxy-auto-start'] },
-    { route: 'settings-system', key: 'config.settings-system.diagnostics-section', target: 'exportDiagnostics', keywords: ['diagnostics', 'config.settings-system.include-crash-dumps'] },
+    { route: 'settings-system', key: 'config.settings-system.proxy-section', sectionId: 'proxy', keywords: ['proxy', 'config.settings-system.proxy-auto-start'] },
+    { route: 'settings-system', key: 'config.settings-system.diagnostics-section', sectionId: 'diagnostics', keywords: ['diagnostics', 'config.settings-system.include-crash-dumps'] },
     { route: 'settings-system', key: 'config.settings-system.clear-history', target: 'clearData', keywords: ['config.settings-system.danger-section'] },
     { route: 'settings-system', key: 'config.settings-system.reset', target: 'resetSettings', keywords: ['config.settings-system.danger-section', 'reset'] },
 
@@ -257,6 +263,8 @@
         tabKey: entry.tabKey || '',
         sectionId: entry.sectionId || '',
         target: entry.target || '',
+        preactivate: entry.preactivate || '',
+        fallbackTarget: entry.fallbackTarget || '',
         key: entry.key,
         label,
         routeLabel,
@@ -352,6 +360,111 @@
     })
   }
 
+  // Same poll for a bare selector (sub-tab / expander prerequisites).
+  function waitForSelector (selector, attempts = TARGET_POLL_ATTEMPTS) {
+    return new Promise((resolve) => {
+      const found = selector && isBrowser() ? document.querySelector(selector) : null
+      if (found || attempts <= 0 || !isBrowser()) {
+        resolve(found)
+        return
+      }
+      window.setTimeout(() => resolve(waitForSelector(selector, attempts - 1)), TARGET_POLL_MS)
+    })
+  }
+
+  // Elements that already accept focus; everything else (sections, rows) gets a
+  // programmatic -1 tabindex so the jump can actually land on it.
+  const FOCUSABLE_TAGS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'A'])
+
+  function focusTarget (target) {
+    if (!target || typeof target.focus !== 'function') return false
+    if (!target.hasAttribute('tabindex') && !FOCUSABLE_TAGS.has(target.tagName)) target.setAttribute('tabindex', '-1')
+    try {
+      target.focus({ preventScroll: true })
+    } catch {
+      try { target.focus() } catch { return false }
+    }
+    return true
+  }
+
+  function markTarget (target, options = {}) {
+    const focus = options.focus !== false
+    const scroll = options.scroll !== false
+    if (scroll) {
+      try {
+        target.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+      } catch { /* older webview */ }
+    }
+    if (focus) focusTarget(target)
+    target.classList.add(HIGHLIGHT_CLASS)
+  }
+
+  // P2-04: the recording workbench and the usage dashboard render asynchronously
+  // (first workbench-state read, device enumeration, scan results) and REPLACE the
+  // page, so a node focused and highlighted at jump time is detached a few hundred
+  // milliseconds later. The user-visible contract is that the control they asked for
+  // keeps the focus and the documented 1.8 s highlight, so the hit follows its
+  // re-render instead of pointing at a dead node.
+  let targetTracker = null
+
+  function stopTargetTracking () {
+    if (!targetTracker) return
+    const tracker = targetTracker
+    targetTracker = null
+    if (tracker.observer) tracker.observer.disconnect()
+    if (typeof window.clearTimeout === 'function') window.clearTimeout(tracker.timer)
+    if (tracker.node && tracker.node.classList) tracker.node.classList.remove(HIGHLIGHT_CLASS)
+  }
+
+  function activeRouteName () {
+    try {
+      // currentRoute is the shell's lexical global (config.js); classic scripts share
+      // the global scope, but unit-test harnesses do not define it.
+      return typeof currentRoute === 'string' ? currentRoute : ''
+    } catch {
+      return ''
+    }
+  }
+
+  function trackTarget (entry, node) {
+    stopTargetTracking()
+    const tracker = { entry, node, deadline: Date.now() + HIGHLIGHT_MS, observer: null, timer: 0 }
+    const finish = () => {
+      if (targetTracker === tracker) stopTargetTracking()
+    }
+    targetTracker = tracker
+    tracker.timer = window.setTimeout(finish, HIGHLIGHT_MS)
+    if (targetTracker !== tracker) return
+    if (typeof MutationObserver !== 'function' || !document.body) return
+    tracker.observer = new MutationObserver(() => {
+      if (targetTracker !== tracker) return
+      if (Date.now() >= tracker.deadline) {
+        finish()
+        return
+      }
+      const route = activeRouteName()
+      if (route && route !== entry.route) {
+        finish()
+        return
+      }
+      if (tracker.node && tracker.node.isConnected) return
+      const next = findTarget(entry) || (entry.fallbackTarget ? findTarget({ target: entry.fallbackTarget }) : null)
+      if (!next || next === tracker.node) return
+      // Follow the re-render only while the focus is still ours (the replaced node, or
+      // BODY after the replacement detached it). A user who moved on keeps their new
+      // focus and the hit stops instead of flashing a ring behind their back.
+      const active = document.activeElement
+      const keepFocus = active === tracker.node || active === document.body || active === null || active === undefined
+      if (!keepFocus) {
+        finish()
+        return
+      }
+      tracker.node = next
+      markTarget(next, { focus: true, scroll: false })
+    })
+    tracker.observer.observe(document.body, { childList: true, subtree: true })
+  }
+
   function activateTab (entry, attempts = TARGET_POLL_ATTEMPTS) {
     const attribute = TAB_ATTRIBUTE_BY_ROUTE[entry.route]
     if (!attribute || !entry.tab) return Promise.resolve(false)
@@ -379,23 +492,36 @@
     }
   }
 
+  // Prerequisites (a sub-tab/expander) render with the page itself, but the route's
+  // own data read may still be in flight; give them a shorter budget than the target so
+  // a conditionally absent control (usage not enabled yet) falls through to its
+  // fallbackTarget instead of stalling the jump for two full poll windows.
+  const PREACTIVATE_POLL_ATTEMPTS = TARGET_POLL_ATTEMPTS
+
   async function openSearchResult (entry) {
     if (!isBrowser() || !entry) return false
     if (typeof navigate === 'function') navigate(entry.route)
     if (entry.tab) await activateTab(entry)
-    const target = await waitForTarget(entry)
-    if (!target) return false
-    try {
-      target.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
-    } catch { /* older webview */ }
-    if (typeof target.focus === 'function') {
-      if (!target.hasAttribute('tabindex') && target.tagName !== 'BUTTON' && target.tagName !== 'INPUT' && target.tagName !== 'SELECT' && target.tagName !== 'TEXTAREA') {
-        target.setAttribute('tabindex', '-1')
+    let target = null
+    let settled = false
+    if (entry.preactivate) {
+      const control = await waitForSelector(entry.preactivate, PREACTIVATE_POLL_ATTEMPTS)
+      if (control) {
+        // Only click when the control is not already in its target state: the page may
+        // have restored the sub-tab and a blind click would toggle it back.
+        if (control.getAttribute('aria-pressed') !== 'true' && !control.classList.contains('active') && typeof control.click === 'function') control.click()
+        target = await waitForTarget(entry)
+      } else if (entry.fallbackTarget) {
+        settled = true
+        target = await waitForTarget({ target: entry.fallbackTarget }, 5)
       }
-      try { target.focus({ preventScroll: true }) } catch { /* ignore */ }
+    } else {
+      target = await waitForTarget(entry)
     }
-    target.classList.add(HIGHLIGHT_CLASS)
-    window.setTimeout(() => target.classList.remove(HIGHLIGHT_CLASS), HIGHLIGHT_MS)
+    if (!target && !settled && entry.fallbackTarget) target = await waitForTarget({ target: entry.fallbackTarget })
+    if (!target) return false
+    markTarget(target)
+    trackTarget(entry, target)
     return true
   }
 
@@ -404,11 +530,17 @@
     const input = document.getElementById('settingsSearchInput')
     const panel = document.getElementById('settingsSearchResults')
     if (!input || !panel) return null
+    // The component wrapper: Esc closes the popover from anywhere inside it, and a
+    // focus move out of the wrapper (Tab) closes it without clearing the query.
+    const searchRoot = typeof input.closest === 'function'
+      ? (input.closest('.sidebar-search') || input.parentElement || input)
+      : (input.parentElement || input)
 
-    const state = { entries: [], results: [], activeIndex: -1, query: '' }
+    const state = { entries: [], results: [], activeIndex: -1, query: '', composing: false }
     const rebuild = () => {
       state.entries = resolveSettingsSearchIndex(SETTINGS_SEARCH_INDEX, translateKey)
     }
+    const options = () => Array.from(panel.querySelectorAll('[data-search-result]'))
     const closePanel = () => {
       state.results = []
       state.activeIndex = -1
@@ -418,17 +550,34 @@
       input.removeAttribute('aria-activedescendant')
     }
     const setActive = (index) => {
-      if (!state.results.length) return
-      state.activeIndex = (index + state.results.length) % state.results.length
-      panel.querySelectorAll('[data-search-result]').forEach((element, position) => {
+      const count = state.results.length
+      if (!count) return
+      state.activeIndex = ((index % count) + count) % count
+      options().forEach((element, position) => {
         const active = position === state.activeIndex
         element.classList.toggle('active', active)
         element.setAttribute('aria-selected', String(active))
         if (active) {
           input.setAttribute('aria-activedescendant', element.id)
-          element.scrollIntoView({ block: 'nearest' })
+          try { element.scrollIntoView({ block: 'nearest' }) } catch { /* older webview */ }
         }
       })
+    }
+    // P3-01: from 'nothing selected', ArrowDown starts at the first result and ArrowUp
+    // wraps to the LAST one. The old (-1 - 1) arithmetic selected the second-to-last.
+    const moveActive = (delta) => {
+      const count = state.results.length
+      if (!count) return
+      if (state.activeIndex === -1) {
+        setActive(delta > 0 ? 0 : count - 1)
+        return
+      }
+      setActive(state.activeIndex + delta)
+    }
+    const openEntry = (entry) => {
+      closePanel()
+      input.value = ''
+      void openSearchResult(entry)
     }
     const render = () => {
       const query = input.value
@@ -437,6 +586,7 @@
       state.results = searchSettings(state.entries, query).slice(0, RESULTS_LIMIT)
       state.activeIndex = -1
       panel.replaceChildren()
+      input.removeAttribute('aria-activedescendant')
       if (!query.trim()) {
         closePanel()
         return
@@ -444,6 +594,7 @@
       if (!state.results.length) {
         const empty = document.createElement('div')
         empty.className = 'search-result-empty'
+        empty.setAttribute('role', 'status')
         empty.textContent = translateKey('config.search.empty')
         panel.append(empty)
         panel.hidden = false
@@ -451,10 +602,13 @@
         return
       }
       state.results.forEach((entry, index) => {
-        const item = document.createElement('button')
-        item.type = 'button'
-        item.id = `settingsSearchResult-${index}`
+        // aria-activedescendant model (W3C combobox): the input owns the focus and the
+        // options are not tab stops, so Tab leaves the whole component instead of
+        // landing on result 0.
+        const item = document.createElement('div')
+        item.id = 'settingsSearchResult-' + index
         item.className = 'search-result'
+        item.tabIndex = -1
         item.setAttribute('role', 'option')
         item.setAttribute('aria-selected', 'false')
         item.dataset.searchResult = String(index)
@@ -463,14 +617,11 @@
         label.textContent = entry.label
         const meta = document.createElement('span')
         meta.className = 'search-result-meta'
-        meta.textContent = [entry.routeLabel, entry.tabLabel].filter(Boolean).join(' · ')
+        meta.textContent = [entry.routeLabel, entry.tabLabel].filter(Boolean).join(' \u00b7 ')
         item.append(label, meta)
+        // Keep the caret in the input on click: mousedown is what would move it.
         item.addEventListener('mousedown', (event) => event.preventDefault())
-        item.addEventListener('click', () => {
-          closePanel()
-          input.value = ''
-          void openSearchResult(entry)
-        })
+        item.addEventListener('click', () => openEntry(entry))
         panel.append(item)
       })
       panel.hidden = false
@@ -483,29 +634,53 @@
 
     input.addEventListener('input', render)
     input.addEventListener('focus', () => { if (input.value.trim()) render() })
+    input.addEventListener('compositionstart', () => { state.composing = true })
+    input.addEventListener('compositionend', () => { state.composing = false })
     input.addEventListener('keydown', (event) => {
+      // P2-01: while an input-method composition is open, candidate keys belong to the
+      // IME. Chromium reports the committing Enter with isComposing=true (Windows also
+      // keyCode 229); the standalone Enter after compositionend is the one that opens.
+      if (state.composing || event.isComposing || event.keyCode === 229) return
       if (event.key === 'ArrowDown') {
         event.preventDefault()
-        if (panel.hidden) render()
-        setActive(state.activeIndex + 1)
+        if (panel.hidden || !state.results.length) render()
+        moveActive(1)
       } else if (event.key === 'ArrowUp') {
         event.preventDefault()
-        setActive(state.activeIndex - 1)
+        if (panel.hidden || !state.results.length) render()
+        moveActive(-1)
       } else if (event.key === 'Enter') {
+        if (panel.hidden) return
         const entry = state.results[state.activeIndex] || state.results[0]
         if (!entry) return
         event.preventDefault()
-        closePanel()
-        input.value = ''
-        void openSearchResult(entry)
+        openEntry(entry)
       } else if (event.key === 'Escape') {
+        if (panel.hidden) return
         event.preventDefault()
         closePanel()
         input.value = ''
-        input.blur()
+      } else if (event.key === 'Tab') {
+        // No preventDefault: the browser moves focus out of the combobox on its own.
+        if (!panel.hidden) closePanel()
       }
     })
+    const onComponentKeyDown = (event) => {
+      if (event.defaultPrevented || event.key !== 'Escape' || panel.hidden) return
+      event.preventDefault()
+      closePanel()
+      input.value = ''
+    }
+    if (searchRoot && searchRoot !== input) searchRoot.addEventListener('keydown', onComponentKeyDown)
+    if (searchRoot && searchRoot !== input) {
+      searchRoot.addEventListener('focusout', (event) => {
+        const next = event.relatedTarget
+        if (next && searchRoot.contains(next)) return
+        if (!panel.hidden) closePanel()
+      })
+    }
     document.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.keyCode === 229) return
       const isShortcut = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
         (event.key === 'k' || event.key === 'K')
       if (isShortcut) {
@@ -516,7 +691,8 @@
     })
     document.addEventListener('mousedown', (event) => {
       if (panel.hidden) return
-      if (input.contains(event.target) || panel.contains(event.target)) return
+      if (searchRoot && searchRoot.contains(event.target)) return
+      if (panel.contains(event.target)) return
       closePanel()
     })
     closePanel()

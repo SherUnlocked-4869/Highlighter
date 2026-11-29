@@ -265,25 +265,48 @@ test('N06: resolveSettingsSearchIndex translates keywords at search time (no bak
   }
 })
 
-test('N06: every indexed target exists in the settings-window sources', () => {
+test('N06: every indexed anchor exists in the settings-window sources', () => {
   const tabAttribute = search.TAB_ATTRIBUTE_BY_ROUTE
+  // Only ids/attribute names/values from the index are interpolated here, so a dot
+  // escape is enough; the point is to avoid building regexes by hand per entry.
+  const escapeRegExp = (value) => value.replace(/\./g, '\\.')
+  const checkSelector = (selector, label) => {
+    if (selector.startsWith('[')) {
+      const valued = /^\[[^=\]]+="([^"]+)"\]$/.exec(selector)
+      if (valued) {
+        const value = valued[1]
+        assert.ok(configSource.includes("'" + value + "'") || configSource.includes('"' + value + '"'),
+          label + ' uses attribute value "' + value + '" that the settings window never renders')
+        return
+      }
+      const bare = /^\[([a-z0-9-]+)\]$/.exec(selector)
+      assert.ok(bare, label + ' is not a supported attribute selector: ' + selector)
+      // The attribute must be rendered as an attribute, not merely be the prefix of a
+      // longer one (data-recording-preflight vs data-recording-preflight-action).
+      assert.match(configSource, new RegExp('\\s' + escapeRegExp(bare[1]) + '(?=[\\s=>])'),
+        label + ' renders no ' + selector + ' attribute in the settings window')
+      return
+    }
+    // Match a plain id as the id attribute itself. The old substring check also
+    // matched data-testid="frame-rate-select" (which contains id="frame-rate-select"),
+    // and that is exactly how the three wrong recording anchors passed review.
+    assert.match(configSource, new RegExp('(?:^|[\\s"\'>])id="' + escapeRegExp(selector) + '"'),
+      label + ' target #' + selector + ' is missing from the settings window')
+  }
   for (const entry of search.SETTINGS_SEARCH_INDEX) {
     if (entry.tab) {
       const attribute = tabAttribute[entry.route]
-      assert.ok(attribute, `${entry.route} has no tab attribute mapping`)
-      assert.ok(configSource.includes(`'${entry.tab}'`) || configSource.includes(`"${entry.tab}"`),
-        `tab value "${entry.tab}" is not produced by ${entry.route}`)
+      assert.ok(attribute, entry.route + ' has no tab attribute mapping')
+      assert.ok(configSource.includes("'" + entry.tab + "'") || configSource.includes('"' + entry.tab + '"'),
+        'tab value "' + entry.tab + '" is not produced by ' + entry.route)
     }
-    if (entry.target) {
-      if (entry.target.startsWith('[')) {
-        const value = /^\[[^=]+="([^"]+)"\]$/.exec(entry.target)?.[1]
-        assert.ok(value, `${entry.target} is not a supported attribute selector`)
-        assert.ok(configSource.includes(`'${value}'`) || configSource.includes(`"${value}"`),
-          `attribute target ${entry.target} is not rendered by the settings window`)
-      } else {
-        assert.ok(configSource.includes(`id="${entry.target}"`), `target #${entry.target} is missing from the settings window`)
-      }
+    if (entry.sectionId) {
+      assert.match(configSource, new RegExp('data-section="' + escapeRegExp(entry.sectionId) + '"'),
+        entry.key + ' section anchor data-section="' + entry.sectionId + '" is missing from the settings window')
     }
+    if (entry.target) checkSelector(entry.target, entry.key)
+    if (entry.preactivate) checkSelector(entry.preactivate, entry.key + ' preactivate')
+    if (entry.fallbackTarget) checkSelector(entry.fallbackTarget, entry.key + ' fallback')
   }
 })
 
@@ -472,6 +495,424 @@ test('N06: the Ctrl+K wiring renders results, navigates and highlights the targe
     else globalThis.navigate = previous.navigate
     if (previous.t === undefined) delete globalThis.t
     else globalThis.t = previous.t
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Interaction contracts from the 2026-11-29 delivery review: IME composition,
+// the W3C combobox keyboard model, re-render survival, prerequisite/fallback
+// anchors and the popover stacking. These drive the browser half of
+// routes/settings-search.js against a DOM harness that models only the API
+// surface the module touches.
+// ---------------------------------------------------------------------------
+
+function createSettingsSearchDom () {
+  function createElement (tagName = 'div') {
+    const listeners = new Map()
+    const attributes = new Map()
+    const children = []
+    const classes = new Set()
+    const element = {
+      tagName: tagName.toUpperCase(),
+      id: '',
+      className: '',
+      type: '',
+      textContent: '',
+      hidden: false,
+      value: '',
+      tabIndex: 0,
+      isConnected: true,
+      dataset: {},
+      focused: false,
+      scrolled: false,
+      clicked: 0,
+      listeners,
+      children,
+      classList: {
+        add (name) { classes.add(name) },
+        remove (name) { classes.delete(name) },
+        toggle (name, force) {
+          if (force === undefined) {
+            if (classes.has(name)) classes.delete(name)
+            else classes.add(name)
+          } else if (force) classes.add(name)
+          else classes.delete(name)
+        },
+        contains (name) { return classes.has(name) }
+      },
+      addEventListener (type, handler) {
+        const list = listeners.get(type) || []
+        list.push(handler)
+        listeners.set(type, list)
+      },
+      emit (type, event) {
+        for (const handler of listeners.get(type) || []) handler(event)
+      },
+      setAttribute (name, value) { attributes.set(name, String(value)) },
+      getAttribute (name) { return attributes.has(name) ? attributes.get(name) : null },
+      removeAttribute (name) { attributes.delete(name) },
+      hasAttribute (name) { return attributes.has(name) },
+      focus () {
+        document.activeElement = element
+        element.focused = true
+      },
+      select () {},
+      blur () {
+        if (document.activeElement === element) document.activeElement = null
+        element.focused = false
+      },
+      scrollIntoView () { element.scrolled = true },
+      click () {
+        element.clicked += 1
+        element.emit('click', {})
+      },
+      append (...nodes) { children.push(...nodes) },
+      replaceChildren (...nodes) { children.length = 0; children.push(...nodes) },
+      contains (node) { return node === element || children.includes(node) },
+      querySelectorAll (selector) {
+        if (selector === '[data-search-result]') return children.filter((child) => Object.hasOwn(child.dataset, 'searchResult'))
+        return []
+      },
+      closest () { return closestMap.get(element) || null }
+    }
+    return element
+  }
+
+  const targets = new Map()
+  const selectors = new Map()
+  const closestMap = new Map()
+  const timers = []
+  const documentListeners = new Map()
+  const observers = []
+  let timerId = 1
+
+  const root = createElement('div')
+  root.className = 'sidebar-search'
+  const input = createElement('input')
+  input.id = 'settingsSearchInput'
+  const panel = createElement('div')
+  panel.id = 'settingsSearchResults'
+  panel.hidden = true
+  root.append(input, panel)
+  closestMap.set(input, root)
+
+  const document = {
+    body: createElement('body'),
+    activeElement: null,
+    getElementById (id) {
+      if (id === 'settingsSearchInput') return input
+      if (id === 'settingsSearchResults') return panel
+      return targets.get(id) || null
+    },
+    querySelector (selector) {
+      const section = /^\[data-section="([^"]+)"\]$/.exec(selector)
+      if (section) return selectors.get('section:' + section[1]) || null
+      return selectors.get(selector) || null
+    },
+    querySelectorAll () { return [] },
+    createElement (tagName) { return createElement(tagName) },
+    addEventListener (type, handler) {
+      const list = documentListeners.get(type) || []
+      list.push(handler)
+      documentListeners.set(type, list)
+    }
+  }
+
+  // The wrapper is the whole component: the module registers Esc/focusout on it.
+  root.contains = (node) => node === root || node === input || node === panel || panel.contains(node)
+  root.querySelectorAll = (selector) => (selector === '[data-search-result]' ? panel.querySelectorAll(selector) : [])
+
+  const window = {
+    innerWidth: 1200,
+    setTimeout (handler) {
+      const id = timerId
+      timerId += 1
+      timers.push({ id, handler })
+      return id
+    },
+    clearTimeout (id) {
+      const index = timers.findIndex((entry) => entry.id === id)
+      if (index >= 0) timers.splice(index, 1)
+    },
+    matchMedia () { return { matches: true } }
+  }
+
+  class MutationObserverStub {
+    constructor (callback) {
+      this.callback = callback
+      this.connected = false
+      observers.push(this)
+    }
+    observe () { this.connected = true }
+    disconnect () { this.connected = false }
+  }
+
+  return {
+    document,
+    window,
+    root,
+    input,
+    panel,
+    targets,
+    selectors,
+    documentListeners,
+    MutationObserver: MutationObserverStub,
+    navigated: [],
+    flushTimers () {
+      const pending = timers.splice(0, timers.length)
+      for (const entry of pending) entry.handler()
+    },
+    flushMutation () {
+      for (const observer of observers) {
+        if (observer.connected) observer.callback()
+      }
+    }
+  }
+}
+
+async function withSettingsSearchDom (options, body) {
+  const harness = createSettingsSearchDom()
+  const previous = {
+    document: globalThis.document,
+    window: globalThis.window,
+    navigate: globalThis.navigate,
+    t: globalThis.t,
+    MutationObserver: globalThis.MutationObserver,
+    currentRoute: globalThis.currentRoute
+  }
+  globalThis.document = harness.document
+  globalThis.window = harness.window
+  globalThis.MutationObserver = harness.MutationObserver
+  globalThis.currentRoute = options.currentRoute || 'about'
+  const navigated = []
+  harness.navigated = navigated
+  globalThis.navigate = (route) => navigated.push(route)
+  globalThis.t = (key) => key
+  for (const [selector, element] of Object.entries(options.selectors || {})) harness.selectors.set(selector, element)
+  for (const [id, element] of Object.entries(options.targets || {})) harness.targets.set(id, element)
+  try {
+    return await body(harness)
+  } finally {
+    search.initSettingsSearch.instance = null
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete globalThis[key]
+      else globalThis[key] = value
+    }
+  }
+}
+
+test('N06: an IME candidate Enter is left to the input method (P2-01)', async () => {
+  await withSettingsSearchDom({ currentRoute: 'about' }, async (harness) => {
+    assert.ok(search.initSettingsSearch(), 'the component initializes against the harness DOM')
+    const input = harness.input
+    const panel = harness.panel
+    harness.documentListeners.get('keydown')[0]({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: 'k', preventDefault () {} })
+    input.value = 'backup'
+    input.emit('input', {})
+    assert.equal(panel.hidden, false, 'the result list is open before the composition')
+    assert.ok(panel.children.length > 0)
+    input.emit('compositionstart', {})
+    let prevented = false
+    input.emit('keydown', { key: 'Enter', isComposing: true, keyCode: 13, preventDefault () { prevented = true } })
+    assert.equal(prevented, false, 'the IME candidate key must not be consumed by the search')
+    assert.deepEqual(harness.navigated, [], 'the candidate Enter must not navigate')
+    assert.equal(panel.hidden, false, 'the candidate Enter must leave the result list open')
+    assert.equal(input.value, 'backup', 'the candidate Enter must not clear the query')
+    input.emit('compositionend', {})
+    input.emit('keydown', { key: 'Enter', isComposing: false, keyCode: 13, preventDefault () {} })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(harness.navigated, ['settings-system'], 'the standalone Enter opens the first result')
+  })
+})
+
+test('N06: the combobox keyboard model starts at the last item and Tab leaves the component (P3-01)', async () => {
+  await withSettingsSearchDom({ currentRoute: 'about' }, async (harness) => {
+    search.initSettingsSearch()
+    const input = harness.input
+    const panel = harness.panel
+    harness.documentListeners.get('keydown')[0]({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, key: 'k', preventDefault () {} })
+    input.value = 'backup'
+    input.emit('input', {})
+    const options = panel.querySelectorAll('[data-search-result]')
+    assert.ok(options.length >= 3, 'expected several backup results, got ' + options.length)
+    let prevented = false
+    input.emit('keydown', { key: 'ArrowUp', preventDefault () { prevented = true } })
+    assert.equal(prevented, true)
+    assert.equal(options[options.length - 1].getAttribute('aria-selected'), 'true',
+      'ArrowUp from nothing selected must select the LAST result')
+    assert.equal(input.getAttribute('aria-activedescendant'), options[options.length - 1].id)
+    input.emit('keydown', { key: 'ArrowDown', preventDefault () {} })
+    assert.equal(options[0].getAttribute('aria-selected'), 'true', 'ArrowDown wraps to the first result')
+    for (const option of options) {
+      assert.equal(option.tabIndex, -1, 'options are not tab stops (aria-activedescendant model)')
+      assert.equal(option.getAttribute('role'), 'option')
+    }
+    let tabPrevented = false
+    input.emit('keydown', { key: 'Tab', preventDefault () { tabPrevented = true } })
+    assert.equal(tabPrevented, false, 'Tab must not be consumed, so focus can leave the component')
+    assert.equal(panel.hidden, true)
+    assert.equal(input.getAttribute('aria-expanded'), 'false')
+    assert.equal(input.getAttribute('aria-activedescendant'), null)
+    input.value = 'backup'
+    input.emit('input', {})
+    assert.equal(panel.hidden, false)
+    let escapePrevented = false
+    harness.root.emit('keydown', { key: 'Escape', defaultPrevented: false, preventDefault () { escapePrevented = true } })
+    assert.equal(escapePrevented, true)
+    assert.equal(panel.hidden, true, 'Escape closes the list from anywhere inside the component')
+  })
+})
+
+test('N06: a re-rendered target keeps the focus and highlight, and a route change stops tracking (P2-04)', async () => {
+  await withSettingsSearchDom({ currentRoute: 'recording' }, async (harness) => {
+    const entry = {
+      route: 'recording',
+      target: 'recordingTargetSection',
+      key: 'recording.workbench.frame-rate',
+      label: 'FPS',
+      terms: [{ text: 'fps', kind: 'label' }],
+      order: 0
+    }
+    const first = harness.document.createElement('section')
+    first.id = 'recordingTargetSection'
+    harness.targets.set('recordingTargetSection', first)
+    assert.equal(await search.openSearchResult(entry), true)
+    assert.equal(first.focused, true, 'the jump focuses the target')
+    assert.equal(first.classList.contains(search.HIGHLIGHT_CLASS), true, 'the jump highlights the target')
+    // The asynchronous workbench render replaces the page: the focused node detaches
+    // and the document falls back to BODY.
+    first.isConnected = false
+    harness.document.activeElement = harness.document.body
+    const second = harness.document.createElement('section')
+    second.id = 'recordingTargetSection'
+    harness.targets.set('recordingTargetSection', second)
+    harness.flushMutation()
+    assert.equal(second.focused, true, 'the CURRENT node takes the focus after the re-render')
+    assert.equal(second.classList.contains(search.HIGHLIGHT_CLASS), true, 'the CURRENT node carries the highlight')
+    // A route change by the user stops the tracker instead of stealing focus back.
+    second.isConnected = false
+    harness.document.activeElement = harness.document.body
+    globalThis.currentRoute = 'about'
+    const third = harness.document.createElement('section')
+    third.id = 'recordingTargetSection'
+    harness.targets.set('recordingTargetSection', third)
+    harness.flushMutation()
+    assert.equal(third.focused, false, 'a target replaced after the user left must not steal focus')
+    // A user who focuses something else stops the tracker instead of flashing a ring
+    // behind their back (the route is back to recording, so only the focus path applies).
+    globalThis.currentRoute = 'recording'
+    assert.equal(await search.openSearchResult(entry), true)
+    assert.equal(third.focused, true)
+    const elsewhere = harness.document.createElement('input')
+    harness.document.activeElement = elsewhere
+    third.isConnected = false
+    const fourth = harness.document.createElement('section')
+    fourth.id = 'recordingTargetSection'
+    harness.targets.set('recordingTargetSection', fourth)
+    harness.flushMutation()
+    assert.equal(fourth.focused, false, 'a target re-rendered after the user moved focus must not steal it')
+    assert.equal(fourth.classList.contains(search.HIGHLIGHT_CLASS), false)
+    // The highlight still expires on the documented 1.8 s schedule.
+    harness.flushTimers()
+  })
+})
+
+test('N06: prerequisite and fallback anchors keep conditional results useful (P2-03)', async () => {
+  await withSettingsSearchDom({ currentRoute: 'usage' }, async (harness) => {
+    const enable = harness.document.createElement('button')
+    enable.setAttribute('data-usage-enable', '')
+    harness.selectors.set('[data-usage-enable]', enable)
+    // While usage is opt-in the custom-range tab and its Apply button do not exist;
+    // the visible opt-in button is the useful landing point.
+    const entry = {
+      route: 'usage',
+      target: '[data-usage-range-apply]',
+      preactivate: '[data-usage-tab="custom"]',
+      fallbackTarget: '[data-usage-enable]',
+      key: 'config.usage.range.apply',
+      label: 'Apply',
+      terms: [{ text: 'apply', kind: 'label' }],
+      order: 0
+    }
+    const pending = search.openSearchResult(entry)
+    let settled = false
+    pending.then(() => { settled = true })
+    for (let attempt = 0; attempt < 40 && !settled; attempt += 1) {
+      harness.flushTimers()
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    assert.equal(settled, true, 'the fallback jump settles instead of polling forever')
+    assert.equal(await pending, true)
+    assert.equal(enable.focused, true, 'the opt-in entry point is focused while usage is disabled')
+    assert.equal(enable.classList.contains(search.HIGHLIGHT_CLASS), true)
+    assert.deepEqual(harness.navigated, ['usage'])
+  })
+})
+
+test('N06: an existing prerequisite control is activated before the target is focused (P2-03)', async () => {
+  await withSettingsSearchDom({ currentRoute: 'usage' }, async (harness) => {
+    const tab = harness.document.createElement('button')
+    tab.setAttribute('aria-pressed', 'false')
+    const apply = harness.document.createElement('button')
+    apply.setAttribute('data-usage-range-apply', '')
+    harness.selectors.set('[data-usage-tab="custom"]', tab)
+    harness.selectors.set('[data-usage-range-apply]', apply)
+    const entry = {
+      route: 'usage',
+      target: '[data-usage-range-apply]',
+      preactivate: '[data-usage-tab="custom"]',
+      fallbackTarget: '[data-usage-enable]',
+      key: 'config.usage.range.apply',
+      label: 'Apply',
+      terms: [{ text: 'apply', kind: 'label' }],
+      order: 0
+    }
+    assert.equal(await search.openSearchResult(entry), true)
+    assert.equal(tab.clicked, 1, 'the custom-range tab is selected before the Apply button is located')
+    assert.equal(apply.focused, true)
+    // An already-active prerequisite must not be clicked again (that would toggle the
+    // page back to the previous sub-tab).
+    tab.setAttribute('aria-pressed', 'true')
+    assert.equal(await search.openSearchResult(entry), true)
+    assert.equal(tab.clicked, 1, 'an already-active prerequisite is left alone')
+  })
+})
+
+test('N06: the popover is stacked above the workspace and the input is a combobox', () => {
+  assert.match(html, /id="settingsSearchInput"[^>]*role="combobox"/)
+  assert.match(html, /id="settingsSearchInput"[^>]*aria-autocomplete="list"/)
+  assert.match(html, /id="settingsSearchInput"[^>]*aria-haspopup="listbox"/)
+  // The 296 px panel deliberately overhangs the 224 px rail; before the stacking fix
+  // the workspace's z-index:1 context painted over that overhang.
+  assert.match(css, /\.sidebar\{position:relative;z-index:2\}/)
+  assert.match(css, /\.workspace\{position:relative;z-index:1\}/)
+  assert.match(css, /\.sidebar-search\{position:relative/)
+  assert.match(css, /\.search-results\{position:absolute;z-index:40/)
+})
+
+test('N06: usage heatmap/snapshot entries expose readable labels in all three languages (P3-02)', () => {
+  const tables = loadLocaleTables()
+  const placeholder = /\{[a-zA-Z_][\w]*\}/
+  for (const language of LANGUAGES) {
+    const resolved = search.resolveSettingsSearchIndex(search.SETTINGS_SEARCH_INDEX, (key) => tables[language][key] ?? key)
+    for (const entry of resolved) {
+      assert.ok(entry.label && entry.label.trim().length > 0, language + ': empty label for ' + entry.key)
+      assert.doesNotMatch(entry.label, placeholder,
+        language + ': index label for ' + entry.key + ' still shows a template: ' + entry.label)
+      assert.notEqual(entry.label, entry.key, language + ': label for ' + entry.key + ' was not translated')
+    }
+    const heatmap = resolved.find((entry) => entry.route === 'usage' && entry.target === 'usageHeatmap')
+    const snapshots = resolved.find((entry) => entry.route === 'usage' && entry.target === 'usageSnapshots')
+    assert.equal(heatmap.label, tables[language]['config.usage.heatmap.title'])
+    assert.equal(snapshots.label, tables[language]['config.usage.dashboard.snapshots'])
+    for (const [entry, query] of [
+      [heatmap, tables[language]['config.usage.heatmap.title']],
+      [snapshots, tables[language]['config.usage.dashboard.snapshots']]
+    ]) {
+      const hits = search.searchSettings(resolved, query)
+      assert.ok(hits.some((hit) => hit.target === entry.target && hit.route === 'usage'),
+        language + ': "' + query + '" does not reach ' + entry.key)
+    }
   }
 })
 
