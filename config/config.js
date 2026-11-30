@@ -7,7 +7,6 @@ const view = document.getElementById('view')
 const pageTitle = document.getElementById('pageTitle')
 const statusRail = document.getElementById('statusRail')
 const toastElement = document.getElementById('toast')
-const navigationToggle = document.getElementById('navigationToggle')
 
 // Classic top-level statements run in <script> order, and every route file loads
 // before this one with its own `window.configRoutes = window.configRoutes || {}`
@@ -116,7 +115,6 @@ function navigate(route) {
     return
   }
   if (modalOverlay) closeModal()
-  if (currentRoute === 'home') cancelShortcutRecording?.()
   for (const reason of ROUTE_DRAFT_REASONS[currentRoute] || []) setConfigDirty(reason, false)
   if (currentRoute === 'history' && route !== 'history') {
     historyThumbnailObserver?.disconnect()
@@ -142,10 +140,7 @@ function navigate(route) {
     modelsTab = 'providers'
     modelsExpandedProviderIds = new Set()
   }
-  const nextRoute = route || 'home'
-  if (currentRoute !== nextRoute) view.scrollTop = 0
-  currentRoute = nextRoute
-  navigationToggle.setAttribute('aria-expanded', 'false')
+  currentRoute = route || 'home'
   reportWindowState()
   const titleKey = routeTitles[currentRoute]
   pageTitle.textContent = titleKey ? t(titleKey) : 'Highlighter'
@@ -177,20 +172,7 @@ function renderRoute() {
   return true
 }
 
-navigationToggle.onclick = () => {
-  const opening = navigationToggle.getAttribute('aria-expanded') === 'false'
-  navigationToggle.setAttribute('aria-expanded', String(opening))
-  if (opening) document.querySelector('.nav-item[aria-current="page"]')?.focus()
-}
-document.getElementById('workspaceNavigation').addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || navigationToggle.getAttribute('aria-expanded') !== 'true') return
-  navigationToggle.setAttribute('aria-expanded', 'false')
-  navigationToggle.focus()
-})
-document.querySelectorAll('.nav-item').forEach((button) => button.onclick = () => {
-  navigate(button.dataset.route)
-  view.focus({ preventScroll: true })
-})
+document.querySelectorAll('.nav-item').forEach((button) => button.onclick = () => navigate(button.dataset.route))
 document.getElementById('minimize').onclick = () => window.electronAPI.windowMinimize()
 document.getElementById('close').onclick = () => window.electronAPI.windowClose()
 window.electronAPI.onNavigate(navigate)

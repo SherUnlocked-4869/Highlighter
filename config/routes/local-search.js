@@ -4,13 +4,10 @@
 function renderLocalSearch() {
   window.setConfigDirty?.('local-search-categories', false)
   const draft = (settings.search.categories || []).map((category) => ({ ...category }))
-  view.innerHTML = `<div class="page">${pageHeader(t('config.route.local-search'), t('config.local-search.description'), `<button type="button" class="button primary" id="openSearchWindow" aria-describedby="searchOpenHint">${iconMarkup('icons/search.svg')}${t('config.local-search.open')}</button>`)}
-    <section class="card search-engine-status" aria-labelledby="searchStatusLabel">
-      <div><h2 id="searchStatusLabel">${t('config.local-search.status')}</h2><p id="searchStatusDetail">${t('config.local-search.status-detecting')}</p></div>
-      <span id="searchStatus" role="status">${t('config.local-search.status-checking')}</span>
-    </section>
+  view.innerHTML = `<div class="page">${pageHeader(t('config.route.local-search'), t('config.local-search.description'))}
     <section class="section"><h2 class="section-title">${t('config.local-search.search-section')}</h2><div class="card form-card">
-      <p class="section-note" id="searchOpenHint">${t('config.local-search.open-window-hint')}</p>
+      <div class="form-row"><div class="form-label"><b>${t('config.local-search.status')}</b><small id="searchStatusDetail">${t('config.local-search.status-detecting')}</small></div><span id="searchStatus">${t('config.local-search.status-checking')}</span></div>
+      <div class="form-row"><div class="form-label"><b>${t('config.local-search.open-window')}</b><small>${t('config.local-search.open-window-hint')}</small></div><button class="button" id="openSearchWindow">${t('config.local-search.open')}</button></div>
       <div class="form-row"><div class="form-label"><b>${t('config.local-search.match-path')}</b><small>${t('config.local-search.match-path-hint')}</small></div>${switchMarkup(settings.search.matchPath, 'matchPath', 'search')}</div>
       <div class="form-row"><div class="form-label"><b>${t('config.local-search.max-results')}</b><small>${t('config.local-search.max-results-hint')}</small></div><input id="searchMaxResults" type="number" min="100" max="2000" step="50" value="${settings.search.maxResults}"></div>
       <div class="form-row"><div class="form-label"><b>${t('config.local-search.auto-start')}</b><small>${t('config.local-search.auto-start-hint')}</small></div>${switchMarkup(settings.search.useBundledEverything !== false, 'useBundledEverything', 'search')}</div>

@@ -359,7 +359,7 @@ test('a login launch still starts to the tray and therefore never renders the gu
   assert.match(homeSource, /function firstRunGuidancePending\(\) \{/)
   assert.match(homeSource, /settings\?\.system\?\.firstRunGuidanceDone !== true/)
   // The condition is evaluated at render time, so the tray-only path cannot reach it.
-  assert.match(homeSource, /isCapture && firstRunGuidancePending\(\) \? firstRunGuidanceMarkup\(\)/)
+  assert.match(homeSource, /const firstRunCard = homeTab === 'screenshot' && firstRunGuidancePending\(\)/)
   // And no other window owns the card.
   assert.doesNotMatch(read('config', 'config.js'), /firstRunGuidance/)
 })

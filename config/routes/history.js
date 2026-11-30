@@ -1014,7 +1014,7 @@ async function renderHistoryPage(renderVersion) {
   const container = document.querySelector('.page')
   container.querySelector('.empty')?.remove()
   const sourceOptions = sources.map((source) => `<option value="${escapeHtml(source)}">${escapeHtml(historySourceLabel(source))}</option>`).join('')
-  const statsMarkup = `<dl class="history-stats"><div><dt>${t('config.history.stats-space')}</dt><dd>${formatBytes(stats.totalBytes)}</dd></div><div><dt>${t('config.history.stats-available')}</dt><dd>${stats.availableCount}</dd></div><div class="${stats.missingCount ? 'warning' : ''}"><dt>${t('config.history.stats-missing')}</dt><dd>${stats.missingCount}</dd></div><div class="${stats.orphanCount ? 'warning' : ''}"><dt>${t('config.history.stats-orphan', { size: formatBytes(stats.orphanBytes) })}</dt><dd>${stats.orphanCount}</dd></div></dl>`
+  const statsMarkup = `<div class="history-stats card"><div><b>${formatBytes(stats.totalBytes)}</b><span>${t('config.history.stats-space')}</span></div><div><b>${stats.availableCount}</b><span>${t('config.history.stats-available')}</span></div><div class="${stats.missingCount ? 'warning' : ''}"><b>${stats.missingCount}</b><span>${t('config.history.stats-missing')}</span></div><div class="${stats.orphanCount ? 'warning' : ''}"><b>${stats.orphanCount}</b><span>${t('config.history.stats-orphan', { size: formatBytes(stats.orphanBytes) })}</span></div></div>`
   // N02 follow-up: the tag becomes a dropdown over the tags that actually exist (with counts)
   // instead of asking the user to type a tag into the free-text search box. When the tag read
   // failed (`tags === null`) the selected tag is kept as a bare option so the <select> cannot
@@ -1023,15 +1023,12 @@ async function renderHistoryPage(renderVersion) {
   const selectedTagFallback = !Array.isArray(tags) && historyTag
     ? `<option value="${escapeHtml(historyTag)}" selected>${escapeHtml(historyTag)}</option>`
     : ''
-  const searchLabel = escapeHtml(t('config.history.search-placeholder'))
-  const sourceLabel = escapeHtml(t('config.history.all-sources'))
-  const tagLabel = escapeHtml(t('config.history.all-tags'))
-  const filtersMarkup = `<div class="history-filters card" role="search" aria-label="${t('config.route.history')}">${iconMarkup('icons/search.svg')}<input class="input" id="historySearch" type="search" value="${escapeHtml(historyQuery)}" placeholder="${searchLabel}" aria-label="${searchLabel}"><select id="historySource" aria-label="${sourceLabel}"><option value="">${sourceLabel}</option>${sourceOptions}</select><select id="historyTag" aria-label="${tagLabel}"><option value="">${tagLabel}</option>${selectedTagFallback}${historyTagOptionsMarkup(tagOptionList)}</select><span id="historyLoadedCount"></span></div>`
+  const filtersMarkup = `<div class="history-filters card"><input class="input" id="historySearch" type="search" value="${escapeHtml(historyQuery)}" placeholder="${t('config.history.search-placeholder')}"><select id="historySource"><option value="">${t('config.history.all-sources')}</option>${sourceOptions}</select><select id="historyTag" title="${escapeHtml(t('config.history.all-tags'))}"><option value="">${escapeHtml(t('config.history.all-tags'))}</option>${selectedTagFallback}${historyTagOptionsMarkup(tagOptionList)}</select><span id="historyLoadedCount"></span></div>`
   // N02 follow-up: page-level recognition state. Hidden while the history is fully indexed, so
   // the answer to "is OCR still running, or is there really nothing?" is visible when it matters.
   const ocrBarMarkup = `<div class="history-ocr-bar card" id="historyOcrBar" hidden><span id="historyOcrStateText"></span><button class="button subtle" id="indexMissingOcr" hidden>${t('config.history.ocr-index-missing')}</button></div>`
   const batchMarkup = `<div class="history-batch action-group card"><label><input type="checkbox" id="selectAllHistory"> ${t('config.history.select-all')}</label><span id="historySelectedCount" aria-live="polite">${t('config.history.selected-count', { count: 0 })}</span><div class="action-group" id="historyBatchActions" hidden><button class="button" id="exportSelectedHistory" disabled>${t('config.history.export-selected')}</button><button class="button" id="exportSelectedHistoryPdf" disabled>${t('config.history.export-pdf')}</button><button class="button danger" id="deleteSelectedHistory" disabled>${t('config.history.delete-selected')}</button></div></div>`
-  container.insertAdjacentHTML('beforeend', `${filtersMarkup}${statsMarkup}${ocrBarMarkup}${batchMarkup}<div id="historyResults"></div><div class="history-load-more"><button class="button" id="loadMoreHistory" hidden>${t('config.history.load-more')}</button></div>`)
+  container.insertAdjacentHTML('beforeend', `${statsMarkup}${filtersMarkup}${ocrBarMarkup}${batchMarkup}<div id="historyResults"></div><div class="history-load-more"><button class="button" id="loadMoreHistory" hidden>${t('config.history.load-more')}</button></div>`)
 
   const searchInput = document.getElementById('historySearch')
   const sourceSelect = document.getElementById('historySource')

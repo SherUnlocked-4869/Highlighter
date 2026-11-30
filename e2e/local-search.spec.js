@@ -81,7 +81,7 @@ test('search categories adapt to narrow space and keep the save flow keyboard ac
   await expect(columns).toBeVisible()
   await expect(rows.first()).toHaveCSS('grid-template-columns', /^subgrid\b/)
   expect((await firstName.boundingBox()).y).toBeCloseTo((await firstRule.boundingBox()).y, 0)
-  expect((await save.boundingBox()).height).toBeGreaterThanOrEqual(24)
+  expect((await save.boundingBox()).height).toBeCloseTo(30, 1)
 
   await mainWindow.evaluate(() => updateSettings({ theme: 'dark' }, ''))
   await save.scrollIntoViewIfNeeded()

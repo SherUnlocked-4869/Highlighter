@@ -7,29 +7,16 @@ let chatPending = false
 function refreshChatMessages() {
   const box = document.getElementById('chatMessages')
   if (!box) return
-  const empty = document.getElementById('chatEmpty')
-  empty.hidden = chatMessages.length > 0
   box.innerHTML = chatMessages.length
     ? chatMessages.map((message) => `<div class="message ${message.role}">${escapeHtml(message.content)}</div>`).join('')
-    : ''
+    : '<div class="empty">' + t('config.chat.empty') + '</div>'
   box.scrollTop = box.scrollHeight
   document.getElementById('chatStatus').textContent = chatPending ? t('config.chat.waiting') : ''
   document.getElementById('sendChat').disabled = chatPending
 }
 
 function renderChat() {
-  view.innerHTML = `<div class="page chat-page">
-    ${pageHeader(t('config.route.chat'), '', `<button type="button" class="button" id="chatModelSettings">${t('config.workspace.configure-model')}</button>`)}
-    <div class="card chat-wrap">
-      <div id="chatEmpty" class="chat-empty"><span class="tool-icon">${iconMarkup('icons/robot.svg')}</span><h2>${t('config.workspace.chat-ready')}</h2><p>${t('config.chat.empty')}</p></div>
-      <div class="chat-messages" id="chatMessages" role="log" aria-label="${t('config.route.chat')}"></div>
-      <form class="chat-input"><p class="chat-status" id="chatStatus" role="status"></p><textarea class="input" id="chatInput" rows="1" aria-label="${t('config.chat.message')}" placeholder="${t('config.chat.input-placeholder')}"></textarea><button type="submit" class="button primary" id="sendChat">${t('config.chat.send')}</button></form>
-    </div>
-  </div>`
-  document.getElementById('chatModelSettings').onclick = () => {
-    navigate('models')
-    view.focus({ preventScroll: true })
-  }
+  view.innerHTML = `<div class="page"><div class="card chat-wrap"><div class="chat-messages" id="chatMessages" aria-live="polite"></div><form class="chat-input"><p class="chat-status" id="chatStatus" role="status"></p><textarea class="input" id="chatInput" rows="1" aria-label="${t('config.chat.message')}" placeholder="${t('config.chat.input-placeholder')}"></textarea><button type="submit" class="button primary" id="sendChat">${t('config.chat.send')}</button></form></div></div>`
   const input = document.getElementById('chatInput')
   const form = input.form
   form.onsubmit = async (event) => {
