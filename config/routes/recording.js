@@ -1043,7 +1043,15 @@ function recordingRecordsSectionMarkup() {
 }
 
 function recordingWorkbenchMarkup(choices) {
-  return `<div class="page recording-workbench" data-testid="recording-workbench" data-workbench-mode="${escapeHtml(choices.mode)}">${pageHeader(t('recording.workbench.title'), t('recording.workbench.description'), recordingStartBlockMarkup(choices))}<div id="recordingActiveBanner">${recordingActiveBannerMarkup(recordingWorkbenchState && recordingWorkbenchState.active)}</div>${recordingErrorMarkup()}${recordingPreflightMarkup()}${recordingModeSectionMarkup(choices)}${recordingTargetSectionMarkup(choices)}${recordingAudioSectionMarkup(choices)}${recordingParamsSectionMarkup(choices)}${recordingStorageSectionMarkup(choices)}${recordingRecordsSectionMarkup()}</div>`
+  return `<div class="page recording-workbench" data-testid="recording-workbench" data-workbench-mode="${escapeHtml(choices.mode)}">
+    ${pageHeader(t('recording.workbench.title'), t('recording.workbench.description'), recordingStartBlockMarkup(choices))}
+    <div id="recordingActiveBanner">${recordingActiveBannerMarkup(recordingWorkbenchState && recordingWorkbenchState.active)}</div>
+    ${recordingErrorMarkup()}${recordingPreflightMarkup()}${recordingModeSectionMarkup(choices)}${recordingTargetSectionMarkup(choices)}
+    <div class="recording-options">
+      ${recordingAudioSectionMarkup(choices)}${recordingParamsSectionMarkup(choices)}${recordingStorageSectionMarkup(choices)}
+    </div>
+    ${recordingRecordsSectionMarkup()}
+  </div>`
 }
 
 // --- live-region updates -----------------------------------------------------

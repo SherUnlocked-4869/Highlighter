@@ -109,20 +109,27 @@ function shortcutPresentation(name, accelerator) {
   }
 }
 
-function shortcutButton(name, accelerator) {
+function shortcutButton(name, accelerator, label) {
   const presentation = shortcutPresentation(name, accelerator)
-  return `<button class="shortcut ${presentation.className}" data-shortcut="${name}" title="${escapeHtml(presentation.title)}">${escapeHtml(presentation.text)}</button>`
+  const title = escapeHtml(`${label} · ${presentation.title}`)
+  return `<button type="button" class="shortcut ${presentation.className}" data-shortcut="${name}" title="${title}" aria-description="${title}">${escapeHtml(presentation.text)}</button>`
 }
 
 function pageHeader(title, description, extra = '') {
-  return `<div class="page-head"><div><h1>${title}</h1><p>${description || ''}</p></div>${extra}</div>`
+  return `<header class="page-head"><div><h1>${title}</h1>${description ? `<p>${description}</p>` : ''}</div>${extra}</header>`
+}
+
+function pageContentsMarkup(sections) {
+  return `<nav class="page-contents" aria-label="${t('config.workspace.contents')}">
+    ${sections.map(([id, label]) => `<a href="#${id}">${t(label)}</a>`).join('')}
+  </nav>`
 }
 
 const OCR_PROFILE_LABELS = { 'ppocr-v4-ch': 'config.status.ocr-profile-chinese-english' }
 
 const statusRailCell = (label, value, tone = '') => {
   const cls = tone ? ` tone-${tone}` : ''
-  return `<span class="cell${cls}"><i class="dot"></i>${label} <b>${escapeHtml(value)}</b></span>`
+  return `<span class="cell${cls}"><i class="dot" aria-hidden="true"></i>${label} <b>${escapeHtml(value)}</b></span>`
 }
 
 // The rail answers "what can this app do right now?" — engine, model, hotkey

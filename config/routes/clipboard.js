@@ -95,27 +95,34 @@ async function renderClipboardSettings() {
   const numbers = [['historyLimit', 'clipboard.history-limit', 100, 5000], ['retentionDays', 'clipboard.retention-days', 1, 365], ['maxPayloadMiB', 'clipboard.max-payload', 64, 1024], ['maxDiskMiB', 'clipboard.max-disk', 128, 2048], ['maxThumbnailMiB', 'clipboard.max-thumbnails', 16, 256]]
   const disabled = value.enabled ? '' : 'disabled'
   view.innerHTML = `<div class="page">${pageHeader(t('clipboard.title'), t('clipboard.description'))}
+    ${pageContentsMarkup([['clipboard-capture', 'config.workspace.clipboard-capture'], ['clipboard-retention', 'config.workspace.clipboard-limits'], ['clipboard-manage', 'config.workspace.clipboard-manage'], ['clipboard-storage', 'clipboard.capacity.title']])}
+    <section class="section" id="clipboard-capture" tabindex="-1">
+    <h2 class="section-title">${t('config.workspace.clipboard-capture')}</h2>
     <p class="section-note">${t('clipboard.privacy')}</p>
     <div class="card form-card">
       ${boolFields.map(([key, label]) => `<label class="form-row clipboard-switch-row"><span class="form-label">${t(label)}</span><span class="clipboard-switch"><input id="clipboard-${key}" type="checkbox" role="switch" ${value[key] ? 'checked' : ''}><span class="switch" aria-hidden="true"></span></span></label>`).join('')}
+      <div class="form-row"><label for="clipboard-excluded" class="form-label"><b>${t('clipboard.excluded')}</b><small>${t('clipboard.excluded-hint')}</small></label><textarea class="textarea" id="clipboard-excluded"></textarea></div>
+    </div></section>
+    <section class="section" id="clipboard-retention" tabindex="-1"><h2 class="section-title">${t('config.workspace.clipboard-limits')}</h2><div class="card form-card">
       ${numbers.map(([key, label, min, max]) => `<div class="form-row"><label for="clipboard-${key}" class="form-label">${t(label)}</label><input id="clipboard-${key}" type="number" min="${min}" max="${max}" value="${value[key]}"></div>`).join('')}
       <div class="form-row"><label for="clipboard-release" class="form-label">${t('clipboard.release')}</label><select id="clipboard-release"><option value="0">${t('clipboard.immediate')}</option><option value="60000">${t('clipboard.one-minute')}</option><option value="300000">${t('clipboard.five-minutes')}</option></select></div>
-      <div class="form-row"><label for="clipboard-excluded" class="form-label"><b>${t('clipboard.excluded')}</b><small>${t('clipboard.excluded-hint')}</small></label><textarea class="textarea" id="clipboard-excluded"></textarea></div>
-    </div>
+    </div></section>
     <div class="section action-group action-group-end route-save"><button class="button primary" id="clipboard-save">${t('clipboard.save')}</button></div>
+    <section class="section" id="clipboard-manage" tabindex="-1"><h2 class="section-title">${t('config.workspace.clipboard-manage')}</h2>
     <div class="card form-card clipboard-management"><p id="clipboard-status" role="status"></p>
       <div class="action-group"><button class="button" id="clipboard-open" ${disabled}>${t('clipboard.open')}</button><button class="button subtle" id="clipboard-refresh">${t('clipboard.refresh')}</button></div>
       <div class="action-group clipboard-danger"><button class="button subtle danger" id="clipboard-clear" ${disabled}>${t('clipboard.clear-ordinary')}</button><button class="button danger" id="clipboard-clear-all" ${disabled}>${t('clipboard.clear-all')}</button></div>
-    </div>
+    </div></section>
+    <section class="section" id="clipboard-storage" tabindex="-1"><h2 class="section-title">${t('clipboard.capacity.title')}</h2>
     <div class="card form-card" id="clipboard-capacity-card">
-      <p class="section-note"><b>${t('clipboard.capacity.title')}</b> · ${t('clipboard.capacity.hint')}</p>
+      <p class="section-note">${t('clipboard.capacity.hint')}</p>
       <div id="clipboard-capacity-body"><p class="section-note">${t('clipboard.capacity.loading')}</p></div>
       <div class="form-row" id="clipboard-limit-preview-row">
         <label for="clipboard-limit-preview" class="form-label"><b>${t('clipboard.capacity.preview-title')}</b><small>${t('clipboard.capacity.preview-estimate')}</small></label>
         <input id="clipboard-limit-preview" type="range" min="${CLIPBOARD_CAPACITY_MIN}" max="${CLIPBOARD_CAPACITY_MAX}" step="1" value="${value.historyLimit}" aria-describedby="clipboard-limit-preview-text">
       </div>
       <p class="section-note" id="clipboard-limit-preview-text"></p>
-    </div></div>`
+    </div></section></div>`
   document.getElementById('clipboard-release').value = String(value.releaseAfterMs)
   document.getElementById('clipboard-excluded').value = value.excludedApps.join('\n')
   let capacityCounts = null

@@ -882,10 +882,10 @@ test('N06: the popover is stacked above the workspace and the input is a combobo
   assert.match(html, /id="settingsSearchInput"[^>]*role="combobox"/)
   assert.match(html, /id="settingsSearchInput"[^>]*aria-autocomplete="list"/)
   assert.match(html, /id="settingsSearchInput"[^>]*aria-haspopup="listbox"/)
-  // The 296 px panel deliberately overhangs the 224 px rail; before the stacking fix
-  // the workspace's z-index:1 context painted over that overhang.
-  assert.match(css, /\.sidebar\{position:relative;z-index:2\}/)
-  assert.match(css, /\.workspace\{position:relative;z-index:1\}/)
+  // The title bar owns the search panel, which overhangs the workspace.
+  assert.match(html, /<header class="titlebar">[\s\S]*id="settingsSearchResults"[\s\S]*<\/header>/)
+  const zIndex = (selector) => Number(css.match(new RegExp(String.raw`\.${selector}\s*\{[^}]*z-index:\s*(\d+)`))?.[1])
+  assert.ok(zIndex('titlebar') > zIndex('workspace'))
   assert.match(css, /\.sidebar-search\{position:relative/)
   assert.match(css, /\.search-results\{position:absolute;z-index:40/)
 })

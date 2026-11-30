@@ -144,7 +144,7 @@ function makeHarness({ hidden = false, bridge = true, shell = false } = {}) {
     pageHeader: (title, description, extra) => `<div class="page-head"><div><h1>${title}</h1><p>${description}</p></div>${extra}</div>`,
     iconMarkup: () => '<span class="svg-icon" aria-hidden="true"></span>',
     refreshShortcutStatuses: () => shortcuts.promise,
-    refreshStatusRail() {}, applyAppearance() {}, modalOverlay: null,
+    refreshStatusRail() {}, applyAppearance() {}, modalOverlay: null, cancelShortcutRecording: null,
     matchMedia: () => ({ addEventListener() {} })
   }
   if (!shell) Object.assign(sandbox, { view, currentRoute: 'device-battery' })
@@ -184,8 +184,8 @@ const nodeWithClass = (node, cls) => {
   return null
 }
 
-test('the main window places Device Battery in Toolbox and opens the early route after initialization', async () => {
-  assert.match(shellHtml, /data-i18n="config.nav.toolbox"[\s\S]*data-route="recording"[^\n]*\r?\n +<button[^>]*data-route="device-battery"[^\n]*\r?\n +<div[^\n]*config.nav.tool-settings/)
+test('Device Battery is in Monitor and opens when requested before initialization', async () => {
+  assert.match(shellHtml, /data-i18n="config.workspace.monitor"[^\n]*\r?\n +<button[^>]*data-route="device-battery"[^\n]*\r?\n +<button[^>]*data-route="usage"/)
   assert.ok(shellHtml.indexOf('<script src="routes/recording.js"></script>') < shellHtml.indexOf('<script src="routes/device-battery.js"></script>'))
   const h = makeHarness({ shell: true })
   h.navigate('device-battery')
