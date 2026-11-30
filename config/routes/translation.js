@@ -3,26 +3,50 @@
 
 function renderTranslation() {
   view.innerHTML = `<div class="page">${pageHeader(t('config.route.translation'), t('config.translation.description'))}<div class="translation-layout">
-    <section class="card text-panel"><div class="panel-tools"><select id="sourceLanguage" aria-label="${t('config.translation.source-language')}"><option value="auto">${t('config.translation.source-auto')}</option><option value="中文">${t('config.language.zh')}</option><option value="英文">${t('config.language.en')}</option><option value="日文">${t('config.language.ja')}</option><option value="韩文">${t('config.language.ko')}</option></select><button class="button icon-button subtle" id="swapLanguage" aria-label="${t('config.translation.swap-text')}" title="${t('config.translation.swap-text')}">⇄</button></div>
-    <textarea class="textarea" id="sourceText" aria-label="${t('config.translation.source-placeholder')}" placeholder="${t('config.translation.source-placeholder')}"></textarea>
+    <section class="card text-panel"><div class="panel-tools"><h2><label for="sourceText">${t('config.workspace.source')}</label></h2><select id="sourceLanguage" aria-label="${t('config.translation.source-language')}"><option value="auto">${t('config.translation.source-auto')}</option><option value="中文">${t('config.language.zh')}</option><option value="英文">${t('config.language.en')}</option><option value="日文">${t('config.language.ja')}</option><option value="韩文">${t('config.language.ko')}</option></select><button class="button icon-button subtle" id="swapLanguage" aria-label="${t('config.translation.swap-text')}" title="${t('config.translation.swap-text')}">⇄</button></div>
+    <textarea class="textarea" id="sourceText" placeholder="${t('config.translation.source-placeholder')}"></textarea>
     <div class="panel-actions action-group action-group-end"><button class="button subtle" id="clearSource">${t('config.translation.clear')}</button><button class="button primary" id="translateNow">${t('config.translation.translate')}</button></div></section>
-    <section class="card text-panel"><div class="panel-tools"><select id="targetLanguage" aria-label="${t('config.translation.target-language')}"><option value="中文">${t('config.language.zh')}</option><option value="英文">${t('config.language.en')}</option><option value="日文">${t('config.language.ja')}</option><option value="韩文">${t('config.language.ko')}</option><option value="繁体中文">${t('config.language.zh-hant')}</option></select></div>
-    <textarea class="textarea" id="translatedText" readonly aria-label="${t('config.translation.result-placeholder')}" placeholder="${t('config.translation.result-placeholder')}"></textarea>
+    <section class="card text-panel text-panel-result"><div class="panel-tools"><h2><label for="translatedText">${t('config.workspace.result')}</label></h2><select id="targetLanguage" aria-label="${t('config.translation.target-language')}"><option value="中文">${t('config.language.zh')}</option><option value="英文">${t('config.language.en')}</option><option value="日文">${t('config.language.ja')}</option><option value="韩文">${t('config.language.ko')}</option><option value="繁体中文">${t('config.language.zh-hant')}</option></select></div>
+    <textarea class="textarea" id="translatedText" readonly placeholder="${t('config.translation.result-placeholder')}"></textarea>
     <div class="panel-actions action-group action-group-end"><button class="button" id="copyTranslation">${t('config.translation.copy-result')}</button></div></section>
   </div></div>`
-  document.getElementById('targetLanguage').value = settings.ai.targetLanguage || '中文'
-  document.getElementById('translateNow').onclick = async () => {
-    const source = document.getElementById('sourceText').value.trim(); if (!source) return
-    const button = document.getElementById('translateNow'); button.disabled = true; button.textContent = t('config.translation.translating')
-    try { document.getElementById('translatedText').value = await window.electronAPI.translateText(source, document.getElementById('sourceLanguage').value, document.getElementById('targetLanguage').value) }
-    catch (error) { toast(error.message || String(error)) }
-    finally { button.disabled = false; button.textContent = t('config.translation.translate') }
+  const source = document.getElementById('sourceText')
+  const target = document.getElementById('translatedText')
+  const sourceSelect = document.getElementById('sourceLanguage')
+  const targetSelect = document.getElementById('targetLanguage')
+  const translate = document.getElementById('translateNow')
+  const clear = document.getElementById('clearSource')
+  const swap = document.getElementById('swapLanguage')
+  const copy = document.getElementById('copyTranslation')
+  targetSelect.value = settings.ai.targetLanguage || '中文'
+  const refreshActions = () => {
+    translate.disabled = source.readOnly || !source.value.trim()
+    copy.disabled = source.readOnly || !target.value
   }
-  document.getElementById('clearSource').onclick = () => { document.getElementById('sourceText').value = ''; document.getElementById('translatedText').value = '' }
-  document.getElementById('copyTranslation').onclick = async () => { await navigator.clipboard.writeText(document.getElementById('translatedText').value); toast(t('config.translation.copied')) }
-  document.getElementById('swapLanguage').onclick = () => {
-    const source = document.getElementById('sourceText')
-    const target = document.getElementById('translatedText')
+  source.oninput = refreshActions
+  refreshActions()
+  translate.onclick = async () => {
+    const value = source.value.trim()
+    if (!value || source.readOnly) return
+    source.readOnly = clear.disabled = swap.disabled = sourceSelect.disabled = targetSelect.disabled = true
+    refreshActions()
+    translate.textContent = t('config.translation.translating')
+    try {
+      target.value = await window.electronAPI.translateText(value, sourceSelect.value, targetSelect.value)
+    } catch (error) {
+      if (translate.isConnected) toast(errorMessage(error))
+    } finally {
+      source.readOnly = clear.disabled = swap.disabled = sourceSelect.disabled = targetSelect.disabled = false
+      translate.textContent = t('config.translation.translate')
+      refreshActions()
+    }
+  }
+  clear.onclick = () => { source.value = target.value = ''; refreshActions(); source.focus() }
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(target.value); toast(t('config.translation.copied')) }
+    catch (error) { toast(errorMessage(error)) }
+  }
+  swap.onclick = () => {
     if (target.value) {
       const old = source.value
       source.value = target.value
@@ -30,14 +54,11 @@ function renderTranslation() {
     }
     // U05: the arrow also flips the language pair. 'auto' on the source side cannot be a
     // target, so a detected-source swap falls back to the previous target option.
-    const sourceSelect = document.getElementById('sourceLanguage')
-    const targetSelect = document.getElementById('targetLanguage')
-    if (sourceSelect && targetSelect) {
-      const previousSource = sourceSelect.value
-      const previousTarget = targetSelect.value
-      sourceSelect.value = previousTarget
-      targetSelect.value = previousSource === 'auto' ? (previousTarget || targetSelect.options[0]?.value || '') : previousSource
-    }
+    const previousSource = sourceSelect.value
+    const previousTarget = targetSelect.value
+    sourceSelect.value = previousTarget
+    targetSelect.value = previousSource === 'auto' ? (previousTarget || targetSelect.options[0]?.value || '') : previousSource
+    refreshActions()
   }
 }
 

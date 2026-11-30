@@ -50,6 +50,7 @@ test('main-window controls fit across routes, themes, languages and densities', 
     await resizeMain(electronApp, width, zoom)
     await page.evaluate((patch) => updateSettings(patch, ''), appearance)
     await expect(page.locator('body')).toHaveClass(appearance.theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/)
+    await expect.poll(() => page.locator('body').evaluate((body) => getComputedStyle(body).getPropertyValue('--surface').trim())).toBe(appearance.theme === 'dark' ? '#29293d' : '#ffffff')
     await expect(page.locator('body')).toHaveClass(appearance.compact ? /\bcompact\b/ : /^(?!.*\bcompact\b)/)
     await expect.poll(() => page.evaluate(() => t('config.chat.send'))).toBe({ 'zh-CN': '发送', 'en-US': 'Send', 'zh-TW': '送出' }[appearance.language])
     for (const route of Object.keys(routes)) {
@@ -235,5 +236,109 @@ test('expanded usage data controls wrap at minimum width and 125% zoom', async (
       view.scrollWidth <= view.clientWidth + 1
   })
   expect(fits).toBe(true)
+  expect(await highlighter.getUnexpectedErrors()).toEqual([])
+})
+
+test('the workbench schedules capture with a native dialog and no action on cancel', async ({ highlighter }) => {
+  const { electronApp, mainWindow: page } = highlighter
+  await electronApp.evaluate(({ ipcMain }) => {
+    globalThis.workbenchCommands = []
+    ipcMain.removeHandler('app:execute-function')
+    ipcMain.handle('app:execute-function', (_event, command) => {
+      globalThis.workbenchCommands.push(command)
+      return { scheduled: true }
+    })
+  })
+  const delay = page.locator('[data-function="screenshotDelay"]')
+  const dialog = page.getByRole('dialog')
+  const seconds = dialog.locator('#captureDelaySeconds')
+  const commands = () => electronApp.evaluate(() => globalThis.workbenchCommands)
+
+  await delay.press('Enter')
+  await expect(seconds).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(delay).toBeFocused()
+  expect(await commands()).toEqual([])
+
+  await delay.press('Enter')
+  await seconds.fill('-1')
+  await seconds.press('Enter')
+  await expect(dialog).toBeVisible()
+  expect(await commands()).toEqual([])
+  await seconds.fill('2.5')
+  await seconds.press('Enter')
+  await expect(dialog).toBeHidden()
+  await expect.poll(commands).toEqual([{ name: 'screenshotDelay', payload: { seconds: 2.5 } }])
+  await expect(delay).toBeFocused()
+  expect(await highlighter.getUnexpectedErrors()).toEqual([])
+})
+
+test('translation panels show the pending state and swap populated languages and text', async ({ highlighter }) => {
+  const { electronApp, mainWindow: page } = highlighter
+  await electronApp.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('ai:translate')
+    ipcMain.handle('ai:translate', (_event, { text, sourceLanguage, targetLanguage }) => new Promise((resolve) => {
+      globalThis.completeTranslation = () => resolve(`${sourceLanguage} → ${targetLanguage}: ${text}`)
+    }))
+  })
+  await navigate(page, 'translation')
+  const source = page.locator('#sourceText')
+  const result = page.locator('#translatedText')
+  const translate = page.locator('#translateNow')
+  const copy = page.locator('#copyTranslation')
+  await expect(translate).toBeDisabled()
+  await expect(copy).toBeDisabled()
+  await page.locator('#sourceLanguage').selectOption('中文')
+  await page.locator('#targetLanguage').selectOption('英文')
+  await source.fill('测试')
+  await translate.press('Enter')
+  await expect(translate).toBeDisabled()
+  await expect(source).toHaveAttribute('readonly', '')
+  await expect.poll(() => electronApp.evaluate(() => typeof globalThis.completeTranslation)).toBe('function')
+  await electronApp.evaluate(() => { globalThis.completeTranslation() })
+  await expect(result).toHaveValue('中文 → 英文: 测试')
+  await expect(copy).toBeEnabled()
+  await page.locator('#swapLanguage').press('Enter')
+  await expect(source).toHaveValue('中文 → 英文: 测试')
+  await expect(result).toHaveValue('测试')
+  await expect(page.locator('#sourceLanguage')).toHaveValue('英文')
+  await expect(page.locator('#targetLanguage')).toHaveValue('中文')
+  expect(await highlighter.getUnexpectedErrors()).toEqual([])
+})
+
+test('narrow navigation and section links work using the keyboard', async ({ highlighter }, testInfo) => {
+  const { electronApp, mainWindow: page } = highlighter
+  await electronApp.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL().endsWith('/config/config.html'))
+    win.setMinimumSize(375, 620)
+    win.setSize(375, 720)
+    win.webContents.setZoomFactor(1)
+  })
+  const toggle = page.locator('#navigationToggle')
+  const navigation = page.locator('#workspaceNavigation')
+  await expect(toggle).toBeVisible()
+  await expect(navigation).toBeHidden()
+  await toggle.press('Enter')
+  await expect(navigation.locator('[aria-current="page"]')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(navigation).toBeHidden()
+  await expect(toggle).toBeFocused()
+  await page.screenshot({ path: testInfo.outputPath('workbench-narrow.png'), scale: 'css', animations: 'disabled' })
+
+  for (const route of Object.keys(routes)) {
+    await toggle.press('Enter')
+    const target = navigation.locator(`[data-route="${route}"]`)
+    await target.press('Enter')
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.locator('#view')).toBeFocused()
+    await expect(page.locator(routes[route]).first()).toBeAttached()
+    await expectControlsToFit(page, `375px ${route}`)
+  }
+  await toggle.press('Enter')
+  await navigation.locator('[data-route="settings-general"]').press('Enter')
+  const jump = page.locator('a[href="#settings-updates"]')
+  await jump.press('Enter')
+  await expect(page.locator('#settings-updates')).toBeFocused()
   expect(await highlighter.getUnexpectedErrors()).toEqual([])
 })
