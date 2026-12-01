@@ -206,25 +206,34 @@ test('H01: cleanup removes orphaned document trees and reports their bytes', () 
   })
 })
 
-test('H01: stats count base images and every revision, and report the editable breakdown', () => {
-  withTempRoot((root) => {
-    const historyDirectory = path.join(root, 'history')
-    const editable = createEditableCapture(historyDirectory, 'doc-stats', { revisionCount: 2 })
-    const legacy = createEditableCapture(historyDirectory, 'doc-bitmap', { revisionCount: 1, storageFormat: 'bitmap-only' })
-    const rig = createRig(root, [editable.entry, legacy.entry])
+test('H01: async stats count shared base files, revisions, flat entries and orphans', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'highlighter-h01-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const historyDirectory = path.join(root, 'history')
+  const editable = createEditableCapture(historyDirectory, 'doc-stats', { revisionCount: 2 })
+  const bitmap = createEditableCapture(historyDirectory, 'doc-bitmap', { revisionCount: 1, storageFormat: 'bitmap-only' })
+  const flat = writeFile(path.join(historyDirectory, 'Highlighter_2026-07-25_12-10-11-123.png'), 'flat')
+  const flatOrphan = writeFile(path.join(historyDirectory, 'Highlighter_2026-07-25_12-10-11-124.png'), 'orphan')
+  const folderOrphan = writeFile(path.join(historyDirectory, 'documents', 'orphan', 'base', 'image.png'), 'unused image')
+  fs.unlinkSync(editable.entry.filePath)
+  const rig = createRig(root, [editable.entry, bitmap.entry, { id: 'old-flat', filePath: flat }])
 
-    const stats = rig.historyService.stats()
-    // 1000 base + N revisions * (2000 result + 300 thumb + doc.json) for each document. The head
-    // result/thumbnail are the last revision's files, so they are counted once (dedupe set).
-    const docJsonBytes = Buffer.byteLength(JSON.stringify({ revisionId: 'revision-doc-stats-0' })) +
-      Buffer.byteLength(JSON.stringify({ revisionId: 'revision-doc-stats-1' })) +
-      Buffer.byteLength(JSON.stringify({ revisionId: 'revision-doc-bitmap-0' }))
-    const expected = (1000 + 2 * (2000 + 300)) + (1000 + 1 * (2000 + 300)) + docJsonBytes
-    assert.equal(stats.totalBytes, expected)
-    assert.equal(stats.revisionCount, 3)
-    assert.equal(stats.editableCount, 1)
-    assert.equal(stats.bitmapOnlyCount, 1)
-    assert.equal(stats.orphanCount, 0)
+  // The current head points to files also found in revisions/. A missing result leaves the
+  // revision, its other assets and its document directory referenced by the history index.
+  const docJsonBytes = Buffer.byteLength(JSON.stringify({ revisionId: 'revision-doc-stats-0' })) +
+    Buffer.byteLength(JSON.stringify({ revisionId: 'revision-doc-stats-1' })) +
+    Buffer.byteLength(JSON.stringify({ revisionId: 'revision-doc-bitmap-0' }))
+  const expected = 2 * 1000 + 2 * 2000 + 3 * 300 + docJsonBytes + fs.statSync(flat).size
+  assert.deepEqual(await rig.historyService.stats(), {
+    totalCount: 3,
+    availableCount: 2,
+    missingCount: 1,
+    totalBytes: expected,
+    orphanCount: 2,
+    orphanBytes: fs.statSync(flatOrphan).size + fs.statSync(folderOrphan).size,
+    revisionCount: 4,
+    editableCount: 1,
+    bitmapOnlyCount: 1
   })
 })
 

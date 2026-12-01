@@ -74,20 +74,51 @@ test('normalizes and applies history search filters', () => {
   assert.equal(matchesHistoryFilter({ source: 'file' }, filter), false)
 })
 
-test('lists history by query and source', () => {
-  withTempDirectory((directory) => {
-    const first = path.join(directory, 'invoice.png')
-    const second = path.join(directory, 'diagram.png')
-    fs.writeFileSync(first, 'first')
-    fs.writeFileSync(second, 'second')
-    const service = createService(directory, [
-      { id: '1', filePath: first, source: 'capture', action: 'copy', tags: ['invoice'] },
-      { id: '2', filePath: second, source: 'file', action: 'pin' }
-    ])
-    assert.deepEqual(service.listSources(), ['capture', 'file'])
-    assert.deepEqual(service.list({ query: 'invoice' }).items.map((item) => item.id), ['1'])
-    assert.deepEqual(service.list({ source: 'file' }).items.map((item) => item.id), ['2'])
+test('lists history by query and source', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'highlighter-history-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const first = path.join(directory, 'invoice.png')
+  const second = path.join(directory, 'diagram.png')
+  fs.writeFileSync(first, 'first')
+  fs.writeFileSync(second, 'second')
+  const service = createService(directory, [
+    { id: '1', filePath: first, source: 'capture', action: 'copy', tags: ['invoice'] },
+    { id: '2', filePath: second, source: 'file', action: 'pin' }
+  ])
+  assert.deepEqual(await service.listSources(), ['capture', 'file'])
+  assert.deepEqual((await service.listPage({ query: 'invoice' })).items.map((item) => item.id), ['1'])
+  assert.deepEqual((await service.listPage({ source: 'file' })).items.map((item) => item.id), ['2'])
+})
+
+test('source lookup keeps readable records when exact stats encounter a denied head', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'highlighter-history-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const history = ['file', 'clipboard', 'capture', 'missing'].map((source) => ({
+    id: source, filePath: path.join(directory, source + '.png'), source
+  }))
+  for (const item of history.slice(0, 3)) fs.writeFileSync(item.filePath, 'x')
+  let denyHead = true
+  const service = createService(directory, history, {
+    queryFs: {
+      async stat(filePath) {
+        if (denyHead && filePath === history[0].filePath) {
+          throw Object.assign(new Error('head access denied'), { code: 'EACCES' })
+        }
+        return fs.promises.stat(filePath)
+      },
+      readdir: fs.promises.readdir
+    }
   })
+
+  const sources = service.listSources()
+  const failedStats = assert.rejects(service.stats(), { code: 'EACCES' })
+  assert.deepEqual(await sources, ['capture', 'clipboard'])
+  await failedStats
+  denyHead = false
+  assert.deepEqual(await service.stats(), {
+    totalCount: 4, availableCount: 3, missingCount: 1, totalBytes: 3, orphanCount: 0, orphanBytes: 0
+  })
+  assert.deepEqual(await service.listSources(), ['capture', 'clipboard', 'file'])
 })
 
 test('§6.5.1 the list projects stable identity fields and a 1-based version without a legacy badge', () => {
@@ -210,30 +241,136 @@ test('normalizes bounded batch ids and recognizes only managed history names', (
   assert.equal(isOwnedHistoryFile('family-photo.png'), false)
 })
 
-test('reports storage use, missing records, and unreferenced managed files', () => {
-  withTempDirectory((directory) => {
-    const filePath = path.join(directory, 'Highlighter_2026-07-25_12-10-11-123.png')
-    const thumbnailPath = path.join(directory, '1700000000000-abc123-thumb.png')
-    const orphanPath = path.join(directory, 'Highlighter_2026-07-25_12-10-11-999.png')
-    const unrelatedPath = path.join(directory, 'family-photo.png')
-    fs.writeFileSync(filePath, 'image')
-    fs.writeFileSync(thumbnailPath, 'thumb')
-    fs.writeFileSync(orphanPath, 'orphan')
-    fs.writeFileSync(unrelatedPath, 'personal')
-    const service = createService(directory, [
-      { id: '1', filePath, thumbnailPath, favorite: true },
-      { id: '2', filePath: path.join(directory, 'missing.png') }
-    ])
+test('reports storage use, missing records, and unreferenced managed files', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'highlighter-history-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const filePath = path.join(directory, 'Highlighter_2026-07-25_12-10-11-123.png')
+  const thumbnailPath = path.join(directory, '1700000000000-abc123-thumb.png')
+  const orphanPath = path.join(directory, 'Highlighter_2026-07-25_12-10-11-999.png')
+  const unrelatedPath = path.join(directory, 'family-photo.png')
+  fs.writeFileSync(filePath, 'image')
+  fs.writeFileSync(thumbnailPath, 'thumb')
+  fs.writeFileSync(orphanPath, 'orphan')
+  fs.writeFileSync(unrelatedPath, 'personal')
+  const service = createService(directory, [
+    { id: '1', filePath, thumbnailPath, favorite: true },
+    { id: '2', filePath: path.join(directory, 'missing.png') }
+  ])
 
-    assert.deepEqual(service.stats(), {
-      totalCount: 2,
-      availableCount: 1,
-      missingCount: 1,
-      totalBytes: 10,
-      orphanCount: 1,
-      orphanBytes: 6
-    })
+  assert.deepEqual(await service.stats(), {
+    totalCount: 2,
+    availableCount: 1,
+    missingCount: 1,
+    totalBytes: 10,
+    orphanCount: 1,
+    orphanBytes: 6
   })
+})
+
+test('shares a bounded scan, returns pages and sources before stats, and discards a deleted snapshot', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'highlighter-history-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const history = Array.from({ length: 12 }, (_, index) => {
+    const filePath = path.join(directory, `${index}.png`)
+    fs.writeFileSync(filePath, 'x')
+    return { id: String(index), filePath, source: index === 0 ? 'clipboard' : 'capture' }
+  })
+  const scanReachedDisk = Promise.withResolvers()
+  const releaseScan = Promise.withResolvers()
+  let active = 0
+  let peak = 0
+  let rootReads = 0
+  const service = createService(directory, history, {
+    queryFs: {
+      async stat(filePath) {
+        peak = Math.max(peak, ++active)
+        try {
+          return await fs.promises.stat(filePath)
+        } finally {
+          active--
+        }
+      },
+      async readdir(filePath, options) {
+        peak = Math.max(peak, ++active)
+        try {
+          if (filePath === directory && ++rootReads === 1) {
+            scanReachedDisk.resolve()
+            await releaseScan.promise
+          }
+          return await fs.promises.readdir(filePath, options)
+        } finally {
+          active--
+        }
+      }
+    }
+  })
+  const first = service.stats()
+  const second = service.stats()
+  try {
+    await scanReachedDisk.promise
+    assert.deepEqual(await service.listSources(), ['capture', 'clipboard'])
+    const page = await service.listPage({ limit: 3 })
+    assert.deepEqual(page.items.map(({ id }) => id), ['0', '1', '2'])
+    assert.equal(page.nextCursor, '2')
+    assert.equal(rootReads, 1)
+    service.delete('0')
+  } finally {
+    releaseScan.resolve()
+  }
+  const [stats, sharedStats] = await Promise.all([first, second])
+  assert.equal(stats, sharedStats)
+  assert.equal(stats.totalCount, 11)
+  assert.equal(stats.totalBytes, 11)
+  assert.equal(peak, 4)
+  assert.equal(rootReads, 2, 'one replacement scan reads the new generation')
+  assert.equal(await service.stats({ cached: true }), stats)
+  assert.equal(rootReads, 2)
+  service.updateTags('1', ['kept'])
+  assert.equal(await service.stats({ cached: true }), stats, 'tag changes preserve storage stats')
+  fs.unlinkSync(history[1].filePath)
+  assert.equal((await service.stats()).missingCount, 1, 'an exact read checks external changes')
+  assert.equal(rootReads, 3)
+})
+
+test('rejects stale history stats across roots and can retry a failed read', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'highlighter-history-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const oldRoot = path.join(directory, 'old')
+  const newRoot = path.join(directory, 'new')
+  fs.mkdirSync(oldRoot)
+  const oldFile = path.join(oldRoot, 'capture-20261201-161616.png')
+  fs.writeFileSync(oldFile, 'old')
+  let currentRoot = oldRoot
+  const scanBlocked = Promise.withResolvers()
+  const releaseScan = Promise.withResolvers()
+  let failNewRoot = true
+  const service = createService(oldRoot, [{ id: 'old', filePath: oldFile }], {
+    getSettings: () => ({ screenshot: { historyDirectory: currentRoot } }),
+    queryFs: {
+      stat: fs.promises.stat,
+      async readdir(filePath, options) {
+        if (filePath === oldRoot) {
+          scanBlocked.resolve()
+          await releaseScan.promise
+        }
+        if (filePath === newRoot && failNewRoot) throw new Error('unreadable directory')
+        return fs.promises.readdir(filePath, options)
+      }
+    }
+  })
+  const previous = assert.rejects(service.stats(), /历史目录已更改/)
+  await scanBlocked.promise
+  currentRoot = newRoot
+  service.defaultHistoryDirectory = newRoot
+  service.writeHistory([])
+  const failed = assert.rejects(service.stats(), /unreadable directory/)
+  releaseScan.resolve()
+  await Promise.all([previous, failed])
+  failNewRoot = false
+  assert.deepEqual(await service.stats({ cached: true }), {
+    totalCount: 0, availableCount: 0, missingCount: 0, totalBytes: 0, orphanCount: 0, orphanBytes: 0
+  })
+  assert.equal(fs.existsSync(newRoot), false, 'reading never creates the history directory')
 })
 
 test('batch deletion keeps failed items and reports missing ids', () => {

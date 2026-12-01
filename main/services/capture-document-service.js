@@ -38,6 +38,7 @@ const crypto = require('crypto')
 
 const documentApi = require('../../shared/capture-document')
 const { readPngSize } = require('./capture-geometry')
+const { createHistoryFileReader, forEachHistoryFile } = require('./history-file-reader')
 
 // Index backup file. It lives in the history directory rather than beside config's store file,
 // where the two would interfere with each other.
@@ -102,9 +103,13 @@ class CaptureDocumentService {
 
   // ---------- Paths ----------
 
-  historyRoot() {
+  historyDirectory() {
     const settings = this.getSettings() || {}
-    const directory = settings?.screenshot?.historyDirectory || this.historyService.defaultHistoryDirectory
+    return settings?.screenshot?.historyDirectory || this.historyService.defaultHistoryDirectory
+  }
+
+  historyRoot() {
+    const directory = this.historyDirectory()
     this.historyService.ensureDirectory(directory)
     return directory
   }
@@ -112,15 +117,15 @@ class CaptureDocumentService {
   // Document root: controlled root + document id. The id is already constrained to a safe
   // character set by normalizeResourceId; rejecting path separators and `..` again here is
   // defence in depth, because this is the only place where a directory name is concatenated.
-  documentDirectory(documentId) {
+  documentDirectory(documentId, historyDirectory) {
     const id = String(documentId || '')
     if (!documentApi.RESOURCE_ID_PATTERN.test(id)) throw new Error(`非法文档 id：${id}`)
-    return this.path.join(this.historyRoot(), 'documents', id)
+    return this.path.join(historyDirectory || this.historyRoot(), 'documents', id)
   }
 
   // File role names (§6.5.2): callers receive only these names, never an arbitrary path.
-  pathsFor(documentId, revisionId, baseImageId) {
-    const base = this.documentDirectory(documentId)
+  pathsFor(documentId, revisionId, baseImageId, historyDirectory) {
+    const base = this.documentDirectory(documentId, historyDirectory)
     const relative = {
       base: (assetId) => this.path.posix.join('base', `${assetId}.png`),
       attachment: (assetId) => this.path.posix.join('assets', `${assetId}.png`),
@@ -940,7 +945,7 @@ class CaptureDocumentService {
       const next = history.map((item, position) => (position === index
         ? { ...item, receipts: this.nextReceipts(entry, requestId, result) }
         : item))
-      this.historyService.writeHistorySilently(next)
+      this.historyService.writeHistorySilently(next, { storageChanged: false })
     } catch (error) {
       this.log('Capture receipt write failed:', error.message)
     }
@@ -1002,6 +1007,10 @@ class CaptureDocumentService {
     } catch {
       return []
     }
+    return this.revisionsFromEntries(entries).sort((left, right) => left.revisionId.localeCompare(right.revisionId))
+  }
+
+  revisionsFromEntries(entries) {
     const revisions = new Map()
     for (const entry of entries) {
       if (!entry.isFile()) continue
@@ -1014,7 +1023,7 @@ class CaptureDocumentService {
       if (match[2] === 'thumb.png') revision.hasThumb = true
       revisions.set(revisionId, revision)
     }
-    return [...revisions.values()].sort((left, right) => left.revisionId.localeCompare(right.revisionId))
+    return [...revisions.values()]
   }
 
   // Apply historyLimit by document count (§6.6: still counted per document, so repeated edits never
@@ -1051,39 +1060,42 @@ class CaptureDocumentService {
 
   // Count every referenced asset exactly once (§6.6: `filePath` and the thumbnail alone are not
   // enough).
-  documentStats() {
-    const history = this.readIndex()
+  async documentStats({
+    history = this.readIndex(),
+    directory = this.historyDirectory(),
+    reader = createHistoryFileReader(this.fs.promises)
+  } = {}) {
     const seen = new Set()
     let totalBytes = 0
-    let documentCount = 0
     let revisionCount = 0
     let editableCount = 0
     let bitmapOnlyCount = 0
-    for (const entry of history) {
-      documentCount++
+    await forEachHistoryFile(history, async (entry) => {
       const id = this.entryDocumentId(entry)
-      const revisions = this.listRevisions(id)
+      let revisions = []
+      if (directory && documentApi.RESOURCE_ID_PATTERN.test(id)) {
+        const revisionDirectory = this.path.join(this.documentDirectory(id, directory), 'revisions')
+        revisions = this.revisionsFromEntries(await reader.readdir(revisionDirectory))
+      }
       revisionCount += Math.max(1, revisions.length)
-      if (entry.storageFormat === 'editable-v1') editableCount++
-      else if (entry.storageFormat === 'bitmap-only') bitmapOnlyCount++
-      const files = [entry.filePath, entry.thumbnailPath, entry.docPath, entry.baseImagePath]
+      if (entry?.storageFormat === 'editable-v1') editableCount++
+      else if (entry?.storageFormat === 'bitmap-only') bitmapOnlyCount++
+      const files = [entry?.filePath, entry?.thumbnailPath, entry?.docPath, entry?.baseImagePath]
       for (const revision of revisions) {
-        const paths = this.pathsFor(id, revision.revisionId)
-        files.push(paths.resolved.doc, paths.resolved.result, paths.resolved.thumb)
+        const { resolved } = this.pathsFor(id, revision.revisionId, null, directory)
+        files.push(resolved.doc, resolved.result, resolved.thumb)
       }
       for (const filePath of files) {
-        if (!filePath || !this.fs.existsSync(filePath)) continue
+        if (typeof filePath !== 'string' || !filePath) continue
         const normalized = this.path.resolve(filePath).toLocaleLowerCase()
         if (seen.has(normalized)) continue
+        const stat = await reader.stat(filePath)
+        if (!stat || seen.has(normalized)) continue
         seen.add(normalized)
-        try {
-          totalBytes += this.fs.statSync(filePath).size
-        } catch {
-          // the file vanished between two calls
-        }
+        totalBytes += stat.size
       }
-    }
-    return { documentCount, revisionCount, editableCount, bitmapOnlyCount, totalBytes, fileCount: seen.size }
+    })
+    return { documentCount: history.length, revisionCount, editableCount, bitmapOnlyCount, totalBytes, fileCount: seen.size }
   }
 }
 

@@ -2,6 +2,7 @@ const fs = require('fs')
 const path = require('path')
 const { ensureDirectory: ensureDirectorySync } = require('./fs-utils')
 const { DATA_URL_PATTERN, DATA_URL_PREFIX } = require('./image-buffer')
+const { createHistoryFileReader, forEachHistoryFile, FILE_CONCURRENCY } = require('./history-file-reader')
 const {
   CAPTURE_PREFIX,
   LONG_CAPTURE_PREFIX,
@@ -13,6 +14,9 @@ const MAX_HISTORY_QUERY_LENGTH = 200
 const MAX_HISTORY_BATCH_SIZE = 500
 const DEFAULT_HISTORY_PAGE_SIZE = 40
 const MAX_HISTORY_PAGE_SIZE = 100
+const STALE_SCAN = Symbol('stale history scan')
+const STORAGE_CHANGE = { storageChanged: true }
+const METADATA_CHANGE = { storageChanged: false }
 // N02 (docs/reviews/2026-11-26-code-review-and-optimization-report.md section 5.2): the two
 // search-only fields the filter above has always read. Tags stay a small, bounded list so the
 // card UI and the query string cannot be flooded; OCR text is capped because it is a whole
@@ -135,7 +139,8 @@ class HistoryService {
     onChanged = () => {},
     log = () => {},
     now = () => Date.now(),
-    createId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    createId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    queryFs = fs.promises
   }) {
     if (!store || !nativeImage || !getSettings) throw new Error('HistoryService dependencies are incomplete')
     this.store = store
@@ -149,6 +154,10 @@ class HistoryService {
     this.log = log
     this.now = now
     this.createId = createId
+    this.queryReader = createHistoryFileReader(queryFs)
+    this.queryRoot = null
+    this.activeScan = null
+    this.thumbnailChangeTimer = null
     // H01: set by attachDocumentService() once the document service exists (main.js assembly).
     this.documentService = null
     // N02: set by attachOcrIndexer() once the background OCR indexer exists (main/ipc/index.js
@@ -167,12 +176,17 @@ class HistoryService {
   }
 
   writeHistory(history) {
-    this.store.set('captureHistory', history.map(withoutFavorite))
-    this.onChanged()
+    this.writeHistorySilently(history)
+    this.onChanged(STORAGE_CHANGE)
   }
 
-  writeHistorySilently(history) {
+  writeHistorySilently(history, { storageChanged = true } = {}) {
+    if (storageChanged) this.invalidateQueries()
     this.store.set('captureHistory', history.map(withoutFavorite))
+  }
+
+  invalidateQueries() {
+    if (this.queryRoot) this.queryRoot.version++
   }
 
   historyImagePath(meta = {}) {
@@ -187,6 +201,7 @@ class HistoryService {
 
   deleteFiles(item) {
     if (!item) return
+    this.invalidateQueries()
     if (item.thumbnailPath && fs.existsSync(item.thumbnailPath)) fs.unlinkSync(item.thumbnailPath)
     if (item.filePath && fs.existsSync(item.filePath)) fs.unlinkSync(item.filePath)
     // H01 (section 2.1.1): an editable capture owns a whole `history/documents/<documentId>/` tree
@@ -201,6 +216,7 @@ class HistoryService {
   // history service first (the document service reads the index through this instance).
   attachDocumentService(service) {
     this.documentService = service && typeof service.deleteDocumentFiles === 'function' ? service : null
+    this.invalidateQueries()
     return this
   }
 
@@ -301,11 +317,25 @@ class HistoryService {
       if (!thumbnailPath) return ''
       history[index] = { ...item, thumbnailPath }
       this.writeHistorySilently(history)
+      this.notifyThumbnailChange()
       return thumbnailPath
     } catch (error) {
       this.log('History thumbnail generation failed:', item.filePath, error.message)
       return ''
     }
+  }
+
+  notifyThumbnailChange() {
+    if (this.thumbnailChangeTimer) return
+    this.thumbnailChangeTimer = setTimeout(() => {
+      this.thumbnailChangeTimer = null
+      try {
+        this.onChanged({ storageChanged: true, thumbnailOnly: true })
+      } catch (error) {
+        this.log('History thumbnail notification failed:', error?.message || String(error))
+      }
+    }, 75)
+    this.thumbnailChangeTimer.unref()
   }
 
   getThumbnail(id) {
@@ -319,9 +349,9 @@ class HistoryService {
     }
   }
 
-  historyDirectories() {
+  historyDirectories(configuredDirectory = this.getSettings()?.screenshot?.historyDirectory) {
     return [...new Set([
-      this.getSettings().screenshot.historyDirectory,
+      configuredDirectory,
       this.defaultHistoryDirectory
     ]
       .filter(Boolean)
@@ -368,11 +398,7 @@ class HistoryService {
     // skips them (`if (!entry.isFile()) continue`), so every orphaned `documents/<id>/` was
     // invisible to both cleanup and the size the settings page reports. A tree is an orphan
     // only when no history entry still carries its id.
-    const referencedDocuments = new Set()
-    for (const item of history) {
-      const documentId = this.documentIdFor(item)
-      if (documentId) referencedDocuments.add(documentId.toLocaleLowerCase())
-    }
+    const referencedDocuments = this.referencedDocumentIds(history)
     for (const directory of this.historyDirectories()) {
       const documentsDirectory = path.join(directory, 'documents')
       let entries = []
@@ -392,60 +418,193 @@ class HistoryService {
     return orphans
   }
 
-  // H01: the document service counts the head result/thumbnail plus the base image and every
-  // revision. When attached it is the authoritative byte count; summing the flat files too
-  // would count the head images twice.
-  readDocumentStats() {
-    const service = this.documentService
-    if (!service || typeof service.documentStats !== 'function') return null
-    try {
-      const stats = service.documentStats()
-      return stats && typeof stats === 'object' ? stats : null
-    } catch (error) {
-      this.log('Document stats failed:', error?.message || String(error))
-      return null
+  referencedDocumentIds(history) {
+    const ids = new Set()
+    for (const item of history) {
+      const documentId = this.documentIdFor(item)
+      if (documentId) ids.add(documentId.toLocaleLowerCase())
     }
+    return ids
   }
 
-  stats() {
-    const history = this.readHistory()
-    const documentStats = this.readDocumentStats()
-    const referencedFiles = new Set()
+  currentQueryRoot() {
+    const configuredDirectory = this.getSettings()?.screenshot?.historyDirectory
+    const current = this.queryRoot
+    if (current?.store === this.store && current.configuredDirectory === configuredDirectory &&
+      current.defaultDirectory === this.defaultHistoryDirectory) return current
+    this.queryRoot = {
+      store: this.store,
+      configuredDirectory,
+      defaultDirectory: this.defaultHistoryDirectory,
+      directories: this.historyDirectories(configuredDirectory),
+      version: 0,
+      latest: null
+    }
+    return this.queryRoot
+  }
+
+  scanIsCurrent(scan) {
+    return scan.root === this.currentQueryRoot() && scan.version === scan.root.version
+  }
+
+  requireCurrentScan(scan) {
+    if (!this.scanIsCurrent(scan)) throw STALE_SCAN
+  }
+
+  probeHead(scan, filePath, urgent = false) {
+    if (!scan) return this.queryReader.stat(filePath, urgent)
+    if (!scan.headFiles.has(filePath)) {
+      scan.headFiles.set(filePath, this.queryReader.stat(filePath, urgent))
+    }
+    return scan.headFiles.get(filePath)
+  }
+
+  async scanHeads(scan) {
+    const sources = new Set()
     let availableCount = 0
-    let missingCount = 0
-    let totalBytes = 0
-    for (const item of history) {
-      if (item?.filePath && fs.existsSync(item.filePath)) availableCount++
-      else missingCount++
-      if (documentStats) continue
-      for (const filePath of [item?.filePath, item?.thumbnailPath]) {
-        if (!filePath || !fs.existsSync(filePath)) continue
-        const normalized = path.resolve(filePath).toLocaleLowerCase()
-        if (referencedFiles.has(normalized)) continue
-        referencedFiles.add(normalized)
-        try {
-          totalBytes += fs.statSync(filePath).size
-        } catch {
-          // File can disappear between existence and size checks.
+    let headReadError = null
+    await forEachHistoryFile(scan.history, async (item) => {
+      this.requireCurrentScan(scan)
+      const head = await this.probeHead(scan, item?.filePath).catch((error) => {
+        headReadError ??= error
+        return null
+      })
+      if (!head) return
+      availableCount++
+      sources.add(String(item.source || 'capture'))
+    })
+    this.requireCurrentScan(scan)
+    return { availableCount, headReadError, sources: [...sources].sort((left, right) => left.localeCompare(right)) }
+  }
+
+  async scanOrphanStats(directories, history, reader) {
+    const referenced = this.referencedFilePaths(history)
+    const referencedDocuments = this.referencedDocumentIds(history)
+    let orphanCount = 0
+    let orphanBytes = 0
+    for (const directory of directories) {
+      await forEachHistoryFile(await reader.readdir(directory), async (entry) => {
+        if (!entry.isFile() || !isOwnedHistoryFile(entry.name)) return
+        const filePath = path.join(directory, entry.name)
+        if (referenced.has(path.resolve(filePath).toLocaleLowerCase())) return
+        const stat = await reader.stat(filePath)
+        if (stat) {
+          orphanCount++
+          orphanBytes += stat.size
         }
+      })
+      const documentsDirectory = path.join(directory, 'documents')
+      const documents = await reader.readdir(documentsDirectory)
+      const pendingDirectories = []
+      for (const entry of documents) {
+        if (!entry.isDirectory() || referencedDocuments.has(entry.name.toLocaleLowerCase())) continue
+        orphanCount++
+        pendingDirectories.push(path.join(documentsDirectory, entry.name))
+      }
+      while (pendingDirectories.length) {
+        const current = pendingDirectories.pop()
+        await forEachHistoryFile(await reader.readdir(current), async (entry) => {
+          const filePath = path.join(current, entry.name)
+          if (entry.isDirectory()) pendingDirectories.push(filePath)
+          else if (entry.isFile()) orphanBytes += (await reader.stat(filePath))?.size || 0
+        })
       }
     }
-    if (documentStats) totalBytes = Number(documentStats.totalBytes) || 0
-    const orphans = this.orphanFiles(history)
-    const result = {
+    return { orphanCount, orphanBytes }
+  }
+
+  async scanFlatBytes(history, reader) {
+    const counted = new Set()
+    let totalBytes = 0
+    await forEachHistoryFile(history, async (item) => {
+      for (const filePath of [item?.filePath, item?.thumbnailPath]) {
+        if (typeof filePath !== 'string' || !filePath) continue
+        const normalized = path.resolve(filePath).toLocaleLowerCase()
+        if (counted.has(normalized)) continue
+        const stat = await reader.stat(filePath)
+        if (!stat || counted.has(normalized)) continue
+        counted.add(normalized)
+        totalBytes += stat.size
+      }
+    })
+    return totalBytes
+  }
+
+  async scanStats(scan, heads) {
+    if (heads.headReadError) throw heads.headReadError
+    const { root, history, headFiles } = scan
+    const reader = {
+      stat: (filePath) => {
+        this.requireCurrentScan(scan)
+        return headFiles.get(filePath) || this.queryReader.stat(filePath)
+      },
+      readdir: (directory) => {
+        this.requireCurrentScan(scan)
+        return this.queryReader.readdir(directory)
+      }
+    }
+    const documentStats = await this.documentService?.documentStats?.({ history, directory: root.directories[0], reader })
+    const totalBytes = documentStats ? documentStats.totalBytes : await this.scanFlatBytes(history, reader)
+    const orphanStats = await this.scanOrphanStats(root.directories, history, reader)
+    this.requireCurrentScan(scan)
+    const stats = {
       totalCount: history.length,
-      availableCount,
-      missingCount,
+      availableCount: heads.availableCount,
+      missingCount: history.length - heads.availableCount,
       totalBytes,
-      orphanCount: orphans.length,
-      orphanBytes: orphans.reduce((total, item) => total + item.size, 0)
+      ...orphanStats
     }
     if (documentStats) {
-      result.revisionCount = Number(documentStats.revisionCount) || 0
-      result.editableCount = Number(documentStats.editableCount) || 0
-      result.bitmapOnlyCount = Number(documentStats.bitmapOnlyCount) || 0
+      stats.revisionCount = documentStats.revisionCount
+      stats.editableCount = documentStats.editableCount
+      stats.bitmapOnlyCount = documentStats.bitmapOnlyCount
     }
-    return result
+    root.latest = { version: scan.version, stats }
+    return stats
+  }
+
+  startScan(root, needsStats) {
+    const scan = {
+      root,
+      version: root.version,
+      history: this.readHistory(),
+      headFiles: new Map(),
+      needsStats
+    }
+    this.activeScan = scan
+    scan.heads = this.scanHeads(scan)
+    scan.done = scan.heads.then((heads) => scan.needsStats ? this.scanStats(scan, heads) : null).finally(() => {
+      this.activeScan = null
+    })
+    // A sources-only caller waits for the earlier result. The job owns its own rejection.
+    scan.done.catch(() => {})
+    return scan
+  }
+
+  async querySummary(which, useCached = false) {
+    const root = this.currentQueryRoot()
+    const needsStats = which === 'stats'
+    while (root === this.currentQueryRoot()) {
+      let scan = this.activeScan
+      if (scan && !this.scanIsCurrent(scan)) {
+        await scan.done.catch(() => {})
+        continue
+      }
+      if (!scan && needsStats && useCached && root.latest?.version === root.version) return root.latest.stats
+      scan ||= this.startScan(root, needsStats)
+      if (needsStats) scan.needsStats = true
+      try {
+        const value = needsStats ? await scan.done : (await scan.heads).sources
+        if (value && this.scanIsCurrent(scan)) return value
+      } catch (error) {
+        if (this.scanIsCurrent(scan)) throw error
+      }
+    }
+    throw new Error('历史目录已更改，请重试')
+  }
+
+  stats({ cached = false } = {}) {
+    return this.querySummary('stats', cached)
   }
 
   trimHistory(history, limit) {
@@ -589,25 +748,16 @@ class HistoryService {
     }
   }
 
-  list(filterValue = {}) {
+  pageCandidates(filterValue) {
     const filter = normalizeHistoryFilter(filterValue)
     const matching = this.readHistory().filter((item) => matchesHistoryFilter(item, filter))
     const cursorIndex = filter.cursor
       ? matching.findIndex((item) => String(item.id) === filter.cursor)
       : -1
-    // F01 (docs/reviews/2026-11-26-code-review-and-optimization-report.md section 3.1): the
-    // existence probe used to run on the WHOLE history before pagination, so listing 40 cards
-    // out of 200 records cost 200 synchronous disk hits. Only the records the page can return
-    // are probed now; totalCount reports the metadata index size (missing files are reclaimed
-    // by cleanup(), and stats() still counts them).
-    let index = cursorIndex >= 0 ? cursorIndex + 1 : 0
-    const items = []
-    while (index < matching.length && items.length < filter.limit) {
-      const item = matching[index]
-      index += 1
-      if (!item?.filePath || !fs.existsSync(item.filePath)) continue
-      items.push(this.toListItem(item))
-    }
+    return { matching, offset: cursorIndex >= 0 ? cursorIndex + 1 : 0, limit: filter.limit }
+  }
+
+  pageResult(matching, index, items) {
     const hasMore = index < matching.length
     return {
       items,
@@ -617,11 +767,45 @@ class HistoryService {
     }
   }
 
+  list(filterValue = {}) {
+    const { matching, offset, limit } = this.pageCandidates(filterValue)
+    // F01 (docs/reviews/2026-11-26-code-review-and-optimization-report.md section 3.1): the
+    // existence probe used to run on the WHOLE history before pagination, so listing 40 cards
+    // out of 200 records cost 200 synchronous disk hits. Only the records the page can return
+    // are probed now; totalCount reports the metadata index size (missing files are reclaimed
+    // by cleanup(), and stats() still counts them).
+    let index = offset
+    const items = []
+    while (index < matching.length && items.length < limit) {
+      const item = matching[index]
+      index += 1
+      if (!item?.filePath || !fs.existsSync(item.filePath)) continue
+      items.push(this.toListItem(item))
+    }
+    return this.pageResult(matching, index, items)
+  }
+
+  async listPage(filterValue = {}) {
+    const root = this.currentQueryRoot()
+    const { matching, offset, limit } = this.pageCandidates(filterValue)
+    const items = []
+    let index = offset
+    while (index < matching.length && items.length < limit) {
+      if (this.currentQueryRoot() !== root) throw new Error('历史目录已更改，请重试')
+      const candidates = matching.slice(index, index + Math.min(FILE_CONCURRENCY, limit - items.length))
+      const scan = this.activeScan && this.scanIsCurrent(this.activeScan) ? this.activeScan : null
+      const heads = await Promise.all(candidates.map((item) => this.probeHead(scan, item?.filePath, true).catch(() => null)))
+      for (let position = 0; position < candidates.length; position++) {
+        if (heads[position]) items.push(this.toListItem(candidates[position]))
+      }
+      index += candidates.length
+    }
+    if (this.currentQueryRoot() !== root) throw new Error('历史目录已更改，请重试')
+    return this.pageResult(matching, index, items)
+  }
+
   listSources() {
-    return [...new Set(this.readHistory()
-      .filter((item) => item?.filePath && fs.existsSync(item.filePath))
-      .map((item) => String(item.source || 'capture')))]
-      .sort((left, right) => left.localeCompare(right))
+    return this.querySummary('sources')
   }
 
   getItem(id) {
@@ -643,12 +827,12 @@ class HistoryService {
     if (index < 0) return false
     history[index] = { ...history[index], ...patch }
     try {
-      this.writeHistorySilently(history)
+      this.writeHistorySilently(history, METADATA_CHANGE)
     } catch (error) {
       this.log('History entry update failed:', normalizedId, error?.message || String(error))
       return false
     }
-    this.onChanged()
+    this.onChanged(METADATA_CHANGE)
     return true
   }
 
@@ -700,7 +884,7 @@ class HistoryService {
   // indexer's in-memory job set.
   notifyOcrQueue() {
     try {
-      this.onChanged()
+      this.onChanged(METADATA_CHANGE)
     } catch (error) {
       this.log('History OCR queue notification failed:', error?.message || String(error))
     }
@@ -906,6 +1090,7 @@ class HistoryService {
 
   cleanup() {
     this.assertWritable()
+    this.invalidateQueries()
     const history = this.readHistory()
     const remaining = []
     const failures = []
@@ -949,7 +1134,7 @@ class HistoryService {
     }
 
     if (removedEntries) this.writeHistory(remaining)
-    else if (removedFiles) this.onChanged()
+    else if (removedFiles) this.onChanged(STORAGE_CHANGE)
     return { removedEntries, removedFiles, reclaimedBytes, failures }
   }
 

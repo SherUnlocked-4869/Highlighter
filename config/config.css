@@ -277,6 +277,8 @@ progress{accent-color:var(--primary)}
 .history-stats b{font-family:var(--font-mono);font-size:19px;font-weight:600;letter-spacing:-.01em}
 .history-stats span{overflow:hidden;color:var(--muted);font-size:11px;text-overflow:ellipsis;white-space:nowrap}
 .history-stats .warning b{color:var(--danger)}
+.history-stats>.history-stats-feedback{grid-column:1/-1;min-height:32px;flex-direction:row;align-items:center;gap:8px;padding:3px 16px}
+.history-stats-feedback .button{min-height:24px;padding:2px 8px}
 .history-batch{margin-bottom:14px;padding:8px 14px;border-radius:var(--radius-lg)}
 .history-batch label{display:flex;align-items:center;gap:7px;min-block-size:var(--action-min-size)}
 .history-batch>span{flex:1;color:var(--muted);font-size:12px}

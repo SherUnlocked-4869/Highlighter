@@ -179,8 +179,8 @@ function initializeStore() {
     assertWritable: assertManagedDataWritable,
     defaultHistoryDirectory,
     makeCaptureName,
-    onChanged: () => {
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('history:changed')
+    onChanged: (detail) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('history:changed', detail)
     },
     log
   })

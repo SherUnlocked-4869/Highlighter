@@ -204,7 +204,7 @@ test('N02 the search box ignores IME composition events and never full-renders p
   assert.doesNotMatch(schedule, /renderHistory\(\)/)
   const applyFilters = functionBody('historyApplyFilters')
   assert.match(applyFilters, /window\.electronAPI\.getHistory\(\{/)
-  assert.match(applyFilters, /tag: historyTag/)
+  assert.match(functionBody('historyCurrentFilters'), /tag: historyTag/)
   // The filter path patches the existing cards (so thumbnails are not reloaded per keystroke).
   assert.match(applyFilters, /historyRenderFilteredResults\(state\)/)
   assert.match(functionBody('historyRenderFilteredResults'), /historyPatchCards\(state, state\.items\)/)
@@ -220,8 +220,9 @@ test('N02 a filter change keeps load more, thumbnails and the tag filter usable'
   // bumps state.version. The guard must compare that token (not the closure's renderVersion),
   // and the button must be re-enabled on every exit path, or the first keystroke kills paging.
   assert.match(historyRoute, /const token = state\.version/)
-  assert.match(historyRoute, /historyListState !== state \|\| state\.version !== token/)
-  assert.match(historyRoute, /finally \{\s*if \(currentRoute === 'history' && historyListState === state\) state\.loadMore\.disabled = false/)
+  assert.match(historyRoute, /!historyPageIsCurrent\(state\) \|\| state\.version !== token/)
+  assert.match(historyRoute, /finally \{\s*if \(historyPageIsCurrent\(state\) && state\.items === displayedItems\) state\.loadMore\.disabled = false/)
+  assert.match(historyRoute, /state\.items !== displayedItems \|\| state\.nextCursor !== cursor\) return/)
   assert.match(historyRoute, /state\.version = renderVersion/)
   assert.match(historyRoute, /state\.version = refreshVersion/)
   // A results-only filter change bumps historyRenderVersion; an in-flight thumbnail IPC must
@@ -231,17 +232,12 @@ test('N02 a filter change keeps load more, thumbnails and the tag filter usable'
   assert.match(loadThumbnail, /if \(!thumbnail\) \{\s*historyMarkThumbnailUnavailable\(imageElement\)\s*return/)
   assert.match(loadThumbnail, /if \(currentRoute === 'history' && imageElement\.isConnected\) imageElement\.src = thumbnail/)
   // An optional tag-read failure keeps the active tag filter instead of clearing it.
-  assert.match(historyRoute, /window\.electronAPI\.getHistoryTags\(\)\.catch\(\(\) => null\)/)
-  assert.match(historyRoute, /if \(historyTag && Array\.isArray\(tags\)\)/)
-  assert.match(historyRoute, /const selectedTagFallback = !Array\.isArray\(tags\) && historyTag/)
-  // The tag-reset refetch is a second await: it re-checks route/render generation afterwards.
-  const renderPage = functionBody('renderHistoryPage')
-  const refetchIndex = renderPage.indexOf('firstPage = await window.electronAPI.getHistory')
-  assert.ok(refetchIndex > 0, 'expected the tag-reset refetch in renderHistoryPage')
-  assert.ok(
-    renderPage.indexOf("if (currentRoute !== 'history' || renderVersion !== historyRenderVersion) return", refetchIndex) > refetchIndex,
-    'the second await must be followed by a route/render guard'
-  )
+  const refreshTags = functionBody('refreshHistoryTags')
+  assert.match(refreshTags, /window\.electronAPI\.getHistoryTags\(\)\.catch\(\(\) => null\)/)
+  assert.match(refreshTags, /if \(!historyPageIsCurrent\(state\) \|\| request !== state\.tagsRequest \|\| !Array\.isArray\(tags\)\) return/)
+  assert.match(refreshTags, /if \(historyTag\.toLocaleLowerCase\(\) !== previousTag\.toLocaleLowerCase\(\) && !historySearchTimer\) void historyApplyFilters\(\)/)
+  assert.match(functionBody('renderHistoryPage'), /const selectedTag = historyTag \?/)
+  assert.match(functionBody('historyApplyFilters'), /if \(!historyPageIsCurrent\(state\) \|\| renderVersion !== historyRenderVersion \|\| historySearchTimer\) return/)
 })
 
 test('N02 the search debounce is shared by the free-text box and the committed IME value', () => {
@@ -624,7 +620,7 @@ test('N02 the frozen history channel routes the new tag/OCR commands and rejects
 test('N02 the history page renders the tag dropdown instead of typed tag search', () => {
   assert.match(historyRoute, /<select id="historyTag"/)
   assert.match(historyRoute, /t\('config\.history\.all-tags'\)/)
-  assert.match(historyRoute, /historyTagOptionsMarkup\(tagOptionList\)/)
+  assert.match(functionBody('historyRenderTagOptions'), /historyTagOptionsMarkup\(list\)/)
   assert.match(historyRoute, /state\.tagSelect\.onchange = \(\) => \{\s*historyTag = state\.tagSelect\.value\s*void historyApplyFilters\(\)/)
   // Every list read carries the selected tag; a filter change must not silently drop it.
   assert.match(historyRoute, /tag: historyTag/)
@@ -656,11 +652,11 @@ test('N02 the history page shows OCR status per card and a page-level recognitio
   assert.match(historyRoute, /window\.electronAPI\.indexHistoryOcr\(\{ ids: \[id\] \}\)/)
   // Page bar: the status read is refreshed on every push and after an explicit request.
   assert.match(historyRoute, /<div class="history-ocr-bar card" id="historyOcrBar" hidden>/)
-  assert.match(historyRoute, /historyRenderOcrBar\(state, ocrSnapshot\)/)
+  assert.match(functionBody('refreshHistoryOcrState'), /historyRenderOcrBar\(state, snapshot\)/)
   assert.match(historyRoute, /window\.electronAPI\.getHistoryOcrState\(\)/)
   assert.match(historyRoute, /window\.electronAPI\.indexHistoryOcr\(\{ all: true \}\)/)
-  assert.match(historyRoute, /void refreshHistoryMeta\(state, refreshVersion\)/)
-  assert.match(historyRoute, /function refreshHistoryMeta\(state, renderVersion\)/)
+  assert.match(functionBody('refreshHistoryInPlace'), /if \(listChanged\) refreshHistoryMeta\(state\)/)
+  assert.match(functionBody('refreshHistoryMeta'), /void refreshHistoryOcrState\(state\)/)
   // The badge is part of the card signature, so a background recognition patches the card
   // instead of leaving a stale "未识别" chip on screen.
   assert.match(historyRoute, /String\(item\?\.ocrStatus \?\? ''\),\s*String\(item\?\.ocrTextLength \?\? ''\),/)

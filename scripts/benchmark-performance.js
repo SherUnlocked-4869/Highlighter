@@ -118,7 +118,7 @@ function createHistoryFixture(root, count = 200) {
   return { files, history }
 }
 
-function benchmarkHistory(runs = 10) {
+async function benchmarkHistory(runs = 10) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'highlighter-history-benchmark-'))
   try {
     const fixture = createHistoryFixture(root)
@@ -139,11 +139,10 @@ function benchmarkHistory(runs = 10) {
     const statsDurations = []
     for (let run = 0; run < runs; run++) {
       let startedAt = performance.now()
-      service.list({ limit: 40 })
-      service.listSources()
+      await Promise.all([service.listPage({ limit: 40 }), service.listSources()])
       listDurations.push(performance.now() - startedAt)
       startedAt = performance.now()
-      service.stats()
+      await service.stats()
       statsDurations.push(performance.now() - startedAt)
     }
     return {
@@ -337,7 +336,7 @@ function parseArguments(args) {
   }
 }
 
-function run() {
+async function run() {
   const projectRoot = path.resolve(__dirname, '..')
   const options = parseArguments(process.argv.slice(2))
   const packageJson = require('../package.json')
@@ -366,7 +365,7 @@ function run() {
       display60Target24: benchmarkRecordingPacing({ displayFrameRate: 60, targetFrameRate: 24 }),
       display144Target24: benchmarkRecordingPacing({ displayFrameRate: 144, targetFrameRate: 24 })
     },
-    history: benchmarkHistory(),
+    history: await benchmarkHistory(),
     artifact: collectArtifactSnapshot(projectRoot),
     runningApp: options.includeRunningApp ? collectRunningAppSnapshot() : null
   }
@@ -398,7 +397,10 @@ if (require.main === module) {
       ])
     }
   } else {
-    run()
+    run().catch((error) => {
+      console.error(error)
+      process.exitCode = 1
+    })
   }
 }
 

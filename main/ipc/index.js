@@ -69,13 +69,16 @@ function createHistoryFacade({ getHistoryService: resolveHistoryService, perform
   }
 
   return {
-    list: (filter) => performanceMonitor.measure('history.list', () => getHistoryService().list(filter), {
+    list: (filter) => performanceMonitor.measure('history.list', () => {
+      const service = getHistoryService()
+      return service.listPage ? service.listPage(filter) : service.list(filter)
+    }, {
       limit: Math.max(0, Number(filter?.limit) || 0),
       filtered: !!(filter?.query || filter?.source || filter?.tag)
     }),
     getThumbnail: (id) => getHistoryService().getThumbnail(id),
     listSources: () => performanceMonitor.measure('history.sources', () => getHistoryService().listSources()),
-    stats: () => performanceMonitor.measure('history.stats', () => getHistoryService().stats()),
+    stats: (options) => performanceMonitor.measure('history.stats', () => getHistoryService().stats(options)),
     getItem: (id) => getHistoryService().getItem(id),
     // N02: the tag editor's write path (routed from the history:list command envelope in
     // history-ipc.js, because the main-role IPC inventory is frozen).

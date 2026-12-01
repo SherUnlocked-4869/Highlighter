@@ -22,10 +22,14 @@ let historySearchComposing = false
 // (plan §6.5.1) and `historyListState` describes the list currently on screen.
 let historyThumbnailCache = new Map()
 let historyListState = null
-let historyRenderInFlight = false
+let historyRenderInFlight = null
 let historyRefreshTimer = null
 let historyRefreshRunning = false
 let historyRefreshPending = false
+let historyListRefreshPending = false
+let historyStorageRefreshPending = false
+let historyStatsCache = null
+let historyLastDirectory = ''
 
 const HISTORY_PAGE_SIZE = 40
 // Mirror of HistoryService's MAX_HISTORY_PAGE_SIZE (main/services/history-service.js):
@@ -283,6 +287,7 @@ function historyCacheThumbnail(cacheKey, thumbnail) {
 async function historyLoadThumbnail(imageElement) {
   const documentId = imageElement.dataset.historyThumbnail
   if (!documentId || imageElement.dataset.loaded === 'true') return
+  const directory = historyDirectoryKey()
   const cacheKey = imageElement.dataset.historyThumbnailKey || documentId
   imageElement.dataset.loaded = 'true'
   let thumbnail = null
@@ -295,6 +300,7 @@ async function historyLoadThumbnail(imageElement) {
     historyMarkThumbnailUnavailable(imageElement)
     return
   }
+  if (directory !== historyDirectoryKey()) return
   historyCacheThumbnail(cacheKey, thumbnail)
   // Only a detached element (route left, full page rebuilt) is stale. A results-only filter
   // change bumps historyRenderVersion but keeps the card and its plate connected, and the
@@ -426,39 +432,90 @@ function historyRenderOcrBar(state, snapshot) {
 // Refetch just the OCR status (cheap: one command-envelope round-trip, no disk probe) and update
 // the bar. Used after a manual index request; background writes arrive through history:changed.
 async function refreshHistoryOcrState(state = historyListState) {
-  if (!state || currentRoute !== 'history') return
-  const version = historyRenderVersion
+  if (!state || !historyPageIsCurrent(state)) return
+  const request = ++state.ocrRequest
   try {
     const snapshot = await window.electronAPI.getHistoryOcrState()
-    if (currentRoute !== 'history' || version !== historyRenderVersion || historyListState !== state) return
+    if (!historyPageIsCurrent(state) || request !== state.ocrRequest) return
     historyRenderOcrBar(state, snapshot)
   } catch {
     // Keep the last known bar; the next push retries.
   }
 }
 
-// The tag list and the OCR summary change on background writes too (a capture can add a tag, an
-// OCR job flips a badge), so the in-place refresh re-reads them after patching the cards. Both
-// requests are optional: a failure keeps the previous dropdown/bar instead of failing the list.
-async function refreshHistoryMeta(state, renderVersion) {
-  if (!state || currentRoute !== 'history') return
-  const [tags, ocrSnapshot] = await Promise.all([
-    window.electronAPI.getHistoryTags().catch(() => null),
-    window.electronAPI.getHistoryOcrState().catch(() => null)
-  ])
-  if (currentRoute !== 'history' || renderVersion !== historyRenderVersion || historyListState !== state) return
-  if (Array.isArray(tags)) {
-    const previousTag = historyTag
-    historyRenderTagOptions(state, tags)
-    // The selected tag disappeared with its last record while the page was showing its empty
-    // result: re-run the list with the fallback filter so the dropdown and the grid agree. A
-    // casing-only canonicalization does not change which records match, so it needs no refetch.
-    if (historyTag.toLocaleLowerCase() !== previousTag.toLocaleLowerCase()) {
-      void historyApplyFilters()
-      return
-    }
-  }
-  if (ocrSnapshot) historyRenderOcrBar(state, ocrSnapshot)
+// Metadata is scoped to the rendered page and directory. Filter changes reuse that page,
+// so each response reconciles with the current selection rather than the original filter.
+function historyDirectoryKey() {
+  return settings?.screenshot?.historyDirectory || ''
+}
+
+function historyPageIsCurrent(state) {
+  return currentRoute === 'history' && historyListState === state &&
+    state.directory === historyDirectoryKey() && state.results.isConnected
+}
+
+async function refreshHistorySources(state) {
+  const request = ++state.sourcesRequest
+  const sources = await window.electronAPI.getHistorySources().catch(() => null)
+  if (!historyPageIsCurrent(state) || request !== state.sourcesRequest || !Array.isArray(sources)) return
+  const previousSource = historySource
+  if (historySource && !sources.includes(historySource)) historySource = ''
+  state.sourceSelect.innerHTML = `<option value="">${t('config.history.all-sources')}</option>${sources.map((source) =>
+    `<option value="${escapeHtml(source)}">${escapeHtml(historySourceLabel(source))}</option>`
+  ).join('')}`
+  state.sourceSelect.value = historySource
+  if (historySource !== previousSource && !historySearchTimer) void historyApplyFilters()
+}
+
+async function refreshHistoryTags(state) {
+  const request = ++state.tagsRequest
+  // A failed read leaves the current options and the selected tag intact.
+  const tags = await window.electronAPI.getHistoryTags().catch(() => null)
+  if (!historyPageIsCurrent(state) || request !== state.tagsRequest || !Array.isArray(tags)) return
+  const previousTag = historyTag
+  historyRenderTagOptions(state, tags)
+  if (historyTag.toLocaleLowerCase() !== previousTag.toLocaleLowerCase() && !historySearchTimer) void historyApplyFilters()
+}
+
+function refreshHistoryMeta(state) {
+  void refreshHistoryTags(state)
+  void refreshHistoryOcrState(state)
+}
+
+function historyRenderStats(state, stats, status) {
+  const values = state.stats.querySelectorAll('b')
+  values[0].textContent = stats ? formatBytes(stats.totalBytes) : '—'
+  values[1].textContent = stats?.availableCount ?? '—'
+  values[2].textContent = stats?.missingCount ?? '—'
+  values[3].textContent = stats?.orphanCount ?? '—'
+  values[2].parentElement.classList.toggle('warning', Boolean(stats?.missingCount))
+  values[3].parentElement.classList.toggle('warning', Boolean(stats?.orphanCount))
+  state.orphanLabel.textContent = t('config.history.stats-orphan', { size: stats ? formatBytes(stats.orphanBytes) : '—' })
+  state.statsStatus.textContent = status === 'loading' ? t('config.history.stats-loading') : ''
+  state.statsError.textContent = status === 'error' ? t('config.history.stats-failed') : ''
+  state.statsRetry.hidden = status !== 'error'
+}
+
+function refreshHistoryStats(state, { cached = false } = {}) {
+  if (state.statsRead && (cached || !state.statsRead.cached)) return state.statsRead.promise
+  const previous = historyStatsCache?.directory === state.directory ? historyStatsCache.stats : null
+  historyRenderStats(state, previous, 'loading')
+  const read = { cached, promise: null }
+  state.statsRead = read
+  const pending = cached ? window.electronAPI.getCachedHistoryStats() : window.electronAPI.getHistoryStats()
+  read.promise = pending
+    .then((stats) => {
+      if (!historyPageIsCurrent(state) || state.statsRead !== read) return null
+      historyStatsCache = { directory: state.directory, stats }
+      historyRenderStats(state, stats, '')
+      return stats
+    })
+    .catch(() => {
+      if (historyPageIsCurrent(state) && state.statsRead === read) historyRenderStats(state, previous, 'error')
+      return null
+    })
+    .finally(() => { if (state.statsRead === read) state.statsRead = null })
+  return read.promise
 }
 
 function historyBindCard(state, card) {
@@ -653,16 +710,18 @@ function historySelectionAfterRefresh(selectedIds, previousIds, nextIds) {
 
 // Refetches exactly the pages the user already loaded (never more): an in-place
 // refresh must not roll the list back to page one.
-async function historyLoadLoadedPages(targetCount) {
+function historyCurrentFilters() {
+  return { query: historyQuery, source: historySource, tag: historyTag }
+}
+
+async function historyLoadLoadedPages(targetCount, filters) {
   const items = []
   let cursor = ''
   let hasMore = true
   let totalCount = 0
   while (hasMore) {
     const page = await window.electronAPI.getHistory({
-      query: historyQuery,
-      source: historySource,
-      tag: historyTag,
+      ...filters,
       limit: Math.max(1, Math.min(HISTORY_MAX_PAGE_SIZE, targetCount - items.length)),
       ...(cursor ? { cursor } : {})
     })
@@ -765,26 +824,30 @@ function historyRenderFilteredResults(state) {
   historyUpdateSelectionControls(state)
 }
 
-// Only `history:list` is refetched: stats, filters and the batch bar stay exactly as
-// the full render built them, and the scroll offset is restored afterwards.
+// Refetch the same number of rows and patch the cards in place.
 async function refreshHistoryList() {
   const state = historyListState
-  if (!state?.results || !state.results.isConnected) return false
+  if (!state || !historyPageIsCurrent(state)) return false
   const refreshVersion = historyRenderVersion
+  if (state.version !== refreshVersion) return false
+  const filters = state.filters ?? historyCurrentFilters()
   const previousIds = new Set(state.items.map((item) => historyDocumentId(item)))
   const targetCount = Math.max(HISTORY_PAGE_SIZE, state.items.length)
   let page
   try {
-    page = await historyLoadLoadedPages(targetCount)
+    page = await historyLoadLoadedPages(targetCount, filters)
   } catch {
     // Keep the cards already on screen; the next push retries.
     return false
   }
   // A full render (route re-entry, filter change) superseded this refresh.
-  if (currentRoute !== 'history' || refreshVersion !== historyRenderVersion || historyListState !== state) return false
+  if (!historyPageIsCurrent(state) || refreshVersion !== historyRenderVersion) return false
+  // A paging request may have completed during the refresh. Include those rows too.
+  if (state.items.length > targetCount) return refreshHistoryList()
   // The list on screen now corresponds to this render generation; "load more" compares this
   // token after its own await and refuses to append rows fetched for a superseded filter.
   state.version = refreshVersion
+  state.filters = filters
   // Read the offset after the fetch, right before the DOM mutation: the user may
   // have scrolled while the list was loading, and the patch must not rewind them.
   const scrollTop = view.scrollTop || 0
@@ -802,24 +865,20 @@ async function refreshHistoryList() {
   state.loadMore.disabled = false
   historyUpdateSelectionControls(state)
   historyRestoreScroll(scrollTop)
-  // N02 follow-up: the tag dropdown's counts and the OCR bar change on the same background
-  // writes that patched the cards (a tag edit, a recognition finishing), so re-read both once
-  // per refresh. Failures are swallowed by refreshHistoryMeta; the patched list still stands.
-  void refreshHistoryMeta(state, refreshVersion)
   return true
 }
 
-// `history:changed` entry point. Deliberately not `renderHistory()`: entering the
-// route or changing a filter still goes through the full render it always did.
-function refreshHistoryOnChange() {
+function refreshHistoryOnChange(change) {
   if (currentRoute !== 'history') return
-  // A search debounce already queued a full render for the query being typed.
-  if (historySearchTimer) return
-  if (historyRenderInFlight) {
-    historyRefreshPending = true
-    return
-  }
-  if (historyRefreshTimer) clearTimeout(historyRefreshTimer)
+  historyRefreshPending = true
+  historyListRefreshPending ||= change?.thumbnailOnly !== true
+  historyStorageRefreshPending ||= change?.storageChanged !== false
+  historyScheduleRefresh()
+}
+
+function historyScheduleRefresh() {
+  if (currentRoute !== 'history' || !historyRefreshPending || historySearchTimer ||
+      historyRenderInFlight || historyRefreshRunning || historyRefreshTimer) return
   historyRefreshTimer = setTimeout(() => {
     historyRefreshTimer = null
     void refreshHistoryInPlace()
@@ -827,26 +886,27 @@ function refreshHistoryOnChange() {
 }
 
 async function refreshHistoryInPlace() {
-  if (currentRoute !== 'history') return
-  if (historyRefreshRunning) {
-    historyRefreshPending = true
-    return
-  }
-  // Nothing rendered to patch (first load failed, or the route is being entered):
-  // fall back to the full render so the page still converges.
-  if (!historyListState) {
+  if (currentRoute !== 'history' || historySearchTimer || historyRenderInFlight || historyRefreshRunning) return
+  const storageChanged = historyStorageRefreshPending
+  const listChanged = historyListRefreshPending
+  historyRefreshPending = false
+  historyListRefreshPending = false
+  historyStorageRefreshPending = false
+  const state = historyListState
+  if (!state || !historyPageIsCurrent(state)) {
     await renderHistory()
     return
   }
   historyRefreshRunning = true
   try {
-    await refreshHistoryList()
+    if (listChanged) await refreshHistoryList()
+    if (!historyPageIsCurrent(state)) return
+    if (listChanged) refreshHistoryMeta(state)
+    if (storageChanged && listChanged) void refreshHistorySources(state)
+    if (storageChanged) void refreshHistoryStats(state, { cached: true })
   } finally {
     historyRefreshRunning = false
-    if (historyRefreshPending) {
-      historyRefreshPending = false
-      refreshHistoryOnChange()
-    }
+    historyScheduleRefresh()
   }
 }
 
@@ -861,7 +921,7 @@ function historyScheduleSearch() {
   clearTimeout(historySearchTimer)
   historySearchTimer = setTimeout(() => {
     historySearchTimer = null
-    void historyApplyFilters()
+    void historyApplyFilters().finally(historyScheduleRefresh)
   }, 220)
 }
 
@@ -875,15 +935,15 @@ async function historyApplyFilters() {
   // full render instead of racing a half-built page.
   if (!state) { await renderHistory(); return }
   const renderVersion = ++historyRenderVersion
+  const filters = historyCurrentFilters()
   try {
     const page = await window.electronAPI.getHistory({
-      query: historyQuery,
-      source: historySource,
-      tag: historyTag,
+      ...filters,
       limit: HISTORY_PAGE_SIZE
     })
-    if (currentRoute !== 'history' || renderVersion !== historyRenderVersion || historyListState !== state) return
+    if (!historyPageIsCurrent(state) || renderVersion !== historyRenderVersion || historySearchTimer) return
     state.version = renderVersion
+    state.filters = filters
     state.items = Array.isArray(page?.items) ? page.items : []
     state.renderedCount = 0
     state.nextCursor = page?.nextCursor || ''
@@ -894,7 +954,9 @@ async function historyApplyFilters() {
     view.scrollTop = 0
     historyRenderFilteredResults(state)
   } catch (error) {
-    if (currentRoute === 'history' && renderVersion === historyRenderVersion) {
+    if (historyPageIsCurrent(state) && renderVersion === historyRenderVersion && !historySearchTimer) {
+      state.version = renderVersion
+      if (state.renderedCount === 0) state.results.innerHTML = '<div class="empty">' + t('config.history.load-failed') + '</div>'
       toast(errorMessage(error) || t('config.history.load-failed'))
     }
   }
@@ -905,19 +967,17 @@ async function historyApplyFilters() {
 // ---------------------------------------------------------------------------
 
 async function renderHistory() {
+  if (currentRoute !== 'history') return
   const renderVersion = ++historyRenderVersion
   // While the page is being rebuilt there is nothing to patch, so a push arriving
   // mid-render is folded into one refresh once it completes.
   historyListState = null
-  historyRenderInFlight = true
+  historyRenderInFlight = renderVersion
   try {
     await renderHistoryPage(renderVersion)
   } finally {
-    historyRenderInFlight = false
-    if (historyRefreshPending) {
-      historyRefreshPending = false
-      refreshHistoryOnChange()
-    }
+    if (historyRenderInFlight === renderVersion) historyRenderInFlight = null
+    historyScheduleRefresh()
   }
 }
 
@@ -927,131 +987,68 @@ async function renderHistoryPage(renderVersion) {
   if (currentRoute !== 'history') return
   historyThumbnailObserver?.disconnect()
   historyThumbnailObserver = null
+  const directory = historyDirectoryKey()
+  if (directory !== historyLastDirectory) {
+    historyLastDirectory = directory
+    historyStatsCache = null
+    historyThumbnailCache.clear()
+    historySelectedIds.clear()
+  }
   const headerActions = '<div class="page-head-actions action-group"><button class="button subtle" id="cleanupHistory">' + t('config.history.cleanup-invalid') + '</button><button class="button subtle danger" id="clearHistory">' + t('config.history.clear-all') + '</button></div>'
-  view.innerHTML = `<div class="page">${pageHeader(t('config.route.history'), t('config.history.description'), headerActions)}<div class="empty">${t('config.history.loading')}</div></div>`
-  let firstPage
-  let sources
-  let stats
-  // `null` means "the tag read failed": the dropdown then keeps the previous/selected tag
-  // instead of clearing the user's filter because an optional read failed.
-  let tags = null
-  let ocrSnapshot = null
-  try {
-    const [page, sourceList, statistics, tagList, ocrState] = await Promise.all([
-      window.electronAPI.getHistory({
-        query: historyQuery,
-        source: historySource,
-        tag: historyTag,
-        limit: HISTORY_PAGE_SIZE
-      }),
-      window.electronAPI.getHistorySources(),
-      window.electronAPI.getHistoryStats(),
-      // N02 follow-up: both are optional reads. A failed tag read must not silently clear an
-      // active tag filter; a failed OCR read only hides the bar.
-      window.electronAPI.getHistoryTags().catch(() => null),
-      window.electronAPI.getHistoryOcrState().catch(() => null)
-    ])
-    firstPage = page
-    sources = sourceList
-    stats = statistics
-    tags = Array.isArray(tagList) ? tagList : null
-    ocrSnapshot = ocrState
-  } catch (error) {
-    if (currentRoute === 'history' && renderVersion === historyRenderVersion) {
-      view.innerHTML = `<div class="page">${pageHeader(t('config.route.history'), t('config.history.description'), headerActions)}<div class="empty">${t('config.history.load-failed')}</div></div>`
-      toast(error?.message || t('config.history.load-failed'))
-    }
-    return
-  }
-  if (currentRoute !== 'history' || renderVersion !== historyRenderVersion) return
-  // The selected tag can disappear with its last record. Reset the filter and refetch once so
-  // the page does not open on an invisible "no results" state. The comparison is
-  // case-insensitive because the tag store groups tags that way.
-  if (historyTag && Array.isArray(tags)) {
-    const wanted = historyTag.toLocaleLowerCase()
-    if (!tags.some((entry) => String(entry?.tag || '').toLocaleLowerCase() === wanted)) {
-      historyTag = ''
-      try {
-        firstPage = await window.electronAPI.getHistory({
-          query: historyQuery,
-          source: historySource,
-          tag: historyTag,
-          limit: HISTORY_PAGE_SIZE
-        })
-      } catch {
-        // Keep the empty page; the next filter change retries.
-      }
-      // The refetch is a second await: a newer render may have superseded this one meanwhile.
-      if (currentRoute !== 'history' || renderVersion !== historyRenderVersion) return
-    }
-  }
-  // The rendered list. `refreshHistoryList()` mutates this object in place, so the
-  // handlers bound below (load more / select all / export) always read fresh rows.
-  const state = {
-    version: renderVersion,
-    items: Array.isArray(firstPage?.items) ? firstPage.items : [],
-    renderedCount: 0,
-    nextCursor: firstPage?.nextCursor || '',
-    hasMore: firstPage?.hasMore === true,
-    totalCount: 0,
-    results: null,
-    loadedCount: null,
-    loadMore: null,
-    selectAll: null,
-    selectedCount: null,
-    exportSelected: null,
-    exportSelectedPdf: null,
-    deleteSelected: null,
-    // N02 follow-up: the tag dropdown and the page-level OCR bar.
-    tagSelect: null,
-    ocrBar: null,
-    ocrText: null,
-    indexMissingOcr: null
-  }
-  state.totalCount = Math.max(state.items.length, Number(firstPage?.totalCount) || 0)
-  const visibleIds = new Set(state.items.map((item) => historyDocumentId(item)))
-  historySelectedIds = new Set([...historySelectedIds].filter((id) => visibleIds.has(id)))
-  const container = document.querySelector('.page')
-  container.querySelector('.empty')?.remove()
-  const sourceOptions = sources.map((source) => `<option value="${escapeHtml(source)}">${escapeHtml(historySourceLabel(source))}</option>`).join('')
-  const statsMarkup = `<div class="history-stats card"><div><b>${formatBytes(stats.totalBytes)}</b><span>${t('config.history.stats-space')}</span></div><div><b>${stats.availableCount}</b><span>${t('config.history.stats-available')}</span></div><div class="${stats.missingCount ? 'warning' : ''}"><b>${stats.missingCount}</b><span>${t('config.history.stats-missing')}</span></div><div class="${stats.orphanCount ? 'warning' : ''}"><b>${stats.orphanCount}</b><span>${t('config.history.stats-orphan', { size: formatBytes(stats.orphanBytes) })}</span></div></div>`
-  // N02 follow-up: the tag becomes a dropdown over the tags that actually exist (with counts)
-  // instead of asking the user to type a tag into the free-text search box. When the tag read
-  // failed (`tags === null`) the selected tag is kept as a bare option so the <select> cannot
-  // show "all tags" while the list is still filtered.
-  const tagOptionList = Array.isArray(tags) ? tags : []
-  const selectedTagFallback = !Array.isArray(tags) && historyTag
-    ? `<option value="${escapeHtml(historyTag)}" selected>${escapeHtml(historyTag)}</option>`
+  const statsMarkup = `<div id="historyStats" class="history-stats card">
+    <div><b>—</b><span>${t('config.history.stats-space')}</span></div>
+    <div><b>—</b><span>${t('config.history.stats-available')}</span></div>
+    <div><b>—</b><span>${t('config.history.stats-missing')}</span></div>
+    <div><b>—</b><span id="historyOrphanLabel">${t('config.history.stats-orphan', { size: '—' })}</span></div>
+    <div class="history-stats-feedback"><span id="historyStatsStatus"></span><span id="historyStatsError" role="status"></span><button type="button" class="button subtle" id="retryHistoryStats" hidden>${t('config.history.stats-retry')}</button></div>
+  </div>`
+  // Keep the active filters representable until their option requests finish.
+  const selectedSource = historySource
+    ? `<option value="${escapeHtml(historySource)}">${escapeHtml(historySourceLabel(historySource))}</option>`
     : ''
-  const filtersMarkup = `<div class="history-filters card"><input class="input" id="historySearch" type="search" value="${escapeHtml(historyQuery)}" placeholder="${t('config.history.search-placeholder')}"><select id="historySource"><option value="">${t('config.history.all-sources')}</option>${sourceOptions}</select><select id="historyTag" title="${escapeHtml(t('config.history.all-tags'))}"><option value="">${escapeHtml(t('config.history.all-tags'))}</option>${selectedTagFallback}${historyTagOptionsMarkup(tagOptionList)}</select><span id="historyLoadedCount"></span></div>`
-  // N02 follow-up: page-level recognition state. Hidden while the history is fully indexed, so
-  // the answer to "is OCR still running, or is there really nothing?" is visible when it matters.
+  const selectedTag = historyTag ? `<option value="${escapeHtml(historyTag)}">${escapeHtml(historyTag)}</option>` : ''
+  const filtersMarkup = `<div class="history-filters card"><input class="input" id="historySearch" type="search" value="${escapeHtml(historyQuery)}" placeholder="${t('config.history.search-placeholder')}"><select id="historySource"><option value="">${t('config.history.all-sources')}</option>${selectedSource}</select><select id="historyTag" title="${escapeHtml(t('config.history.all-tags'))}"><option value="">${escapeHtml(t('config.history.all-tags'))}</option>${selectedTag}</select><span id="historyLoadedCount"></span></div>`
   const ocrBarMarkup = `<div class="history-ocr-bar card" id="historyOcrBar" hidden><span id="historyOcrStateText"></span><button class="button subtle" id="indexMissingOcr" hidden>${t('config.history.ocr-index-missing')}</button></div>`
-  const batchMarkup = `<div class="history-batch action-group card"><label><input type="checkbox" id="selectAllHistory"> ${t('config.history.select-all')}</label><span id="historySelectedCount" aria-live="polite">${t('config.history.selected-count', { count: 0 })}</span><div class="action-group" id="historyBatchActions" hidden><button class="button" id="exportSelectedHistory" disabled>${t('config.history.export-selected')}</button><button class="button" id="exportSelectedHistoryPdf" disabled>${t('config.history.export-pdf')}</button><button class="button danger" id="deleteSelectedHistory" disabled>${t('config.history.delete-selected')}</button></div></div>`
-  container.insertAdjacentHTML('beforeend', `${statsMarkup}${filtersMarkup}${ocrBarMarkup}${batchMarkup}<div id="historyResults"></div><div class="history-load-more"><button class="button" id="loadMoreHistory" hidden>${t('config.history.load-more')}</button></div>`)
+  const batchMarkup = `<div class="history-batch action-group card"><label><input type="checkbox" id="selectAllHistory" disabled> ${t('config.history.select-all')}</label><span id="historySelectedCount" aria-live="polite">${t('config.history.selected-count', { count: 0 })}</span><div class="action-group" id="historyBatchActions" hidden><button class="button" id="exportSelectedHistory" disabled>${t('config.history.export-selected')}</button><button class="button" id="exportSelectedHistoryPdf" disabled>${t('config.history.export-pdf')}</button><button class="button danger" id="deleteSelectedHistory" disabled>${t('config.history.delete-selected')}</button></div></div>`
+  view.innerHTML = `<div class="page">${pageHeader(t('config.route.history'), t('config.history.description'), headerActions)}${statsMarkup}${filtersMarkup}${ocrBarMarkup}${batchMarkup}<div id="historyResults"><div class="empty">${t('config.history.loading')}</div></div><div class="history-load-more"><button class="button" id="loadMoreHistory" hidden>${t('config.history.load-more')}</button></div></div>`
 
   const searchInput = document.getElementById('historySearch')
-  const sourceSelect = document.getElementById('historySource')
-  state.tagSelect = document.getElementById('historyTag')
-  state.selectAll = document.getElementById('selectAllHistory')
-  state.selectedCount = document.getElementById('historySelectedCount')
-  state.batchActions = document.getElementById('historyBatchActions')
-  state.exportSelected = document.getElementById('exportSelectedHistory')
-  state.exportSelectedPdf = document.getElementById('exportSelectedHistoryPdf')
-  state.deleteSelected = document.getElementById('deleteSelectedHistory')
-  state.loadedCount = document.getElementById('historyLoadedCount')
-  state.results = document.getElementById('historyResults')
-  state.loadMore = document.getElementById('loadMoreHistory')
-  state.ocrBar = document.getElementById('historyOcrBar')
-  state.ocrText = document.getElementById('historyOcrStateText')
-  state.indexMissingOcr = document.getElementById('indexMissingOcr')
-  // Published only once the markup exists: a refresh started earlier would
-  // otherwise patch a half-built page.
+  const state = {
+    directory,
+    version: renderVersion,
+    filters: null,
+    sourcesRequest: 0,
+    tagsRequest: 0,
+    ocrRequest: 0,
+    statsRead: null,
+    items: [],
+    renderedCount: 0,
+    nextCursor: '',
+    hasMore: false,
+    totalCount: 0,
+    sourceSelect: document.getElementById('historySource'),
+    tagSelect: document.getElementById('historyTag'),
+    selectAll: document.getElementById('selectAllHistory'),
+    selectedCount: document.getElementById('historySelectedCount'),
+    batchActions: document.getElementById('historyBatchActions'),
+    exportSelected: document.getElementById('exportSelectedHistory'),
+    exportSelectedPdf: document.getElementById('exportSelectedHistoryPdf'),
+    deleteSelected: document.getElementById('deleteSelectedHistory'),
+    loadedCount: document.getElementById('historyLoadedCount'),
+    results: document.getElementById('historyResults'),
+    loadMore: document.getElementById('loadMoreHistory'),
+    ocrBar: document.getElementById('historyOcrBar'),
+    ocrText: document.getElementById('historyOcrStateText'),
+    indexMissingOcr: document.getElementById('indexMissingOcr'),
+    stats: document.getElementById('historyStats'),
+    orphanLabel: document.getElementById('historyOrphanLabel'),
+    statsStatus: document.getElementById('historyStatsStatus'),
+    statsError: document.getElementById('historyStatsError'),
+    statsRetry: document.getElementById('retryHistoryStats')
+  }
   historyListState = state
-  sourceSelect.value = historySource
-  historyRenderTagOptions(state, tags)
-  historyRenderLoadedItems(state)
-  historyRenderOcrBar(state, ocrSnapshot)
+  state.sourceSelect.value = historySource
+  state.tagSelect.value = historyTag
   // N02 follow-up: the search box is IME-aware and results-only.
   //  * `compositionstart` stops the debounce and suppresses `input` events until the IME
   //    commits; a full page rebuild in the middle of a composition is exactly what made the
@@ -1094,10 +1091,10 @@ async function renderHistoryPage(renderVersion) {
     clearTimeout(historySearchTimer)
     historySearchTimer = null
     historyQuery = searchInput.value
-    void historyApplyFilters()
+    void historyApplyFilters().finally(historyScheduleRefresh)
   }
-  sourceSelect.onchange = () => {
-    historySource = sourceSelect.value
+  state.sourceSelect.onchange = () => {
+    historySource = state.sourceSelect.value
     void historyApplyFilters()
   }
   // N02 follow-up: picking a tag is an exact filter; it no longer has to be typed into the
@@ -1178,7 +1175,7 @@ async function renderHistoryPage(renderVersion) {
     historySelectedIds.clear()
     const suffix = result.failures?.length ? t('config.history.failure-suffix', { count: result.failures.length }) : ''
     toast(t('config.history.deleted', { count: result.deletedCount, failures: suffix }))
-    renderHistory()
+    refreshHistoryOnChange()
   }
   state.loadMore.onclick = async () => {
     if (!state.hasMore || state.loadMore.disabled) return
@@ -1187,46 +1184,67 @@ async function renderHistoryPage(renderVersion) {
     // closure's renderVersion) after the await: otherwise the first keystroke would make "load
     // more" permanently dead, and a superseded fetch could append rows for an old filter.
     const token = state.version
+    const cursor = state.nextCursor
+    const displayedItems = state.items
+    if (historyRenderVersion !== token || historySearchTimer) return
     state.loadMore.disabled = true
     try {
       const page = await window.electronAPI.getHistory({
-        query: historyQuery,
-        source: historySource,
-        tag: historyTag,
-        cursor: state.nextCursor,
+        ...state.filters,
+        cursor,
         limit: HISTORY_PAGE_SIZE
       })
-      if (currentRoute !== 'history' || historyListState !== state || state.version !== token) return
+      if (!historyPageIsCurrent(state) || state.version !== token ||
+          historyRenderVersion !== token || historySearchTimer ||
+          state.items !== displayedItems || state.nextCursor !== cursor) return
       state.items = state.items.concat(Array.isArray(page?.items) ? page.items : [])
       state.nextCursor = page?.nextCursor || ''
       state.hasMore = page?.hasMore === true
       state.totalCount = Math.max(state.items.length, Number(page?.totalCount) || state.totalCount)
       historyRenderLoadedItems(state, { append: true })
     } catch (error) {
-      toast(errorMessage(error) || t('config.history.load-failed'))
+      if (historyPageIsCurrent(state) && state.items === displayedItems) {
+        toast(errorMessage(error) || t('config.history.load-failed'))
+      }
     } finally {
-      if (currentRoute === 'history' && historyListState === state) state.loadMore.disabled = false
+      if (historyPageIsCurrent(state) && state.items === displayedItems) state.loadMore.disabled = false
     }
   }
-  document.getElementById('cleanupHistory').onclick = async () => {
-    if (!stats.missingCount && !stats.orphanCount) { toast(t('config.history.nothing-to-clean')); return }
-    if (!confirm(t('config.history.confirm-cleanup', { missing: stats.missingCount, orphans: stats.orphanCount }))) return
-    let result
+  state.statsRetry.onclick = () => { void refreshHistoryStats(state) }
+  const cleanup = document.getElementById('cleanupHistory')
+  cleanup.onclick = async () => {
+    cleanup.disabled = true
     try {
-      result = await window.electronAPI.cleanupHistory()
+      const stats = await refreshHistoryStats(state)
+      if (!stats || !historyPageIsCurrent(state)) return
+      if (!stats.missingCount && !stats.orphanCount) { toast(t('config.history.nothing-to-clean')); return }
+      if (!confirm(t('config.history.confirm-cleanup', { missing: stats.missingCount, orphans: stats.orphanCount }))) return
+      const result = await window.electronAPI.cleanupHistory()
+      const suffix = result.failures?.length ? t('config.history.failure-suffix', { count: result.failures.length }) : ''
+      toast(t('config.history.cleaned', { entries: result.removedEntries, files: result.removedFiles, failures: suffix }))
+      refreshHistoryOnChange()
     } catch (error) {
       toast(errorMessage(error) || t('config.history.cleanup-failed'))
-      return
+    } finally {
+      cleanup.disabled = false
     }
-    const suffix = result.failures?.length ? t('config.history.failure-suffix', { count: result.failures.length }) : ''
-    toast(t('config.history.cleaned', { entries: result.removedEntries, files: result.removedFiles, failures: suffix }))
-    renderHistory()
   }
   document.getElementById('clearHistory').onclick = async () => {
     if (!confirm(t('config.history.confirm-clear-all'))) return
-    try { historySelectedIds.clear(); await window.electronAPI.clearHistory(); renderHistory() }
-    catch (error) { toast(errorMessage(error) || t('config.history.clear-failed')); renderHistory() }
+    try {
+      historySelectedIds.clear()
+      await window.electronAPI.clearHistory()
+    } catch (error) {
+      toast(errorMessage(error) || t('config.history.clear-failed'))
+    } finally {
+      refreshHistoryOnChange()
+    }
   }
+  const firstPage = historyApplyFilters()
+  void refreshHistorySources(state)
+  void refreshHistoryStats(state)
+  refreshHistoryMeta(state)
+  await firstPage
 }
 
 // D2-2（S14）：登记到主壳 renderRoute() 的分派表（config.html 里本文件先于 config.js 加载）。
@@ -1234,6 +1252,13 @@ async function renderHistoryPage(renderVersion) {
 // U05: called by the shell's navigate() when the history route is left. The debounced search
 // timer belongs to this page and must not fire against another route's DOM.
 function historyDeactivate() {
+  clearTimeout(historyRefreshTimer)
+  historyRefreshTimer = null
+  historyRefreshPending = false
+  historyListRefreshPending = false
+  historyStorageRefreshPending = false
+  historyListState = null
+  historyRenderInFlight = null
   if (historySearchTimer) {
     clearTimeout(historySearchTimer)
     historySearchTimer = null

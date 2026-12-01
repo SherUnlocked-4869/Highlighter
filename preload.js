@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getHistoryThumbnail: (id) => ipcRenderer.invoke('history:thumbnail', id),
   getHistorySources: () => ipcRenderer.invoke('history:sources'),
   getHistoryStats: () => ipcRenderer.invoke('history:stats'),
+  getCachedHistoryStats: () => ipcRenderer.invoke('history:stats', { cached: true }),
   deleteHistory: (id) => ipcRenderer.invoke('history:delete', id),
   deleteHistoryMany: (ids) => ipcRenderer.invoke('history:delete-many', ids),
   exportHistory: (ids) => ipcRenderer.invoke('history:export', ids),
@@ -219,7 +220,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('app:game-mode-changed', handler)
   },
   onHistoryChanged: (callback) => {
-    const handler = () => callback()
+    const handler = (_event, detail) => callback(detail)
     ipcRenderer.on('history:changed', handler)
     return () => ipcRenderer.removeListener('history:changed', handler)
   },

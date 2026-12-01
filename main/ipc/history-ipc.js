@@ -203,7 +203,7 @@ function registerHistoryIpc({
   })
   ipcMain.handle('history:thumbnail', (_event, id) => historyService.getThumbnail(id))
   ipcMain.handle('history:sources', () => historyService.listSources())
-  ipcMain.handle('history:stats', () => historyService.stats())
+  ipcMain.handle('history:stats', (_event, options) => historyService.stats({ cached: options?.cached === true }))
   ipcMain.handle('history:delete', (_event, id) => historyService.delete(id))
   ipcMain.handle('history:delete-many', (_event, ids) => historyService.deleteMany(ids))
   ipcMain.handle('history:clear', () => historyService.clear())

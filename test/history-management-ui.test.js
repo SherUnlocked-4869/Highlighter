@@ -2,6 +2,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
+const vm = require('node:vm')
 const { readConfigSource } = require('./helpers/config-source')
 
 const root = path.join(__dirname, '..')
@@ -45,6 +46,46 @@ test('history page renders storage statistics and batch controls', () => {
   assert.match(styles, /\.history-image img\{[^}]*width:100%/)
   assert.match(styles, /\.history-image img\{[^}]*height:100%/)
   assert.match(styles, /\.history-image img\{[^}]*object-fit:contain/)
+})
+
+test('history statistics distinguish unknown from zero and discard late results after a directory change', async () => {
+  const cells = Array.from({ length: 4 }, () => ({
+    textContent: '',
+    parentElement: { classList: { toggle() {} } }
+  }))
+  const state = {
+    directory: 'original',
+    stats: { querySelectorAll: () => cells },
+    orphanLabel: {},
+    statsStatus: {},
+    statsError: {},
+    statsRetry: {},
+    results: { isConnected: true }
+  }
+  let resolveStats
+  const read = new Promise((resolve) => { resolveStats = resolve })
+  const context = vm.createContext({
+    currentRoute: 'history',
+    state,
+    settings: { screenshot: { historyDirectory: 'original' } },
+    window: { electronAPI: { getHistoryStats: () => read } },
+    t: (key) => key,
+    formatBytes: (bytes) => `${bytes} B`
+  })
+  vm.runInContext(fs.readFileSync(path.join(root, 'config', 'routes', 'history.js'), 'utf8'), context)
+  const pending = vm.runInContext('historyListState = state; refreshHistoryStats(state)', context)
+  assert.deepEqual(cells.map((cell) => cell.textContent), ['—', '—', '—', '—'])
+
+  context.settings.screenshot.historyDirectory = 'new directory'
+  const zero = { totalBytes: 0, availableCount: 0, missingCount: 0, orphanCount: 0, orphanBytes: 0 }
+  resolveStats(zero)
+  assert.equal(await pending, null)
+  assert.deepEqual(cells.map((cell) => cell.textContent), ['—', '—', '—', '—'])
+
+  state.directory = 'new directory'
+  await vm.runInContext('refreshHistoryStats(state)', context)
+  assert.deepEqual(cells.map((cell) => cell.textContent), ['0 B', 0, 0, 0])
+  assert.equal(state.statsRetry.hidden, true)
 })
 
 test('history action buttons keep readable color in dark mode', () => {

@@ -189,7 +189,7 @@ window.electronAPI.onGameModeChanged((enabled) => {
 // reset pagination to page one, dropped the scroll offset and threw away the
 // thumbnail cache. The route now patches the list in place; entering the route
 // still goes through the full render (routes/history.js renderHistory).
-window.electronAPI.onHistoryChanged(() => { if (currentRoute === 'history') refreshHistoryOnChange() })
+window.electronAPI.onHistoryChanged(refreshHistoryOnChange)
 window.electronAPI.onUpdateStatus((status) => {
   latestUpdateStatus = status
   // P3: the update card lives on the General settings page. Refresh only that

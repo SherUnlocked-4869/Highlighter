@@ -778,7 +778,7 @@ test('§9 document deletion removes every owned file and the stats stop counting
   await withService(async ({  service, store  }) => {
     const session = startCreateSession(service)
     const first = await createFirstVersion(service, session)
-    const before = service.documentStats()
+    const before = await service.documentStats()
     assert.equal(before.documentCount, 1)
     // filePath 是当前 head result 的**别名**（同一文件），所以去重后是 4 个文件。
     assert.equal(before.fileCount, 4, 'base + doc + result(=filePath alias) + thumb')
@@ -789,7 +789,7 @@ test('§9 document deletion removes every owned file and the stats stop counting
     assert.equal(fs.existsSync(directory), false)
     // 索引由 HistoryService 侧负责移除；这里只验证磁盘清理。
     store.set('captureHistory', [])
-    const after = service.documentStats()
+    const after = await service.documentStats()
     assert.deepEqual(after, {
       documentCount: 0,
       revisionCount: 0,

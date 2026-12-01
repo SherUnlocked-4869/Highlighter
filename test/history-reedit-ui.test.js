@@ -87,10 +87,10 @@ const NEW_KEYS = [
 
 test('history:changed goes to the in-place refresh, not the full re-render', () => {
   // The exact regression this batch fixes: every history write rebuilt the page.
-  assert.match(shell, /onHistoryChanged\(\(\) => \{[^}]*refreshHistoryOnChange\(\)/)
+  assert.match(shell, /onHistoryChanged\(refreshHistoryOnChange\)/)
   assert.doesNotMatch(shell, /onHistoryChanged\(\(\) => \{ if \(currentRoute === 'history'\) renderHistory\(\) \}/)
   // The route exposes the incremental entry point and its full-render fallback.
-  assert.match(history, /function refreshHistoryOnChange\(\)/)
+  assert.match(history, /function refreshHistoryOnChange\(change\)/)
   assert.match(history, /async function refreshHistoryInPlace\(\)/)
   assert.match(history, /async function refreshHistoryList\(\)/)
 })
@@ -105,7 +105,7 @@ test('entering the route still runs the full render', () => {
 })
 
 test('the refresh refetches the loaded pages instead of resetting to page one', () => {
-  assert.match(history, /async function historyLoadLoadedPages\(targetCount\)/)
+  assert.match(history, /async function historyLoadLoadedPages\(targetCount, filters\)/)
   // Cursor paging in a loop, bounded by what the user already had on screen.
   assert.match(history, /const page = await window\.electronAPI\.getHistory\(\{[\s\S]{0,300}?\.\.\.\(cursor \? \{ cursor \} : \{\}\)/)
   assert.match(history, /items\.length >= targetCount/)
@@ -146,7 +146,7 @@ test('the refresh preserves the scroll offset of #view', () => {
   // scrolled while the list was loading is not rewound.
   const refresh = functionBody('refreshHistoryList')
   assert.ok(
-    refresh.indexOf('await historyLoadLoadedPages(targetCount)') < refresh.indexOf('const scrollTop = view.scrollTop'),
+    refresh.indexOf('await historyLoadLoadedPages(targetCount, filters)') < refresh.indexOf('const scrollTop = view.scrollTop'),
     'the scroll offset must be captured after the refetch, not before it'
   )
 })
@@ -190,13 +190,12 @@ test('concurrent history:changed pushes are coalesced and never patch a stale re
   // One user action can emit several pushes (batch delete); a refresh also must not
   // land on a page a newer full render replaced.
   assert.match(history, /HISTORY_REFRESH_DELAY/)
-  assert.match(history, /if \(historyRefreshRunning\) \{\s*historyRefreshPending = true/)
+  assert.match(functionBody('refreshHistoryOnChange'), /historyRefreshPending = true/)
+  const schedule = functionBody('historyScheduleRefresh')
+  assert.match(schedule, /historySearchTimer \|\|\s*historyRenderInFlight \|\| historyRefreshRunning \|\| historyRefreshTimer\) return/)
   // A refresh that resolves after the page was rebuilt must not patch the old DOM.
-  assert.match(history, /refreshVersion !== historyRenderVersion \|\| historyListState !== state\) return false/)
-  // A queued search debounce already owns re-rendering the list.
-  assert.match(history, /if \(historySearchTimer\) return/)
-  // Mid-render pushes are folded into one refresh after the render completes.
-  assert.match(history, /if \(historyRenderInFlight\) \{\s*historyRefreshPending = true/)
+  assert.match(functionBody('refreshHistoryList'), /!historyPageIsCurrent\(state\) \|\| refreshVersion !== historyRenderVersion\) return false/)
+  assert.match(functionBody('refreshHistoryInPlace'), /finally \{\s*historyRefreshRunning = false\s*historyScheduleRefresh\(\)/)
 })
 
 // --- version badge (plan §6.5.1) -------------------------------------------
