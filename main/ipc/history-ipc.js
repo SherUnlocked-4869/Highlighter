@@ -5,7 +5,7 @@
 //   historyService                { list, getThumbnail, listSources, stats, getItem, delete,
 //                                   deleteMany, exportMany, cleanup, clear,
 //                                   selectExportItems?, updateTags? }
-//   copyItem(item) / copyPathItem(item) / editItem(item) / openItem(item)
+//   copyItem(item) / copyPathItem(item) / editItem(item)
 //   chooseExportDirectory()       opens the "where to export" directory picker
 //
 // Optional, defaulted here so main.js passes nothing new:
@@ -159,7 +159,6 @@ function registerHistoryIpc({
   copyItem,
   copyPathItem,
   editItem,
-  openItem,
   chooseExportDirectory,
   pdfExport = pdfExportDefault,
   readImageFile,
@@ -219,10 +218,6 @@ function registerHistoryIpc({
   ipcMain.handle('history:edit', (_event, id) => {
     const item = historyService.getItem(id)
     return item ? editItem(item) : false
-  })
-  ipcMain.handle('history:open', (_event, id) => {
-    const item = historyService.getItem(id)
-    return item ? openItem(item) : false
   })
   ipcMain.handle('history:copy-path', (_event, id) => {
     const item = historyService.getItem(id)

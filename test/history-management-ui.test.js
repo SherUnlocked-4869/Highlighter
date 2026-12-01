@@ -21,8 +21,11 @@ test('preload exposes fixed history management methods', () => {
   assert.match(preload, /deleteHistoryMany:\s*\(ids\)\s*=>\s*ipcRenderer\.invoke\('history:delete-many', ids\)/)
   assert.match(preload, /exportHistory:\s*\(ids\)\s*=>\s*ipcRenderer\.invoke\('history:export', ids\)/)
   assert.match(preload, /cleanupHistory:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('history:cleanup'\)/)
-  assert.match(preload, /openHistory:\s*\(id\)\s*=>\s*ipcRenderer\.invoke\('history:open', id\)/)
   assert.match(preload, /copyHistoryPath:\s*\(id\)\s*=>\s*ipcRenderer\.invoke\('history:copy-path', id\)/)
+  // The original image is opened by the in-app preview, never by the system default
+  // application, so the preload must not expose an OS-open method any more.
+  assert.doesNotMatch(preload, /openHistory/)
+  assert.doesNotMatch(preload, /history:open'/)
 })
 
 test('history page renders storage statistics and batch controls', () => {
@@ -95,11 +98,21 @@ test('history action buttons keep readable color in dark mode', () => {
   assert.doesNotMatch(styles, /\.history-actions button\{[^}]*color:\s*#/)
 })
 
-test('history page opens screenshots with the default application', () => {
+test('history page previews screenshots in-app instead of launching the system application', () => {
   // P0-1-T3（S1，批次 C）：按钮文案改为语言表取键，动作属性与键名一起断言。
-  assert.match(config, /data-history-action="open"[^>]*>\$\{t\('config\.history\.action-open'\)\}<\/button>/)
-  assert.match(config, /window\.electronAPI\.openHistory\(id\)/)
-  assert.match(ipcIndex, /shell\.openPath\(item\.filePath\)/)
+  // The plate is the click target; the label comes from the locale table (the response
+  // text is not a source literal).
+  assert.match(config, /class="history-image" data-history-action="preview"/)
+  assert.match(config, /aria-label="\$\{escapeHtml\(t\('config\.history\.preview-action'\)\)\}"/)
+  assert.match(config, /function historyOpenPreview\(button\)/)
+  assert.match(config, /openModal\(historyPreviewMarkup\(item\), 'historyPreviewTitle', 'history-preview-dialog'\)/)
+  assert.match(config, /image\.src = url/)
+  assert.match(styles, /\.history-image\{[^}]*cursor:zoom-in/)
+  assert.match(styles, /dialog\.modal\.history-preview-dialog\{/)
+  assert.match(styles, /\.history-preview-image\{[^}]*max-width:100%/)
+  // The OS default application is gone from every layer.
+  assert.doesNotMatch(config, /window\.electronAPI\.openHistory/)
+  assert.doesNotMatch(ipcIndex, /shell\.openPath\(item\.filePath\)/)
 })
 
 test('history page copies a screenshot absolute path instead of revealing it', () => {
@@ -109,6 +122,18 @@ test('history page copies a screenshot absolute path instead of revealing it', (
   assert.match(ipcIndex, /clipboard\.writeText\(path\.resolve\(item\.filePath\)\)/)
   assert.doesNotMatch(config, /data-history-action="reveal"[^>]*>定位<\/button>/)
   assert.doesNotMatch(preload, /history:reveal|revealHistory/)
+})
+
+test('path and delete actions sit in the visible action row, not behind "more"', () => {
+  const card = /function historyCardMarkup\(item\) \{[\s\S]*?\n\}/.exec(config)[0]
+  // The visible row keeps edit/copy plus the path and delete actions; only the
+  // conditional OCR retry stays behind the "more" trigger.
+  assert.match(card, /<div class="history-actions action-group">[\s\S]*?data-history-action="address"[\s\S]*?data-history-action="delete"[\s\S]*?\$\{moreMarkup\}/)
+  const more = /const moreMarkup = ocrAction[\s\S]*?popover>\$\{ocrAction\}<\/div>`\s*: ''/.exec(card)
+  assert.ok(more, 'the "more" popover is built from the OCR action alone')
+  assert.doesNotMatch(more[0], /data-history-action="(?:address|delete)"/)
+  // The item delete keeps its confirmation.
+  assert.match(config, /confirm\(t\('config\.history\.confirm-delete-item'\)\)/)
 })
 
 test('capture file names use China Standard Time (UTC+8)', () => {

@@ -292,7 +292,6 @@ test('the edit button is locked and relabelled while the request is in flight', 
 test('the other card actions report failures through the same errorMessage helper', () => {
   // errorMessage() strips the Electron "Error invoking remote method ..." wrapper, so
   // a toast shows the reason rather than the IPC plumbing.
-  assert.match(history, /toast\(errorMessage\(error\) \|\| t\('config\.history\.open-failed'\)\)/)
   assert.match(history, /toast\(errorMessage\(error\) \|\| t\('config\.history\.address-copy-failed'\)\)/)
   assert.match(readConfigSource(), /function errorMessage\(error\)/)
 })
@@ -300,12 +299,14 @@ test('the other card actions report failures through the same errorMessage helpe
 // --- long capture explanation (plan §6.5.1 S8 / §11.1) ----------------------
 
 test('long captures keep no edit button but explain why', () => {
-  // Behaviour is unchanged: no edit button. What is new is the tooltip on the plate.
+  // Behaviour is unchanged: no edit button. The plate tooltip explains the missing
+  // editor while the same single click still previews the original image in-app.
   assert.match(history, /const editButton = item\?\.longCapture \? '' : `<button type="button" class="button subtle" data-history-action="edit"/)
-  assert.match(history, /const imageTitle = item\?\.longCapture \? ` title="\$\{escapeHtml\(t\('config\.history\.long-capture-no-edit'\)\)\}"` : ''/)
-  assert.match(history, /<div class="history-image"\$\{imageTitle\}>/)
-  // A tooltip alone is not a keyboard affordance; the plate must stay reachable.
-  assert.match(styles, /\.history-image\[title\]\{cursor:help\}/)
+  assert.match(history, /const imageTitle = item\?\.longCapture \? t\('config\.history\.long-capture-no-edit'\) : t\('config\.history\.preview-hint'\)/)
+  assert.match(history, /<button type="button" class="history-image" data-history-action="preview"[^>]*title="\$\{escapeHtml\(imageTitle\)\}"/)
+  // A tooltip alone is not a keyboard affordance; the plate is a real button.
+  assert.match(styles, /\.history-image\{[^}]*cursor:zoom-in/)
+  assert.match(styles, /\.history-image:focus-visible\{/)
   // The copy lives in the locale table, not in the markup.
   assert.match(config, /'config\.history\.long-capture-no-edit':/)
 })

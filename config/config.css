@@ -287,8 +287,11 @@ progress{accent-color:var(--primary)}
 .history-item:hover{border-color:var(--line-2);background:var(--surface-2)}
 .history-item.selected{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)}
 /* Clean plate: transparent PNGs sit on a solid surface step — never a
-   high-contrast checkerboard, which reads as broken texture in dark mode. */
-.history-image{position:relative;height:158px;overflow:hidden;background:var(--surface-2);box-shadow:inset 0 0 0 1px var(--line)}
+   high-contrast checkerboard, which reads as broken texture in dark mode.
+   The plate is a <button>: one click previews the original image in-app, so the
+   rule also strips the native button chrome and advertises the zoom affordance. */
+.history-image{position:relative;display:block;width:100%;height:158px;overflow:hidden;padding:0;border:0;border-radius:0;color:inherit;background:var(--surface-2);box-shadow:inset 0 0 0 1px var(--line);cursor:zoom-in;font:inherit;text-align:inherit}
+.history-image:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 .history-image.unavailable::after{content:attr(data-unavailable);color:var(--muted);font-size:12px;position:absolute;inset:0;display:grid;place-items:center}
 .history-image img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:contain;transition:transform .22s ease}
 .history-item:hover .history-image img{transform:scale(1.03)}
@@ -296,7 +299,9 @@ progress{accent-color:var(--primary)}
 .history-meta-time{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap}
 .history-meta-sub{overflow:hidden;color:var(--muted);font-size:11px;font-family:var(--font-mono);letter-spacing:.02em;text-overflow:ellipsis;white-space:nowrap}
 .history-actions{padding:6px 10px 10px}
-.history-actions button{color:var(--text);font-size:12px}
+/* Five two-character actions must share one row inside the 240 px card: the default
+   10 px inline padding pushes the wrapped row over the content width. */
+.history-actions button{color:var(--text);font-size:12px;padding-inline:8px}
 .history-actions .history-more-trigger{margin-inline-start:auto}
 .action-popover{inset:auto;margin:5px;position-area:block-end span-inline-start;position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline;max-inline-size:calc(100vw - 24px);padding:5px;border:1px solid var(--line-2);border-radius:var(--radius);background:var(--surface);color:var(--text);box-shadow:var(--shadow-3)}
 .action-popover:popover-open{display:grid;gap:2px}
@@ -313,8 +318,18 @@ progress{accent-color:var(--primary)}
    it the nowrap run never shrinks below its min-content width. */
 .history-meta-sub{min-width:0}
 .history-version{flex:0 0 auto;margin-left:auto;padding:1px 6px;border:1px solid var(--line-2);border-radius:var(--radius-pill);color:var(--primary-text);background:var(--primary-soft);font-size:10.5px;font-variant-numeric:tabular-nums;letter-spacing:.02em;white-space:nowrap}
-/* Long captures have no edit button; the plate carries the reason as a tooltip. */
-.history-image[title]{cursor:help}
+/* Long captures have no edit button; the plate tooltip carries the reason while the
+   same click still previews the image, so the cursor stays the zoom affordance. */
+dialog.modal.history-preview-dialog{width:min(1180px,calc(100% - 40px));height:min(760px,calc(100vh - 64px));max-height:calc(100vh - 64px);overscroll-behavior:contain}
+dialog.modal.history-preview-dialog::backdrop{overflow:hidden;overscroll-behavior:contain}
+.history-preview-stage{display:grid;place-items:center;flex:1 1 0;min-height:220px;overflow:hidden;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface-2)}
+.history-preview-image{display:block;grid-area:1/1;max-width:100%;max-height:100%;width:auto;height:auto}
+.history-preview-image[hidden]{display:none}
+.history-preview-unavailable{grid-area:1/1;margin:0;color:var(--muted);font-size:12.5px;text-align:center}
+.history-preview-unavailable[hidden]{display:none}
+.history-preview-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;color:var(--muted);font-size:11.5px}
+.history-preview-scale{padding:1px 7px;border:1px solid var(--line-2);border-radius:var(--radius-pill);color:var(--text);font-family:var(--font-mono);font-size:11px;font-variant-numeric:tabular-nums}
+.history-preview-scale[hidden]{display:none}
 /* N02 follow-up (real-device verification, 2026-11-27): per-card OCR status chip and the
    page-level recognition bar. The chip sits on the thumbnail plate so the answer to
    "did OCR run on this capture?" is visible without reading the meta row; done/empty stay

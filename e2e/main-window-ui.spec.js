@@ -102,7 +102,7 @@ test('chat grows independently of Send and preserves composition and the next dr
   expect(await highlighter.getUnexpectedErrors()).toEqual([])
 })
 
-test('history pagination, selection and anchored actions keep their state', async ({ highlighter }) => {
+test('history pagination, selection and in-app preview keep their state', async ({ highlighter }) => {
   const { dataRoot, mainWindow: page } = highlighter
   const image = path.join(dataRoot, 'ui-fixture.png')
   await sharp({ create: { width: 32, height: 18, channels: 3, background: '#715843' } }).png().toFile(image)
@@ -116,35 +116,60 @@ test('history pagination, selection and anchored actions keep their state', asyn
   await navigate(page, 'history')
   const batch = page.locator('#historyBatchActions')
   const card = page.locator('.history-item').first()
-  const more = card.locator('.history-more-trigger')
-  const popup = card.locator('[popover]')
   const loadMore = page.locator('#loadMoreHistory')
   await expect(batch).toBeHidden()
+  // The path and delete actions sit on the card, not behind "more".
+  const address = card.locator('[data-history-action="address"]')
+  const remove = card.locator('[data-history-action="delete"]')
+  await expect(address).toBeVisible()
+  await expect(remove).toBeVisible()
+  // "More" is left for the secondary OCR retry only; its popover still opens, returns
+  // focus to the trigger and closes with Escape.
+  const more = card.locator('.history-more-trigger')
+  const popup = card.locator('[popover]')
+  await expect(popup.locator('[data-history-action="ocr"]')).toHaveCount(1)
+  await more.press('Enter')
+  await expect(popup).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(popup).toBeHidden()
+  await expect(more).toBeFocused()
   await card.getByRole('checkbox').check()
   await expect(batch).toBeVisible()
   await card.getByRole('checkbox').uncheck()
   await expect(batch).toBeHidden()
-  await more.press('Enter')
-  await expect(popup).toBeVisible()
-  await page.keyboard.press('Tab')
-  await expect(popup.locator('[data-history-action="open"]')).toBeFocused()
+  // One click on the thumbnail opens the original image inside the app: the native
+  // modal dialog, not the system default application.
+  await card.locator('.history-image').click()
+  const preview = page.locator('dialog.history-preview-dialog')
+  await expect(preview).toBeVisible()
+  await expect(preview.locator('h3')).toHaveText('图片预览')
+  await expect(preview.locator('.history-preview-image')).toHaveAttribute('src', /^file:\/\//)
+  await expect.poll(
+    () => preview.locator('.history-preview-image').evaluate((element) => element.naturalWidth)
+  ).toBeGreaterThan(0)
+  await expect(preview.locator('[data-history-preview-scale]')).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(popup).toBeHidden()
-  await expect(more).toBeFocused()
+  await expect(preview).toBeHidden()
+  // The dialog's own controls: the close button and light dismiss on the backdrop.
+  await card.locator('.history-image').click()
+  await expect(preview).toBeVisible()
+  await preview.locator('[command="close"]').click()
+  await expect(preview).toBeHidden()
+  await card.locator('.history-image').click()
+  await expect(preview).toBeVisible()
+  await page.mouse.click(6, 400)
+  await expect(preview).toBeHidden()
   await page.evaluate(() => {
     window.confirm = (message) => {
       document.body.dataset.auditConfirm = message
       return false
     }
   })
-  await more.click()
-  await popup.locator('[data-history-action="delete"]').click()
+  await remove.click()
   await expect(page.locator('body')).toHaveAttribute('data-audit-confirm', '确定删除这项截图及其文件？')
   await expect.poll(() => page.evaluate(async () => (await window.electronAPI.getHistory({ limit: 1 })).totalCount)).toBe(41)
   await expect(page.locator('.history-item')).toHaveCount(40)
-  await more.click()
   await page.locator('#historySearch').click()
-  await expect(popup).toBeHidden()
   await expect(loadMore).toBeVisible()
   await loadMore.press('Enter')
   await expect(page.locator('.history-item')).toHaveCount(41)

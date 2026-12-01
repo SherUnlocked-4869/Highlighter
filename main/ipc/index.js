@@ -149,7 +149,6 @@ function registerAllIpc({
   app,
   path,
   fs,
-  shell,
   clipboard,
   nativeImage,
   dialog,
@@ -323,12 +322,6 @@ function registerAllIpc({
       return true
     },
     editItem: (item) => captureDomain.editHistoryDocument(item),
-    openItem: async (item) => {
-      if (!fs.existsSync(item.filePath)) return false
-      const error = await shell.openPath(item.filePath)
-      if (error) throw new Error(`无法使用默认应用打开截图：${error}`)
-      return true
-    },
     copyPathItem: (item) => {
       if (!fs.existsSync(item.filePath)) return false
       clipboard.writeText(path.resolve(item.filePath))

@@ -993,7 +993,6 @@ registerAllIpc({
   app,
   path,
   fs,
-  shell,
   clipboard,
   nativeImage,
   dialog,

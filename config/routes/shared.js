@@ -222,10 +222,10 @@ function closeModal() {
   previous?.remove()
 }
 
-function openModal(contentHtml, labelledBy) {
+function openModal(contentHtml, labelledBy, extraClassName = '') {
   closeModal()
   const dialog = document.createElement('dialog')
-  dialog.className = 'modal'
+  dialog.className = extraClassName ? `modal ${extraClassName}` : 'modal'
   dialog.id = 'config-native-modal'
   dialog.setAttribute('aria-labelledby', labelledBy)
   dialog.setAttribute('closedby', 'any')

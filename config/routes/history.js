@@ -234,27 +234,28 @@ function historyCardMarkup(item) {
   const version = historyVersion(item)
   const selected = historySelectedIds.has(documentId)
   const versionBadge = version > 1 ? `<span class="history-version">${escapeHtml(t('config.history.version-badge', { version }))}</span>` : ''
-  // Plan §6.5.1 S8: long captures have no editor yet. Hiding the button alone read
-  // as a missing row, so the reason now lives on the thumbnail plate (locale key).
-  const imageTitle = item?.longCapture ? ` title="${escapeHtml(t('config.history.long-capture-no-edit'))}"` : ''
+  // The thumbnail is the primary "open" affordance: one click previews the original image
+  // inside the app (the system-default application is deliberately not used). Plan §6.5.1 S8:
+  // long captures have no editor yet, so only their tooltip explains that while the same click
+  // still previews the image.
+  const imageTitle = item?.longCapture ? t('config.history.long-capture-no-edit') : t('config.history.preview-hint')
   const editButton = item?.longCapture ? '' : `<button type="button" class="button subtle" data-history-action="edit" data-id="${id}">${t('config.history.action-edit')}</button>`
-  const openButton = `<button type="button" class="button subtle" data-history-action="open" data-id="${id}">${t('config.history.action-open')}</button>`
   // N02 follow-up: the badge lives on the thumbnail plate (bottom-left) so it is visible without
-  // reading the meta row, and the retry entry lives in the "more" popover next to the other
-  // secondary actions.
+  // reading the meta row. The retry entry is the only remaining secondary action after the path
+  // and delete actions moved into the visible row, so "more" is rendered only when it has content.
   const ocrBadge = historyOcrBadgeMarkup(item)
   const ocrAction = historyOcrActionMarkup(item)
+  const moreMarkup = ocrAction
+    ? `<button type="button" class="button subtle history-more-trigger" popovertarget="history-more-${id}">${t('config.common.more-actions')}</button>
+      <div class="action-popover" id="history-more-${id}" popover>${ocrAction}</div>`
+    : ''
   return `<article class="card history-item ${selected ? 'selected' : ''}" data-history-document="${id}" data-history-signature="${escapeHtml(historyCardSignature(item))}">
     <label class="history-select" title="${t('config.history.select-item')}"><input type="checkbox" aria-label="${t('config.history.select-item')}" data-history-select data-id="${id}" ${selected ? 'checked' : ''}></label>
-    <div class="history-image"${imageTitle}><img data-history-thumbnail="${id}" data-history-thumbnail-key="${escapeHtml(historyThumbnailKey(item))}" loading="lazy" decoding="async" alt="">${ocrBadge}</div>
+    <button type="button" class="history-image" data-history-action="preview" data-id="${id}" aria-label="${escapeHtml(t('config.history.preview-action'))}" title="${escapeHtml(imageTitle)}"><img data-history-thumbnail="${id}" data-history-thumbnail-key="${escapeHtml(historyThumbnailKey(item))}" loading="lazy" decoding="async" alt="">${ocrBadge}</button>
     <div class="history-meta"><span class="history-meta-time">${new Date(item.createdAt).toLocaleString()}</span><span class="history-meta-sub">${escapeHtml(historySourceLabel(item.source))} · ${escapeHtml(item.width)}×${escapeHtml(item.height)}</span>${versionBadge}</div>
     ${historyTagsMarkup(item)}
     <div class="history-actions action-group">
-      ${editButton || openButton}<button type="button" class="button subtle" data-history-action="copy" data-id="${id}">${t('config.history.action-copy')}</button>
-      <button type="button" class="button subtle history-more-trigger" popovertarget="history-more-${id}">${t('config.common.more-actions')}</button>
-      <div class="action-popover" id="history-more-${id}" popover>
-        ${editButton ? openButton : ''}<button type="button" class="button subtle" data-history-action="address" data-id="${id}">${t('config.history.action-address')}</button>${ocrAction}<button type="button" class="button subtle danger" data-history-action="delete" data-id="${id}">${t('config.history.action-delete')}</button>
-      </div>
+      ${editButton}<button type="button" class="button subtle" data-history-action="copy" data-id="${id}">${t('config.history.action-copy')}</button><button type="button" class="button subtle" data-history-action="address" data-id="${id}">${t('config.history.action-address')}</button><button type="button" class="button subtle danger" data-history-action="delete" data-id="${id}">${t('config.history.action-delete')}</button>${moreMarkup}
     </div>
   </article>`
 }
@@ -648,21 +649,106 @@ async function historyIndexOcrItem(button) {
   void refreshHistoryOcrState()
 }
 
+// ---------------------------------------------------------------------------
+// In-app preview (single click on the thumbnail)
+// ---------------------------------------------------------------------------
+
+// Same-origin file URL for the original screenshot. The history list projection already carries
+// `filePath`, so the window can show the record's own file instead of round-tripping the pixels
+// through IPC. Only the path segments are encoded, so spaces or URL-reserved characters in a
+// file name cannot break the request while the drive/UNC prefix stays literal for Chromium.
+function historyFileUrl(filePath) {
+  const normalized = String(filePath || '').replace(/\\/g, '/')
+  if (!normalized) return ''
+  const encodeSegments = (value) => value.split('/').map((segment) => encodeURIComponent(segment)).join('/')
+  const drive = /^([A-Za-z]:)(?:\/|$)/.exec(normalized)
+  if (drive) return `file:///${drive[1]}/${encodeSegments(normalized.slice(drive[0].length))}`
+  if (normalized.startsWith('//')) {
+    const segments = normalized.slice(2).split('/')
+    const host = segments.shift() || ''
+    return `file://${encodeURIComponent(host)}/${encodeSegments(segments.join('/'))}`
+  }
+  return `file:///${encodeSegments(normalized.replace(/^\/+/, ''))}`
+}
+
+function historyFileName(filePath) {
+  const normalized = String(filePath || '').replace(/\\/g, '/').replace(/\/+$/, '')
+  if (!normalized) return ''
+  return normalized.slice(normalized.lastIndexOf('/') + 1)
+}
+
+// The card on screen always has its item in the list currently loaded by the route, so the
+// preview reads the record from there instead of asking the main process for it again.
+function historyItemForPreview(documentId) {
+  const wanted = String(documentId || '')
+  if (!wanted) return null
+  const items = Array.isArray(historyListState?.items) ? historyListState.items : []
+  return items.find((item) => historyDocumentId(item) === wanted) || null
+}
+
+// The displayed zoom percentage of the preview image: it is laid out at natural size and only
+// shrunk when one dimension would overflow the stage, so the badge never reports more than 100%.
+// `hidden` stays on the node until the image has decoded.
+function historyPreviewScalePercent(image, stage) {
+  const naturalWidth = Number(image?.naturalWidth) || 0
+  const naturalHeight = Number(image?.naturalHeight) || 0
+  const width = Number(stage?.clientWidth) || 0
+  const height = Number(stage?.clientHeight) || 0
+  if (!naturalWidth || !naturalHeight || !width || !height) return 0
+  return Math.max(1, Math.round(Math.min(1, width / naturalWidth, height / naturalHeight) * 100))
+}
+
+function historyPreviewMarkup(item) {
+  const fileName = historyFileName(item?.filePath)
+  const dimension = item?.width && item?.height ? `${item.width}×${item.height}` : ''
+  const meta = [fileName, dimension].filter(Boolean).join(' · ')
+  const closeLabel = escapeHtml(t('config.history.preview-close'))
+  return `<div class="modal-head"><div><h3 id="historyPreviewTitle">${escapeHtml(t('config.history.preview-title'))}</h3><p id="historyPreviewMeta">${escapeHtml(meta)}</p></div><button type="button" class="button icon-button" commandfor="config-native-modal" command="close" aria-label="${closeLabel}">×</button></div>
+    <div class="history-preview-stage" data-history-preview-stage>
+      <img class="history-preview-image" data-history-preview-image decoding="async" alt="${escapeHtml(fileName || t('config.history.preview-title'))}">
+      <p class="history-preview-unavailable" data-history-preview-error hidden>${escapeHtml(t('config.history.preview-unavailable'))}</p>
+    </div>
+    <div class="history-preview-foot"><span class="history-preview-hint">${escapeHtml(t('config.history.preview-hint-close'))}</span><span class="history-preview-scale" data-history-preview-scale hidden></span></div>`
+}
+
+// One modal at a time: `openModal()` owns the native <dialog> (Esc, light dismiss, focus return),
+// so this only fills it. A missing record or a vanished file keeps the click explainable instead
+// of opening an empty stage.
+function historyOpenPreview(button) {
+  const item = historyItemForPreview(button?.dataset?.id)
+  const url = item ? historyFileUrl(item.filePath) : ''
+  if (!item || !url) { toast(t('config.history.file-missing')); return }
+  const dialog = openModal(historyPreviewMarkup(item), 'historyPreviewTitle', 'history-preview-dialog')
+  const stage = dialog.querySelector('[data-history-preview-stage]')
+  const image = dialog.querySelector('[data-history-preview-image]')
+  const scale = dialog.querySelector('[data-history-preview-scale]')
+  const failure = dialog.querySelector('[data-history-preview-error]')
+  if (!image) return
+  image.addEventListener('load', () => {
+    const percent = historyPreviewScalePercent(image, stage)
+    if (!scale || !percent) return
+    scale.textContent = `${percent}%`
+    scale.setAttribute('aria-label', t('config.history.preview-scale', { percent }))
+    scale.hidden = false
+  })
+  image.addEventListener('error', () => {
+    image.hidden = true
+    if (failure) failure.hidden = false
+  })
+  image.src = url
+}
+
 async function historyRunItemAction(button) {
   const action = button.dataset.historyAction
   const id = button.dataset.id
   if (action === 'edit') { await historyEditItem(button); return }
+  // Single click / Enter on the thumbnail opens the in-app preview instead of launching the
+  // system-default image application.
+  if (action === 'preview') { historyOpenPreview(button); return }
   // N02 follow-up: the card-level "recognize text" / "retry" entry. The badge and the card are
   // patched by the history:changed push that the indexer's `pending` write emits, so this only
   // has to report a refused request (OCR off, record gone).
   if (action === 'ocr') { await historyIndexOcrItem(button); return }
-  if (action === 'open') {
-    try {
-      const opened = await window.electronAPI.openHistory(id)
-      if (!opened) toast(t('config.history.file-missing'))
-    } catch (error) { toast(errorMessage(error) || t('config.history.open-failed')) }
-    return
-  }
   if (action === 'copy') {
     try {
       const copied = await window.electronAPI.copyHistory(id)

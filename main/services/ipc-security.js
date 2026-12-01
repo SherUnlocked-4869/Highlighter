@@ -54,7 +54,6 @@ const IPC_SURFACES = Object.freeze([
       'history:export-pdf',
       'history:copy',
       'history:edit',
-      'history:open',
       'history:copy-path',
       'settings:get',
       'settings:update',

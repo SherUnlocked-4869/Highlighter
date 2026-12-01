@@ -60,7 +60,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cleanupHistory: () => ipcRenderer.invoke('history:cleanup'),
   copyHistory: (id) => ipcRenderer.invoke('history:copy', id),
   editHistory: (id) => ipcRenderer.invoke('history:edit', id),
-  openHistory: (id) => ipcRenderer.invoke('history:open', id),
   copyHistoryPath: (id) => ipcRenderer.invoke('history:copy-path', id),
   clearHistory: () => ipcRenderer.invoke('history:clear'),
   // N02 (review section 5.2): add/remove/replace the tags of one history record. The write

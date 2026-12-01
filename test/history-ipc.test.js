@@ -31,7 +31,6 @@ test('history IPC registers query, batch management, and file actions', async ()
     copyItem: () => 'copied',
     copyPathItem: () => 'path-copied',
     editItem: () => 'edited',
-    openItem: () => 'opened',
     chooseExportDirectory: async () => 'C:\\Exports'
   })
   assert.deepEqual([...ipcMain.handlers.keys()], [
@@ -46,7 +45,6 @@ test('history IPC registers query, batch management, and file actions', async ()
     'history:export',
     'history:copy',
     'history:edit',
-    'history:open',
     'history:copy-path',
     // P0 (2026-10-18 snow migration §12.3): multi-select batch -> one multi-page PDF.
     'history:export-pdf'
@@ -55,8 +53,9 @@ test('history IPC registers query, batch management, and file actions', async ()
   assert.equal(ipcMain.handlers.get('history:thumbnail')(null, '1'), 'thumbnail:1')
   assert.equal(ipcMain.handlers.get('history:copy')(null, '1'), 'copied')
   assert.equal(ipcMain.handlers.get('history:copy')(null, 'missing'), false)
-  assert.equal(ipcMain.handlers.get('history:open')(null, '1'), 'opened')
-  assert.equal(ipcMain.handlers.get('history:open')(null, 'missing'), false)
+  // The history page previews the original image inside the app, so there is no
+  // system-application open channel any more.
+  assert.equal(ipcMain.handlers.has('history:open'), false)
   assert.equal(ipcMain.handlers.get('history:copy-path')(null, '1'), 'path-copied')
   assert.equal(ipcMain.handlers.get('history:copy-path')(null, 'missing'), false)
   assert.equal(ipcMain.handlers.get('history:delete-many')(null, ['1']).deletedCount, 1)
