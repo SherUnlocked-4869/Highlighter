@@ -1022,16 +1022,22 @@ function createCaptureDomain(deps) {
     const sessionResult = documentService.beginSession({
       documentId,
       intent: 'update',
-      source: loaded.legacy ? 'history' : 'history',
+      source: 'history',
       windowId: null
     })
     if (!sessionResult.ok) throw new Error(sessionResult.code === 'deleted' ? '该记录已不存在' : '无法开始编辑会话')
-    let captureWindow = null
+    const { sessionId } = sessionResult.session
+    const releaseSession = () => documentService.endSession(sessionId)
+    let sessionOwnedByWindow = false
     try {
-      captureWindow = await createCaptureWindow({
+      return await createCaptureWindow({
         imageBuffer,
         mode: 'image',
         source: 'history',
+        onWindowCreated: (win) => {
+          win.once('closed', releaseSession)
+          sessionOwnedByWindow = true
+        },
         windowBounds: layout.editorBounds,
         imageBounds: layout.imageBounds,
         // The info row sits outside the image, so the window must be transparent or that area
@@ -1042,7 +1048,7 @@ function createCaptureDomain(deps) {
         // Same shape as pin's `editPin`: it is how the renderer takes the "can commit" branch
         // instead of the "new screenshot" one.
         documentEditor: {
-          sessionId: sessionResult.session.sessionId,
+          sessionId,
           documentId,
           revisionId: loaded.revisionId || '',
           version: loaded.version || 1,
@@ -1055,19 +1061,9 @@ function createCaptureDomain(deps) {
           infoHeight: DOCUMENT_EDITOR_INFO_HEIGHT
         }
       })
-    } catch (error) {
-      documentService?.endSession(sessionResult.session.sessionId)
-      throw error
+    } finally {
+      if (!sessionOwnedByWindow) releaseSession()
     }
-    if (!captureWindow) {
-      documentService?.endSession(sessionResult.session.sessionId)
-      return null
-    }
-    captureWindow._documentEditorSessionId = sessionResult.session.sessionId
-    // Hide the launching window while editing and restore focus on close, mirroring pin's
-    // editingPinWindow. `hide()` is deliberately not used here: keeping the config window behind
-    // is an explicit design requirement (§2.1, "the config window stays behind and is not hidden").
-    return captureWindow
   }
 
   async function createCaptureWindow(options = {}) {
@@ -1168,66 +1164,72 @@ function createCaptureDomain(deps) {
       }
     })
     currentCaptureWindow = captureWindow
-    captureWindow._editingPinWindow = options.editingPinWindow || null
-    // P1-01 follow-up: the record domain binds the workbench's one-shot capture config to the
-    // region-capture request that opened this overlay. It travels on the window (not on a channel)
-    // so the confirm path can hand it back without trusting the renderer; the quick entry has none.
-    captureWindow._recordRegionRequestId = typeof options.regionRequestId === 'string' ? options.regionRequestId : ''
-    // B01: a pin created with "do not keep this capture" hands the switch to its
-    // re-annotate editor, so reopening the same pixels does not silently start
-    // writing history again. Any other capture starts with the renderer's default
-    // (which follows screenshot.historyEnabled).
-    const inheritedSkipHistory = options.skipHistory === true ||
-      options.editingPinWindow?._skipHistory === true
-    captureWindow._skipHistory = inheritedSkipHistory
-    captureWindow._captureVisible = false
-    captureWindow._captureInitSent = false
-    captureWindow._captureRendererReady = false
-    captureWindow._performanceTiming = performanceTiming
-    captureWindow._smartSelectContext = smartSelectSession
-      ? {
-          session: smartSelectSession,
-          captureBounds,
-          physicalBounds: screen.dipToScreenRect(null, captureBounds)
-        }
-      : null
-    captureWindow.setAlwaysOnTop(true, 'screen-saver')
-    captureWindow.setPosition(display.bounds.x, display.bounds.y, false)
-    captureWindow.setBounds(captureBounds, false)
-    captureWindow.setResizable(false)
-
-    const loadStartedAt = performance.now()
-    const loadPromise = captureWindow.loadFile(pagePath).then((result) => {
-      performanceTiming.windowLoadMs = Math.round((performance.now() - loadStartedAt) * 100) / 100
-      return result
-    })
-    captureWindow.on('closed', () => {
-      performanceMonitor.record('capture.closed', performance.now() - performanceStartedAt, {
-        ...captureDetails,
-        rendererPid: performanceTiming.rendererPid ?? null
-      })
-      clearTimeout(captureWindow._renderTimeout)
-      captureWindow._smartSelectContext?.session.dispose()
-      captureWindow._smartSelectContext = null
-      if (currentCaptureWindow === captureWindow) currentCaptureWindow = null
-      const pinWindow = captureWindow._pendingPinWindow || captureWindow._editingPinWindow
-      if (!pinWindow?._pendingRecognition || pinWindow._pinVisible) setImmediate(() => pinDomain?.bringPinToFront(pinWindow))
-    })
-    captureWindow._renderTimeout = setTimeout(() => {
-      if (captureWindow.isDestroyed() || captureWindow._captureVisible) return
-      const init = captureWindow._captureInit
-      log('Capture render timeout:', init ? 'renderer-stalled' : 'initializing', JSON.stringify({
-        expected: init?.captureBounds || null,
-        window: captureWindow.getBounds(),
-        content: captureWindow.getContentBounds()
-      }))
-      captureWindow.close()
-    }, 8000)
-
+    let windowClosing = false
     try {
+      options.onWindowCreated?.(captureWindow)
+      captureWindow.on('close', () => { windowClosing = true })
+      captureWindow.on('closed', () => {
+        performanceMonitor.record('capture.closed', performance.now() - performanceStartedAt, {
+          ...captureDetails,
+          rendererPid: performanceTiming.rendererPid ?? null
+        })
+        clearTimeout(captureWindow._renderTimeout)
+        smartSelectSession?.dispose()
+        captureWindow._smartSelectContext = null
+        if (currentCaptureWindow === captureWindow) currentCaptureWindow = null
+        const pinWindow = captureWindow._pendingPinWindow || captureWindow._editingPinWindow
+        if (!pinWindow?._pendingRecognition || pinWindow._pinVisible) setImmediate(() => pinDomain?.bringPinToFront(pinWindow))
+      })
+      captureWindow._editingPinWindow = options.editingPinWindow || null
+      // P1-01 follow-up: the record domain binds the workbench's one-shot capture config to the
+      // region-capture request that opened this overlay. It travels on the window (not on a channel)
+      // so the confirm path can hand it back without trusting the renderer; the quick entry has none.
+      captureWindow._recordRegionRequestId = typeof options.regionRequestId === 'string' ? options.regionRequestId : ''
+      // B01: a pin created with "do not keep this capture" hands the switch to its
+      // re-annotate editor, so reopening the same pixels does not silently start
+      // writing history again. Any other capture starts with the renderer's default
+      // (which follows screenshot.historyEnabled).
+      const inheritedSkipHistory = options.skipHistory === true ||
+        options.editingPinWindow?._skipHistory === true
+      captureWindow._skipHistory = inheritedSkipHistory
+      captureWindow._captureVisible = false
+      captureWindow._captureInitSent = false
+      captureWindow._captureRendererReady = false
+      captureWindow._performanceTiming = performanceTiming
+      captureWindow._smartSelectContext = smartSelectSession
+        ? {
+            session: smartSelectSession,
+            captureBounds,
+            physicalBounds: screen.dipToScreenRect(null, captureBounds)
+          }
+        : null
+      captureWindow.setAlwaysOnTop(true, 'screen-saver')
+      captureWindow.setPosition(display.bounds.x, display.bounds.y, false)
+      captureWindow.setBounds(captureBounds, false)
+      captureWindow.setResizable(false)
+
+      const loadStartedAt = performance.now()
+      const loadPromise = captureWindow.loadFile(pagePath).then((result) => {
+        performanceTiming.windowLoadMs = Math.round((performance.now() - loadStartedAt) * 100) / 100
+        return result
+      }, (error) => {
+        // Closing a BrowserWindow can cancel its pending loadFile navigation.
+        if (!windowClosing && !captureWindow.isDestroyed()) throw error
+      })
+      captureWindow._renderTimeout = setTimeout(() => {
+        if (captureWindow.isDestroyed() || captureWindow._captureVisible) return
+        const init = captureWindow._captureInit
+        log('Capture render timeout:', init ? 'renderer-stalled' : 'initializing', JSON.stringify({
+          expected: init?.captureBounds || null,
+          window: captureWindow.getBounds(),
+          content: captureWindow.getContentBounds()
+        }))
+        captureWindow.close()
+      }, 8000)
+
       // 中间那项是 loadPromise 的结果（loadFile），本函数不用它，故留空位。
       const [capture, , cursorSnapshot] = await Promise.all([capturePromise, loadPromise, cursorPromise])
-      if (captureWindow.isDestroyed()) return null
+      if (windowClosing || captureWindow.isDestroyed()) return null
       const settings = getSettings()
       // P0-7-T7：每次截图都是新窗口，序号默认从 1 开始（显式下发）；
       // screenshot.keepSerialAcrossCaptures 打开时下发"上一张用掉的最后一个序号 + 1"，

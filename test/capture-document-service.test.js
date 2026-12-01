@@ -488,6 +488,95 @@ test('§4 a document deleted mid-session returns deleted and is never resurrecte
 
 // ---------- §4 幂等 ----------
 
+test('document queues release all 1,000 keys after their tasks finish', async () => {
+  await withService(async ({ service }) => {
+    const before = service._queues.size
+    await Promise.all(Array.from({ length: 1000 }, (_, index) =>
+      service.withDocumentLock(`document-${index}`, () => index)))
+    assert.equal(service._queues.size, before)
+  })
+})
+
+test('a rejected document task keeps later tasks serialized while other documents can run', async () => {
+  await withService(async ({ service }) => {
+    const releaseA = Promise.withResolvers()
+    const startB = Promise.withResolvers()
+    const releaseB = Promise.withResolvers()
+    const order = []
+    const first = service.withDocumentLock('document-a', async () => {
+      order.push('A')
+      await releaseA.promise
+      throw new Error('A failed')
+    })
+    const second = service.withDocumentLock('document-a', async () => {
+      order.push('B')
+      startB.resolve()
+      await releaseB.promise
+      order.push('B done')
+    })
+    await service.withDocumentLock('document-b', () => order.push('other document'))
+    assert.deepEqual(order, ['A', 'other document'])
+
+    releaseA.resolve()
+    await assert.rejects(first, /A failed/)
+    const third = service.withDocumentLock('document-a', () => order.push('C'))
+    await startB.promise
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(order, ['A', 'other document', 'B'])
+
+    releaseB.resolve()
+    await Promise.all([second, third])
+    assert.deepEqual(order, ['A', 'other document', 'B', 'B done', 'C'])
+    assert.equal(service._queues.size, 0)
+  })
+})
+
+test('accepted commits finish and replay after the editor releases its session', async () => {
+  await withService(async ({ service, directory, settings }) => {
+    const createSession = startCreateSession(service)
+    const first = await createFirstVersion(service, createSession)
+    service.endSession(createSession.sessionId)
+    const editSession = startEditSession(service, first.documentId)
+    const pending = Promise.withResolvers()
+    const blocker = service.withDocumentLock(first.documentId, () => pending.promise)
+    const request = {
+      sessionId: editSession.sessionId,
+      requestId: 'req-close-during-save',
+      intent: 'update',
+      expectedRevisionId: first.revisionId,
+      snapshot: snapshotFor([{ type: 'rect', x: 1, y: 1, x2: 9, y2: 9, width: 4, color: '#ff0000' }]),
+      resultBuffer: PNG_800x600
+    }
+    const commit = service.commit(request)
+    const replay = service.commit(request)
+    service.endSession(editSession.sessionId)
+    assert.equal((await service.commit(request)).code, 'session-expired')
+
+    pending.resolve()
+    await blocker
+    const [saved, duplicate] = await Promise.all([commit, replay])
+    assert.equal(saved.status, 'committed')
+    assert.equal(saved.version, 2)
+    assert.equal(duplicate.replayed, true)
+    assert.equal(duplicate.revisionId, saved.revisionId)
+    assert.equal(service._sessions.size, 0)
+    assert.equal(service._queues.size, 0)
+
+    const reopened = new CaptureDocumentService({
+      historyService: createHistoryService(directory, new MemoryStore()),
+      getSettings: () => settings
+    })
+    assert.equal(reopened.recoverIndex().recovered, true)
+    const entry = reopened.findEntry(first.documentId)
+    assert.equal(entry.version, 2)
+    assert.equal(entry.revisionId, saved.revisionId)
+    assert.deepEqual(fs.readFileSync(entry.filePath), PNG_800x600)
+    const receipt = reopened.commitStatus({ documentId: first.documentId, requestId: request.requestId })
+    assert.equal(receipt.status, 'committed')
+    assert.equal(receipt.revisionId, saved.revisionId)
+  })
+})
+
 test('§4 replaying the same requestId returns the same revision instead of adding a version', async () => {
   await withService(async ({  service, store  }) => {
     const createSession = startCreateSession(service)

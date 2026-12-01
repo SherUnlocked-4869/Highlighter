@@ -1,5 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const { EventEmitter } = require('node:events')
 const fs = require('node:fs')
 const path = require('node:path')
 
@@ -116,7 +117,7 @@ test('capture domain factory tracks the current window and create sequence', () 
 // Shared harness for the Wave-2 (S9a) init-payload contracts. Every collaborator
 // is a fake so the factory can run under plain node. `cursorProvider` stays optional:
 // the P0-2 gate must treat "not injected" exactly like "switch off".
-function createHarness({ screenshot = {}, cursorProvider = null, ...deps } = {}) {
+function createHarness({ screenshot = {}, cursorProvider = null, configureWindow = () => {}, ...deps } = {}) {
   const created = []
   const calls = { windows: [], saved: [], persisted: [] }
   const settings = { screenshot }
@@ -141,8 +142,8 @@ function createHarness({ screenshot = {}, cursorProvider = null, ...deps } = {})
     isWin: false,
     createLocalWindow: (pagePath, options) => {
       calls.windows.push({ pagePath, options })
-      const win = {
-        isDestroyed: () => false,
+      const win = Object.assign(new EventEmitter(), {
+        isDestroyed: () => win._closed === true,
         setAlwaysOnTop: () => {},
         setPosition: () => {},
         setBounds: () => {},
@@ -150,13 +151,18 @@ function createHarness({ screenshot = {}, cursorProvider = null, ...deps } = {})
         setOpacity: () => {},
         showInactive: () => {},
         focus: () => {},
-        close: () => { win._closed = true; clearTimeout(win._renderTimeout) },
+        close: () => {
+          if (win._closed) return
+          win.emit('close')
+          win._closed = true
+          win.emit('closed')
+        },
         loadFile: () => Promise.resolve(),
-        on: (event, cb) => { if (event === 'closed') win._onClosed = cb },
         getContentBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }),
         getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }),
         webContents: { send: () => {} }
-      }
+      })
+      configureWindow(win)
       created.push(win)
       return win
     },
@@ -181,6 +187,125 @@ function createHarness({ screenshot = {}, cursorProvider = null, ...deps } = {})
   return { domain, created, calls, settings }
 }
 
+function createHistoryEditorHarness(options = {}) {
+  const { CaptureDocumentService } = require('../main/services/capture-document-service')
+  const { readPngSize } = require('../main/services/capture-geometry')
+  const item = { id: 'history-fixture', filePath: path.join(root, 'assets', 'icon.png') }
+  const documentService = new CaptureDocumentService({
+    historyService: { readHistory: () => [item] },
+    getSettings: () => ({})
+  })
+  const harness = createHarness({ fs, readPngSize, getCaptureDocumentService: () => documentService, ...options })
+  return { ...harness, documentService, edit: () => harness.domain.editHistoryDocument(item) }
+}
+
+test('100 history editor open and close cycles return sessions to their starting count', async () => {
+  const { domain, documentService, edit } = createHistoryEditorHarness()
+  const before = documentService._sessions.size
+  for (let index = 0; index < 100; index += 1) {
+    assert.deepEqual(await edit(), { ok: true })
+    const win = domain.getCurrentWindow()
+    assert.ok(documentService.getSession(win._captureInit.documentEditor.sessionId))
+    win.close()
+    assert.equal(documentService._sessions.size, before, `editor ${index + 1}`)
+  }
+})
+
+test('releasing a replaced history editor leaves the current editor session active', async () => {
+  const { domain, documentService, edit } = createHistoryEditorHarness()
+  assert.deepEqual(await edit(), { ok: true })
+  const first = domain.getCurrentWindow()
+  const firstSession = first._captureInit.documentEditor.sessionId
+  const finishClosing = first.close
+  first.close = () => {}
+  try {
+    assert.deepEqual(await edit(), { ok: true })
+    const second = domain.getCurrentWindow()
+    const secondSession = second._captureInit.documentEditor.sessionId
+    assert.notEqual(firstSession, secondSession)
+    assert.equal(documentService._sessions.size, 2)
+
+    finishClosing()
+    finishClosing()
+    assert.equal(documentService.getSession(firstSession), null)
+    assert.ok(documentService.getSession(secondSession))
+    assert.equal(domain.getCurrentWindow(), second)
+  } finally {
+    finishClosing()
+    domain.getCurrentWindow()?.close()
+  }
+  assert.equal(documentService._sessions.size, 0)
+})
+
+test('closing a history editor during load releases the session before load settles', async () => {
+  const started = Promise.withResolvers()
+  const load = Promise.withResolvers()
+  const { documentService, edit } = createHistoryEditorHarness({
+    configureWindow: (win) => {
+      win.loadFile = () => {
+        started.resolve(win)
+        return load.promise
+      }
+    }
+  })
+  const opening = edit()
+  const win = await started.promise
+  assert.equal(documentService._sessions.size, 1)
+  win.close()
+  assert.equal(documentService._sessions.size, 0)
+  load.reject(new Error('navigation cancelled when the window closed'))
+  assert.deepEqual(await opening, { ok: false, code: 'superseded' })
+})
+
+test('a cancelled history editor navigation can settle before the native close completes', async () => {
+  const started = Promise.withResolvers()
+  const load = Promise.withResolvers()
+  const { documentService, edit } = createHistoryEditorHarness({
+    configureWindow: (win) => {
+      win.loadFile = () => {
+        started.resolve(win)
+        return load.promise
+      }
+    }
+  })
+  const opening = edit()
+  const win = await started.promise
+  try {
+    win.emit('close')
+    load.reject(new Error('navigation cancelled before the closed event'))
+    assert.deepEqual(await opening, { ok: false, code: 'superseded' })
+    assert.equal(documentService._sessions.size, 1)
+  } finally {
+    win.close()
+  }
+  assert.equal(documentService._sessions.size, 0)
+})
+
+test('history editor failures before and after window creation both release the session', async () => {
+  const factoryFailure = createHistoryEditorHarness({
+    createLocalWindow: () => { throw new Error('factory failed') }
+  })
+  assert.equal((await factoryFailure.edit()).code, 'edit-failed')
+  assert.equal(factoryFailure.documentService._sessions.size, 0)
+
+  const setupFailure = createHistoryEditorHarness({
+    configureWindow: (win) => { win.setBounds = () => { throw new Error('setup failed') } }
+  })
+  assert.equal((await setupFailure.edit()).code, 'edit-failed')
+  assert.equal(setupFailure.documentService._sessions.size, 0)
+  assert.equal(setupFailure.domain.getCurrentWindow(), null)
+
+  const loadFailure = createHistoryEditorHarness({
+    configureWindow: (win) => {
+      const error = Object.assign(new Error('capture page missing'), { code: 'ERR_FILE_NOT_FOUND' })
+      win.loadFile = () => Promise.reject(error)
+    }
+  })
+  assert.equal((await loadFailure.edit()).code, 'ERR_FILE_NOT_FOUND')
+  assert.equal(loadFailure.documentService._sessions.size, 0)
+  assert.equal(loadFailure.domain.getCurrentWindow(), null)
+})
+
 test('capture sends one shown receipt after revealing the window', async () => {
   const performanceEvents = []
   const harness = createHarness({
@@ -200,7 +325,7 @@ test('capture sends one shown receipt after revealing the window', async () => {
     controller.renderReady(event)
     controller.renderReady(event)
     assert.deepEqual(events, [['opacity', 1], ['show'], ['send', 'capture:shown']])
-    win._onClosed()
+    win.close()
     assert.deepEqual(performanceEvents.map(({ name }) => name), [
       'capture.started', 'capture.acquired', 'capture.interactive', 'capture.closed'
     ])

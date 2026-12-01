@@ -228,13 +228,14 @@ class CaptureDocumentService {
   async withDocumentLock(documentId, task) {
     const key = String(documentId || '')
     const previous = this._queues.get(key) || Promise.resolve()
-    const run = previous.then(() => task(), () => task())
+    const run = previous.then(() => task())
     // The queue itself must not reject later tasks just because one task failed.
-    this._queues.set(key, run.then(() => undefined, () => undefined))
+    const tail = run.then(() => undefined, () => undefined)
+    this._queues.set(key, tail)
     try {
       return await run
     } finally {
-      if (this._queues.get(key) === undefined) this._queues.delete(key)
+      if (this._queues.get(key) === tail) this._queues.delete(key)
     }
   }
 
