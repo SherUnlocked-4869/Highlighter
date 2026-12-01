@@ -7,8 +7,11 @@ const assert = require('node:assert/strict')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { createRequire } = require('node:module')
 
 const { SettingsService } = require('../main/services/settings-service')
+const { DEFAULT_SETTINGS } = require('../main/services/settings-defaults')
+const { createSettingsNormalizer } = require('../main/services/settings-normalize')
 const { createAppLogger } = require('../main/services/app-logger')
 const { HistoryService } = require('../main/services/history-service')
 
@@ -180,6 +183,72 @@ test('F01: explicit out-of-band invalidation drops a snapshot built before the s
   assert.equal(service.getSettings().theme, 'system')
   service.invalidateSettingsCache()
   assert.equal(service.getSettings().theme, 'light')
+})
+
+test('startup writes missing normalized defaults and skips equal settings in a real Conf file', () => {
+  const Conf = createRequire(require.resolve('electron-store'))('conf')
+  class CountingConf extends Conf {
+    get store() {
+      this.reads = (this.reads || 0) + 1
+      return super.store
+    }
+
+    set store(value) {
+      this.writes = (this.writes || 0) + 1
+      super.store = value
+    }
+  }
+
+  withTempDirectory((directory) => {
+    const captureHistory = [{ id: 'capture-1', ocr: { text: '历史文字'.repeat(512) } }]
+    const storeOptions = { cwd: directory, defaults: { settings: DEFAULT_SETTINGS, captureHistory } }
+    const historyDirectory = path.join(directory, 'captures')
+    const defaults = DEFAULT_SETTINGS
+    const normalizeSettings = createSettingsNormalizer({ defaultHistoryDirectory: historyDirectory })
+    const { safeStorage, calls } = createCountingSafeStorage()
+    const firstStore = new CountingConf(storeOptions)
+    const firstService = new SettingsService({ store: firstStore, defaults, safeStorage, normalizeSettings })
+    assert.equal(firstStore.get('settings.screenshot.historyDirectory'), '')
+    firstService.persistStartupSettings()
+    assert.equal(firstStore.get('settings.screenshot.historyDirectory'), historyDirectory)
+    assert.equal(firstStore.get('settings.apiKey'), undefined)
+    firstService.setApiKey('sk-startup')
+    const persisted = fs.readFileSync(firstStore.path)
+
+    const store = new CountingConf(storeOptions)
+    const service = new SettingsService({ store, defaults, safeStorage, normalizeSettings })
+    const snapshot = service.getSettings()
+    assert.equal(snapshot.apiKey, 'sk-startup')
+    assert.deepEqual(store.get('captureHistory'), captureHistory)
+    store.reads = 0
+    calls.decrypt = 0
+
+    assert.equal(service.persistStartupSettings(), snapshot)
+    assert.equal(store.reads, 1)
+    assert.equal(store.writes || 0, 0)
+    assert.equal(calls.decrypt, 0)
+    assert.deepEqual(fs.readFileSync(store.path), persisted)
+  })
+})
+
+test('startup retries pending credential writes even when the settings payload is unchanged', () => {
+  const defaults = { apiKey: '', theme: 'system' }
+  const store = new CountingStore({ settings: { theme: 'system' } })
+  const { safeStorage } = createCountingSafeStorage()
+  let encryptionAvailable = false
+  safeStorage.isEncryptionAvailable = () => encryptionAvailable
+  const service = new SettingsService({ store, defaults, safeStorage })
+
+  service.setApiKey('sk-pending-startup')
+  assert.equal(service.getPublicSettings().credentialState.sessionOnly, true)
+  encryptionAvailable = true
+  store.resetCounters()
+
+  assert.equal(service.persistStartupSettings().apiKey, 'sk-pending-startup')
+  assert.equal(service.getPublicSettings().credentialState.sessionOnly, false)
+  assert.equal(store.setCalls, 1)
+  assert.equal(store.get('credentials.apiKey'), ciphertext('sk-pending-startup'))
+  assert.deepEqual(store.get('settings'), { theme: 'system' })
 })
 
 function createCountingFileSystem(initialFiles = new Map()) {

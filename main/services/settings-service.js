@@ -1,3 +1,4 @@
+const { isDeepStrictEqual } = require('node:util')
 const { CredentialStore } = require('./credential-store')
 const { assertSettingsPatch } = require('./settings-validation')
 const { assertClipboardSettings } = require('./clipboard-settings')
@@ -164,6 +165,10 @@ class SettingsService {
     return { ...draft, apiKey: current.apiKey }
   }
 
+  persistStartupSettings() {
+    return this.persistSettings(this.getSettings(), { skipUnchanged: true })
+  }
+
   // D02 (docs/reviews/2026-11-24-windows-product-architecture-review.md): a key entered
   // while Windows encryption is unavailable is kept in this process only. The rules are:
   //   * no new plaintext ever reaches the store, whatever the caller passed in;
@@ -171,7 +176,7 @@ class SettingsService {
   //     only copy a later migration can encrypt) and is never duplicated to another field;
   //   * once encryption works again, session keys are migrated before anything else is
   //     written, so they stop depending on this process.
-  persistSettings(settings, { updateApiKey = false, credentialIntent = null } = {}) {
+  persistSettings(settings, { updateApiKey = false, credentialIntent = null, skipUnchanged = false } = {}) {
     const normalized = this.normalizeSettings(mergeSettings(this.defaults, settings || {}))
     const storedSettings = { ...normalized }
     const encryptionAvailable = this.credentials.isEncryptionAvailable()
@@ -223,6 +228,14 @@ class SettingsService {
           return { ...provider, apiKey: legacyApiKey }
         })
       }
+    }
+    // Conf serializes settings as JSON. Compare that persisted form after processing credentials.
+    if (skipUnchanged && isDeepStrictEqual(existingSettings, JSON.parse(JSON.stringify(storedSettings)))) {
+      if (this.settingsCache) {
+        const state = this.credentials.getCredentialState()
+        if (state.encryptionAvailable !== encryptionAvailable || state.decryptFailed) this.invalidateSettingsCache()
+      }
+      return this.getSettings()
     }
     this.store.set('settings', storedSettings)
     this.invalidateSettingsCache()

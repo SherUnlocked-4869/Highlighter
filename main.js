@@ -1086,7 +1086,7 @@ async function startApplication() {
     log('Data migration cleanup remains pending:', finalization.cleanupErrors)
   }
   initializeDiagnostics()
-  persistSettings(getSettings())
+  settingsService.persistStartupSettings()
   // P0-1-T6：主进程文案要先按设置里的语言生效，再建托盘（label 在构建时求值）。
   setLanguage(getSettings().language)
   selectionDomain.syncConversationStore()

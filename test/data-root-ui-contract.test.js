@@ -97,7 +97,7 @@ test('startup recovers unavailable roots and finalizes every customized root bef
   assert.match(start, /if \(!finalization\.finalized && finalization\.cleanupErrors\.length\)[\s\S]*console\.(?:warn|error)/)
   assert.doesNotMatch(start.match(/if \(!finalization\.finalized && finalization\.cleanupErrors\.length\) \{[^}]*\}/)[0], /rollbackPendingMigration/)
   assert.ok(start.indexOf('verifyAndFinalizeMigration(') < start.indexOf('initializeStore()'))
-  assert.ok(start.indexOf('initializeStore()') < start.indexOf('persistSettings(getSettings())'))
+  assert.ok(start.indexOf('initializeStore()') < start.indexOf('settingsService.persistStartupSettings()'))
 })
 
 test('a pending startup failure rolls back, reports, and relaunches without starting services', () => {
