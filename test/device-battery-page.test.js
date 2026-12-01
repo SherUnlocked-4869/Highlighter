@@ -144,7 +144,7 @@ function makeHarness({ hidden = false, bridge = true, shell = false } = {}) {
     pageHeader: (title, description, extra) => `<div class="page-head"><div><h1>${title}</h1><p>${description}</p></div>${extra}</div>`,
     iconMarkup: () => '<span class="svg-icon" aria-hidden="true"></span>',
     refreshShortcutStatuses: () => shortcuts.promise,
-    refreshStatusRail() {}, applyAppearance() {}, modalOverlay: null,
+    refreshStatusRail() {}, refreshHistoryOnChange() {}, applyAppearance() {}, modalOverlay: null,
     matchMedia: () => ({ addEventListener() {} })
   }
   if (!shell) Object.assign(sandbox, { view, currentRoute: 'device-battery' })
