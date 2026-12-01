@@ -53,7 +53,7 @@ function hashFile(file) {
 function readAsar(headerPath) {
   try {
     const { getRawHeader } = require('@electron/asar')
-    return summarizeAsar(getRawHeader(headerPath))
+    return summarizeAsar(getRawHeader(headerPath).header)
   } catch (error) {
     return { error: error?.message || String(error) }
   }
@@ -73,6 +73,7 @@ function buildReport({ dir, skipHashes = false }) {
   }))
   const totalBytes = entries.reduce((total, entry) => total + entry.size, 0)
   const asarPath = entries.find((entry) => entry.path === 'resources/app.asar')
+  const nativeEntries = entries.filter((entry) => entry.path.startsWith('resources/native/'))
   return {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
@@ -80,6 +81,7 @@ function buildReport({ dir, skipHashes = false }) {
     totalBytes,
     files: entries.length,
     topLevel: groupBy(entries, (entry) => entry.path.split('/')[0]),
+    nativeComponents: groupBy(nativeEntries, (entry) => entry.path.split('/').slice(0, 3).join('/')),
     byExtension: groupBy(entries, (entry) => extensionOf(entry.path)),
     duplicates: duplicateGroups(entries),
     asar: asarPath ? readAsar(path.join(root, 'resources', 'app.asar')) : null
@@ -90,6 +92,7 @@ function printReport(report, verdict) {
   const mib = (bytes) => `${(Number(bytes || 0) / 1024 / 1024).toFixed(1)} MiB`
   console.log(`release size: ${mib(report.totalBytes)} in ${report.files} files`)
   for (const group of report.topLevel) console.log(`  ${group.id.padEnd(28)} ${mib(group.bytes).padStart(11)}  ${group.files} files`)
+  for (const group of report.nativeComponents || []) console.log(`    ${group.id.padEnd(34)} ${mib(group.bytes).padStart(11)}  ${group.files} files`)
   const duplicateBytes = report.duplicates.reduce((total, group) => total + group.duplicatedBytes, 0)
   if (duplicateBytes > 0) console.log(`duplicate content: ${mib(duplicateBytes)} across ${report.duplicates.length} groups`)
   if (report.asar && !report.asar.error) console.log(`app.asar: packed ${mib(report.asar.packedBytes)}, unpacked ${mib(report.asar.unpackedBytes)} (${report.asar.unpackedFiles} files)`)

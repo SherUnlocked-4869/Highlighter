@@ -1,5 +1,10 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
+const { createPackageFromFiles } = require('@electron/asar')
+const { buildReport } = require('../scripts/report-release-size')
 const {
   MAX_GROWTH_RATIO,
   compareReports,
@@ -69,6 +74,40 @@ test('C06: the asar header flattens packed and unpacked entries', () => {
   assert.equal(summary.unpackedBytes, 30)
   assert.equal(summary.unpackedFiles, 1)
   assert.equal(summary.topLevel.find((group) => group.id === 'node_modules').bytes, 20)
+})
+
+test('the size report reads a real ASAR and attributes native growth independently', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'highlighter-release-size-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const source = path.join(root, 'source')
+  const dir = path.join(root, 'win-unpacked')
+  const resources = path.join(dir, 'resources')
+  const battery = path.join(resources, 'native', 'device-battery')
+  const ocr = path.join(resources, 'native', 'ocr')
+  await Promise.all([source, battery, ocr].map((folder) => fs.mkdir(folder, { recursive: true })))
+  const app = Buffer.from('const entry = 1\n')
+  const packedFile = path.join(source, 'app.js')
+  await fs.writeFile(packedFile, app)
+  await createPackageFromFiles(source, path.join(resources, 'app.asar'), [packedFile])
+  await fs.writeFile(path.join(battery, 'helper.exe'), Buffer.alloc(10))
+  await fs.writeFile(path.join(ocr, 'model.bin'), Buffer.alloc(30))
+
+  const baseline = buildReport({ dir, skipHashes: true })
+  assert.equal(baseline.asar.packedBytes, app.length)
+  assert.equal(baseline.asar.unpackedBytes, 0)
+  assert.deepEqual(baseline.nativeComponents, [
+    { id: 'resources/native/ocr', bytes: 30, files: 1 },
+    { id: 'resources/native/device-battery', bytes: 10, files: 1 }
+  ])
+
+  await fs.writeFile(path.join(battery, 'helper.exe'), Buffer.alloc(20))
+  await fs.writeFile(path.join(ocr, 'model.bin'), Buffer.alloc(20))
+  const current = buildReport({ dir, skipHashes: true })
+  const verdict = compareReports(current, baseline)
+  assert.equal(verdict.totalGrowthRatio, 0)
+  assert.equal(verdict.ok, false)
+  assert.equal(verdict.components[0].id, 'resources/native/device-battery')
+  assert.equal(compareReports(current, { totalBytes: baseline.totalBytes, topLevel: baseline.topLevel }).ok, true)
 })
 
 test('C06: the 5% gate compares totals and attributes the component that grew', () => {

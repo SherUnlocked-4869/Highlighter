@@ -111,15 +111,20 @@ function ratio(current, baseline) {
   return (value - base) / base
 }
 
-// Both reports: { totalBytes, topLevel: [{ id, bytes }] }.
+// Older reports have only topLevel; compare native components when both have them.
 // A component whose growth outruns the gate is reported as needing attribution; a component
 // that shrank cannot hide another component's growth because the total is checked too.
 function compareReports(current, baseline, { maxGrowthRatio = MAX_GROWTH_RATIO } = {}) {
   const currentTotal = Number(current?.totalBytes) || 0
   const baselineTotal = Number(baseline?.totalBytes) || 0
   const totalRatio = ratio(currentTotal, baselineTotal)
-  const baselineGroups = new Map((baseline?.topLevel || []).map((group) => [group.id, Number(group.bytes) || 0]))
-  const currentGroups = new Map((current?.topLevel || []).map((group) => [group.id, Number(group.bytes) || 0]))
+  const compareNative = Array.isArray(current?.nativeComponents) && Array.isArray(baseline?.nativeComponents)
+  const groupsOf = (report) => [
+    ...(report?.topLevel || []),
+    ...(compareNative ? report.nativeComponents : [])
+  ]
+  const baselineGroups = new Map(groupsOf(baseline).map((group) => [group.id, Number(group.bytes) || 0]))
+  const currentGroups = new Map(groupsOf(current).map((group) => [group.id, Number(group.bytes) || 0]))
   const ids = new Set([...baselineGroups.keys(), ...currentGroups.keys()])
   const components = [...ids].map((id) => {
     const before = baselineGroups.get(id) || 0
