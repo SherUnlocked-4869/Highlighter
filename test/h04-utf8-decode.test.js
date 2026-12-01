@@ -15,26 +15,15 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const { createHash } = require('node:crypto')
 const fsp = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 const { EventEmitter } = require('node:events')
 const { setTimeout: delay } = require('node:timers/promises')
 
-// OcrService destructures `spawn` from child_process at module load and has no
-// injection point; load it behind a spawn shim so `start()` can be driven by the
-// fake sidecar. EverythingService accepts `spawn` as an option, but shares the
-// same shim path harmlessly.
-const childProcess = require('node:child_process')
-const realSpawn = childProcess.spawn
-let mockedChild = null
-childProcess.spawn = (...args) => (mockedChild ? mockedChild : realSpawn(...args))
 const { OcrService, MODEL_FILES } = require('../main/services/ocr-service')
 const { EverythingService } = require('../main/services/everything-service')
-
-test.after(() => {
-  childProcess.spawn = realSpawn
-})
 
 function createFakeSidecar() {
   const child = new EventEmitter()
@@ -97,19 +86,23 @@ async function makeOcrFixture(t) {
   const sidecarPath = path.join(root, 'HighlighterOcrSidecar.exe')
   await fsp.writeFile(sidecarPath, 'sidecar')
   await fsp.writeFile(path.join(root, 'onnxruntime.dll'), 'runtime')
-  for (const name of MODEL_FILES) await fsp.writeFile(path.join(modelDir, name), name)
-  await fsp.writeFile(path.join(modelDir, 'model.json'), JSON.stringify({ files: {} }))
+  const files = {}
+  for (const name of MODEL_FILES) {
+    const bytes = Buffer.from(name)
+    await fsp.writeFile(path.join(modelDir, name), bytes)
+    files[name] = { name, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
+  }
+  await fsp.writeFile(path.join(modelDir, 'model.json'), JSON.stringify({ files }))
   return { sidecarPath, modelDir, tempDir: path.join(root, 'temp') }
 }
 
 test('H04 ocr-service keeps a Chinese stdout reply intact when a chunk boundary splits a UTF-8 character', async (t) => {
   const { sidecarPath, modelDir, tempDir } = await makeOcrFixture(t)
   const child = createFakeSidecar()
-  mockedChild = child
-  t.after(() => { mockedChild = null })
-
   const service = new OcrService({ sidecarPath, modelDir, tempDir, idleTimeoutMs: 0, log: () => {} })
-  const started = service.start()
+  service.spawnSidecar = () => child
+  const started = service.ensureStarted()
+  await waitFor(() => child.stdout.listenerCount('data') > 0, 'OCR stdout handler was never attached')
   child.pushStdout(Buffer.from('{"type":"ready"}\n'))
   await started
   assert.equal(service.ready, true, 'the ready handshake still works after the decoder change')

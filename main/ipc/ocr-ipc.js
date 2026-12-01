@@ -24,7 +24,9 @@ function createOcrIpcController({
   }
 
   function assertOcrEnabled() {
-    if (!getSettings().plugins.ocr) throw new Error('请先在插件页面启用文本识别')
+    const settings = getSettings()
+    if (!settings.plugins.ocr) throw new Error('请先在插件页面启用文本识别')
+    return settings
   }
 
   function makeService(settings) {
@@ -70,8 +72,7 @@ function createOcrIpcController({
 
     recognizePin: async (action, payload, { signal, onTranslating, onParagraphProgress, owner, isCurrent }) => {
       review.clear(owner)
-      assertOcrEnabled()
-      const settings = getSettings()
+      const settings = assertOcrEnabled()
       const ocrResult = await recognizeWithPerformance(readImage(payload), {
         scaleFactor: payload.scaleFactor,
         detectAngle: settings.ocr.detectAngle,
@@ -93,9 +94,8 @@ function createOcrIpcController({
     },
 
     ocr: async (_event, payload) => {
-      assertOcrEnabled()
+      const settings = assertOcrEnabled()
       const buffer = readImage(payload)
-      const settings = getSettings()
       return recognizeWithPerformance(buffer, {
         scaleFactor: payload?.scaleFactor,
         detectAngle: settings.ocr.detectAngle,
@@ -103,10 +103,21 @@ function createOcrIpcController({
       }, 'capture')
     },
 
+    indexHistory: async (imageBuffer, { scaleFactor, maxSide, signal }) => {
+      const settings = assertOcrEnabled()
+      return recognizeWithPerformance(imageBuffer, {
+        scaleFactor,
+        maxSide,
+        signal,
+        background: true,
+        detectAngle: settings.ocr.detectAngle,
+        minConfidence: settings.ocr.minConfidence
+      }, 'history')
+    },
+
     translate: async (event, payload) => {
-      assertOcrEnabled()
+      const settings = assertOcrEnabled()
       const buffer = readImage(payload)
-      const settings = getSettings()
       const targetLanguage = settings.ai.targetLanguage
       const controller = new AbortController()
       review.clear(event?.sender)

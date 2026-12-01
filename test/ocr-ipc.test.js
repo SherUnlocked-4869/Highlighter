@@ -58,6 +58,18 @@ test('ocr accepts a bare string payload', async () => {
   assert.equal(calls.recognize[0][0].toString(), 'raw-bytes')
 })
 
+test('history indexing identifies background OCR without changing the screenshot IPC options', async () => {
+  const { controller, calls } = createHarness()
+  const signal = new AbortController().signal
+  const image = Buffer.from('history bytes')
+  await controller.indexHistory(image, { scaleFactor: 1, maxSide: 2048, signal })
+  await controller.ocr(null, { imageBuffer: 'foreground', maxSide: 3000, background: true })
+  assert.deepEqual(calls.recognize[0], [image, {
+    scaleFactor: 1, maxSide: 2048, signal, background: true, detectAngle: true, minConfidence: 0.4
+  }, 'history'])
+  assert.deepEqual(calls.recognize[1][1], { scaleFactor: undefined, detectAngle: true, minConfidence: 0.4 })
+})
+
 test('translate rejects results with no text or no locatable blocks', async () => {
   const empty = createHarness({ recognize: () => Promise.resolve({ text: '   ', textBlocks: [] }) })
   await assert.rejects(() => empty.controller.translate(null, 'bytes'), /未识别到可翻译的文本/)

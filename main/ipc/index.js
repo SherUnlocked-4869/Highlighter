@@ -202,12 +202,12 @@ function registerAllIpc({
     getSettings,
     getOcrService: () => ({
       recognize: (imageBuffer, options = {}) => {
-        if (!ocrController || typeof ocrController.ocr !== 'function') throw new Error('OCR controller unavailable')
-        return ocrController.ocr(null, { imageBuffer, ...options })
+        if (!ocrController || typeof ocrController.indexHistory !== 'function') throw new Error('OCR controller unavailable')
+        return ocrController.indexHistory(imageBuffer, options)
       }
     }),
     getHistoryService,
-    nativeImage,
+    measurePreparation: (prepare) => performanceMonitor.measure('history.ocr.prepare', prepare),
     log
   })
   if (captureDomain && typeof captureDomain.attachHistoryOcrIndexer === 'function') {

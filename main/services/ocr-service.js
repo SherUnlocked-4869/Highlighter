@@ -2,6 +2,7 @@ const crypto = require('crypto')
 const fs = require('fs')
 const path = require('path')
 const { spawn } = require('child_process')
+const { addAbortListener } = require('node:events')
 const { StringDecoder } = require('node:string_decoder')
 
 const MODEL_FILES = [
@@ -25,6 +26,18 @@ function modelFileChanged(filePath) {
 
 function stoppedError() {
   return Object.assign(new Error('OCR 引擎已停止'), { code: 'OCR_STOPPED' })
+}
+
+async function waitWithAbort(task, signal) {
+  let listener
+  const cancelled = new Promise((_resolve, reject) => {
+    listener = addAbortListener(signal, () => reject(signal.reason))
+  })
+  try {
+    return await Promise.race([task, cancelled])
+  } finally {
+    listener[Symbol.dispose]()
+  }
 }
 
 async function readFileStat(filePath, signal) {
@@ -126,6 +139,8 @@ class OcrService {
     this.stdoutDecoder = new StringDecoder('utf8')
     this.pending = new Map()
     this.inFlight = new Map()
+    this.backgroundAdmission = new AbortController()
+    this.backgroundWaiting = 0
     this.resultCache = new Map()
     this.cacheLimit = 12
     this.stopping = false
@@ -243,12 +258,10 @@ class OcrService {
     this.validatedModelHashes = validated
   }
 
-  // "Busy" means a started sidecar must not be reclaimed: a request is either
-  // queued (pending) or being produced (inFlight). The idle timer and the
-  // settings effects share this predicate so a shutdown can never race a
-  // recognition that is already in progress.
+  // Once a recognition was accepted, idle cleanup and hot-start changes leave
+  // its sidecar alone, including while a history job waits for admission.
   isBusy() {
-    return this.pending.size > 0 || this.inFlight.size > 0 || this.writingFrames.size > 0
+    return this.pending.size > 0 || this.inFlight.size > 0 || this.writingFrames.size > 0 || this.backgroundWaiting > 0
   }
 
   setIdleTimeoutMs(value) {
@@ -711,6 +724,11 @@ class OcrService {
   }
 
   async recognize(imageBuffer, options = {}) {
+    const serviceSignal = this.backgroundAdmission.signal
+    const backgroundSignal = options.background === true
+      ? (options.signal ? AbortSignal.any([serviceSignal, options.signal]) : serviceSignal)
+      : null
+    backgroundSignal?.throwIfAborted()
     const requestOptions = {
       scaleFactor: Number(options.scaleFactor) || 1,
       detectAngle: !!options.detectAngle,
@@ -721,6 +739,20 @@ class OcrService {
       .update(imageBuffer)
       .update(JSON.stringify(requestOptions))
       .digest('hex')
+    if (backgroundSignal && !this.resultCache.has(cacheKey) && !this.inFlight.has(cacheKey)) {
+      // A foreground request can arrive while the model is loading or while another
+      // request is in flight. Admit history work only after those requests settle.
+      this.backgroundWaiting += 1
+      try {
+        await waitWithAbort(this.ensureStarted(), backgroundSignal)
+        while (this.inFlight.size && !this.inFlight.has(cacheKey) && !this.resultCache.has(cacheKey)) {
+          await waitWithAbort(Promise.allSettled(this.inFlight.values()), backgroundSignal)
+        }
+        backgroundSignal.throwIfAborted()
+      } finally {
+        this.backgroundWaiting -= 1
+      }
+    }
     const cached = this.resultCache.get(cacheKey)
     if (cached) {
       this.resultCache.delete(cacheKey)
@@ -728,7 +760,8 @@ class OcrService {
       this.scheduleIdleStop()
       return { ...cached, cached: true, durationMs: 0 }
     }
-    if (this.inFlight.has(cacheKey)) return this.inFlight.get(cacheKey)
+    const existing = this.inFlight.get(cacheKey)
+    if (existing) return backgroundSignal ? waitWithAbort(existing, backgroundSignal) : existing
 
     const task = this.recognizeUncached(imageBuffer, requestOptions).then((result) => {
       this.resultCache.set(cacheKey, result)
@@ -773,6 +806,8 @@ class OcrService {
     this.stopping = true
     const startTask = this.startTask
     const error = stoppedError()
+    this.backgroundAdmission.abort(error)
+    this.backgroundAdmission = new AbortController()
     startTask?.controller.abort(error)
     // Reject in-flight requests immediately instead of leaving them to the
     // per-request 120 s timeout: migration and quit paths await these promises,

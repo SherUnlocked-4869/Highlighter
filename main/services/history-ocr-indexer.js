@@ -11,15 +11,14 @@
 // The contract, in the order the constraints show up:
 //   * the save path never waits for OCR. `enqueue()` only appends to a queue and schedules
 //     a macrotask; the persistence call has already returned by the time inference starts;
-//   * one OCR at a time. The shared OcrService sidecar is also used by capture/translate,
-//     so a serial queue keeps background indexing from competing with an explicit request;
+//   * one history OCR at a time. The shared OcrService gives foreground requests priority
+//     before a history job is sent to the sidecar;
 //   * one job per record id, a bounded queue, and no retry storm: a failed recognition is
 //     retried exactly once and then dropped silently (the next capture re-indexes normally);
 //   * the record is re-read at write time. OCR can take seconds and the user can delete the
 //     screenshot meanwhile, so a result for a record that no longer exists is discarded
 //     instead of resurrecting it (HistoryService.updateOcrText also refuses a missing id);
-//   * `dispose()` stops everything: main.js has no quit hook for this service today, so the
-//     method exists for tests and for a future explicit shutdown.
+//   * `dispose()` cancels the active job and drops the backlog during shutdown.
 //
 // Images are downscaled before recognition: the sidecar does not downscale large inputs
 // (native/ocr only upscales small ones), so a 4K capture would otherwise pay full detection
@@ -27,6 +26,8 @@
 // past which extra pixels stop helping text detection.
 
 const fs = require('node:fs')
+const { readPngSize } = require('./capture-geometry')
+const { IMAGE_FRAME } = require('./ocr-service')
 
 const DEFAULT_MAX_QUEUE_SIZE = 40
 const MAX_IMAGE_SIDE = 2048
@@ -40,15 +41,28 @@ function normalizeOcrText(value) {
   return value.replace(/\r\n?/g, '\n').trim().slice(0, MAX_OCR_TEXT_LENGTH)
 }
 
+async function prepareHistoryImage(filePath, signal) {
+  const bytes = await fs.promises.readFile(filePath, { signal })
+  signal.throwIfAborted()
+  const size = readPngSize(bytes)
+  if (size?.width > 0 && size.height > 0 &&
+      Math.max(size.width, size.height) <= MAX_IMAGE_SIDE &&
+      bytes.length <= IMAGE_FRAME.bodyLimit) return bytes
+  // Keep the history file closed while Sharp works so it can be deleted on Windows.
+  // Legacy formats also use this path to normalize the bytes for older OCR sidecars.
+  return require('sharp')(bytes)
+    .resize({ width: MAX_IMAGE_SIDE, height: MAX_IMAGE_SIDE, fit: 'inside', withoutEnlargement: true, kernel: 'cubic' })
+    .png({ compressionLevel: 1 })
+    .toBuffer()
+}
+
 function createHistoryOcrIndexer(options = {}) {
   const {
     getSettings,
     getOcrService,
     getHistoryService,
-    // Electron's nativeImage, used only for the default downscale. A test (or a host
-    // without Electron) can pass `prepareImage` instead and skip the decode entirely.
-    nativeImage = null,
-    prepareImage = null,
+    prepareImage = prepareHistoryImage,
+    measurePreparation = (prepare) => prepare(),
     log = () => {},
     schedule = (callback) => setImmediate(callback),
     cancelSchedule = (handle) => clearImmediate(handle),
@@ -61,13 +75,13 @@ function createHistoryOcrIndexer(options = {}) {
 
   const queue = []
   const indexedIds = new Set()
-  const cancelledIds = new Set()
   const idleWaiters = []
   const queueLimit = Math.max(1, Number(maxQueueSize) || DEFAULT_MAX_QUEUE_SIZE)
   let running = false
   let disposed = false
   let scheduled = null
   let inFlightId = ''
+  let inFlightController = null
   let processedCount = 0
   let failedCount = 0
 
@@ -163,56 +177,26 @@ function createHistoryOcrIndexer(options = {}) {
     })
   }
 
-  // The default image source: decode with nativeImage, then shrink the longest side to
-  // MAX_IMAGE_SIDE and re-encode as PNG. Small images are forwarded untouched (the sidecar
-  // upscales them itself when needed).
-  async function loadImageBuffer(filePath) {
-    if (typeof prepareImage === 'function') return prepareImage(filePath)
-    if (nativeImage && typeof nativeImage.createFromPath === 'function') {
-      const image = nativeImage.createFromPath(filePath)
-      if (!image) return null
-      if (typeof image.isEmpty === 'function' && image.isEmpty()) return null
-      const size = typeof image.getSize === 'function' ? image.getSize() : null
-      const width = Math.max(0, Number(size && size.width) || 0)
-      const height = Math.max(0, Number(size && size.height) || 0)
-      let target = image
-      if (Math.max(width, height) > MAX_IMAGE_SIDE && typeof image.resize === 'function') {
-        target = width >= height
-          ? image.resize({ width: MAX_IMAGE_SIDE, quality: 'good' })
-          : image.resize({ height: MAX_IMAGE_SIDE, quality: 'good' })
-      }
-      const buffer = typeof target.toPNG === 'function' ? target.toPNG() : null
-      if (buffer && buffer.length) return buffer
-      // getSize()/toPNG() are missing (or the resize failed): fall back to the raw file so
-      // the sidecar still gets a decodable PNG.
-      return fs.promises.readFile(filePath)
-    }
-    return fs.promises.readFile(filePath)
-  }
-
-  function dropJob(job) {
-    indexedIds.delete(job.id)
-    cancelledIds.delete(job.id)
-  }
-
   // Returns `{ ok: true, text }` or `{ ok: false }`. The callers need the distinction: an empty
   // string is a valid recognition result ("no text in this capture") while a thrown/failed
   // attempt is not, and only the latter is a failure the card should report.
-  async function recognizeText(imageBuffer) {
+  async function recognizeText(imageBuffer, signal) {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-      if (disposed) return { ok: false }
+      if (signal.aborted) return { ok: false }
       try {
         const service = getOcrService()
         if (!service || typeof service.recognize !== 'function') return { ok: false }
         const result = await service.recognize(imageBuffer, {
           scaleFactor: 1,
-          maxSide: MAX_IMAGE_SIDE
+          maxSide: MAX_IMAGE_SIDE,
+          signal
         })
         return {
           ok: true,
           text: normalizeOcrText(result && result.text !== undefined ? result.text : result)
         }
       } catch (error) {
+        if (signal.aborted) return { ok: false }
         if (attempt >= MAX_ATTEMPTS) {
           failedCount += 1
           log('History OCR failed:', error && error.message ? error.message : String(error))
@@ -223,33 +207,31 @@ function createHistoryOcrIndexer(options = {}) {
     return { ok: false }
   }
 
-  async function processJob(job) {
-    if (disposed) return
+  async function processJob(job, signal) {
     // The switch may have been turned off while the job sat in the queue. The record keeps an
     // explicit `skipped` status so the card explains why nothing happened instead of showing a
     // stale "in progress".
     if (!indexingEnabled()) {
-      dropJob(job)
+      indexedIds.delete(job.id)
       markStatus(job.id, 'skipped')
       return
     }
     let imageBuffer = null
     try {
-      imageBuffer = await loadImageBuffer(job.filePath)
+      imageBuffer = await measurePreparation(() => prepareImage(job.filePath, signal))
     } catch (error) {
+      if (signal.aborted) return
       failedCount += 1
       log('History OCR image read failed:', error && error.message ? error.message : String(error))
     }
-    if (disposed) return
+    if (signal.aborted) return
     if (!imageBuffer || !imageBuffer.length) {
-      dropJob(job)
+      indexedIds.delete(job.id)
       markStatus(job.id, 'failed')
       return
     }
-    const recognized = await recognizeText(imageBuffer)
-    if (disposed) return
-    // The user deleted the record while OCR was running: the in-flight result dies here.
-    if (cancelledIds.delete(job.id)) return
+    const recognized = await recognizeText(imageBuffer, signal)
+    if (signal.aborted) return
     if (!recognized.ok) {
       // A permanent failure is a terminal state for the card. The id stays in `indexedIds`, so
       // an automatic re-save does not re-queue it; only an explicit retry (force) does.
@@ -291,9 +273,11 @@ function createHistoryOcrIndexer(options = {}) {
     }
     running = true
     inFlightId = job.id
+    inFlightController = new AbortController()
     try {
-      await processJob(job)
+      await processJob(job, inFlightController.signal)
     } finally {
+      inFlightController = null
       running = false
       inFlightId = ''
       if (!disposed && queue.length) scheduleNext()
@@ -350,7 +334,7 @@ function createHistoryOcrIndexer(options = {}) {
       removed = true
     }
     indexedIds.delete(normalizedId)
-    if (inFlightId === normalizedId) cancelledIds.add(normalizedId)
+    if (inFlightId === normalizedId) inFlightController.abort()
     settleIdle()
     return removed
   }
@@ -360,7 +344,7 @@ function createHistoryOcrIndexer(options = {}) {
     disposed = true
     queue.length = 0
     indexedIds.clear()
-    cancelledIds.clear()
+    inFlightController?.abort()
     if (scheduled !== null) {
       cancelSchedule(scheduled)
       scheduled = null

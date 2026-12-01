@@ -171,7 +171,7 @@ test('main process keeps data-root migration privileged, serialized, and restart
 
 test('migration quiesces managed writers and blocks late config, log, and history writes', () => {
   const stopWriters = section(dataRootDomain, 'async function stopManagedDataWriters()', 'function restoreManagedDataWriters')
-  assert.match(stopWriters, /activeOcrService\.stop\(\)[\s\S]*await Promise\.allSettled\(inFlight\)/)
+  assert.match(stopWriters, /const startupStopped = activeOcrService\.stop\(\)[\s\S]*await Promise\.allSettled\(\[\.\.\.inFlight, startupStopped\]\)/)
   assert.match(stopWriters, /await recordDomain\.shutdown\(\)[\s\S]*recordingServiceRef\.set\(null\)/)
   assert.match(dataRootDomain, /await longCaptureDomain\.shutdown\(\)/)
   assert.match(main, /function assertManagedDataWritable\(\)[\s\S]*dataRootMigrationInProgress[\s\S]*throw new Error/)

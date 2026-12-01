@@ -390,6 +390,65 @@ test('coalesces recognition, returns cached copies, and evicts old results', asy
   assert.equal(service.resultCache.size, 1)
 })
 
+test('foreground OCR runs ahead of history waiting for the same cold sidecar', async () => {
+  const service = createService(0)
+  const startup = deferred()
+  const foreground = deferred()
+  const order = []
+  service.ensureStarted = () => startup.promise
+  service.recognizeUncached = async (image) => {
+    await service.ensureStarted()
+    const name = image.toString()
+    order.push(name)
+    if (name === 'capture') await foreground.promise
+    return { text: name }
+  }
+
+  const history = service.recognize(Buffer.from('history'), { background: true })
+  assert.equal(service.stopIfIdle(), false, 'a history job waiting for startup still owns the sidecar')
+  const capture = service.recognize(Buffer.from('capture'))
+  startup.resolve()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(order, ['capture'])
+  foreground.resolve()
+  assert.deepEqual(await capture, { text: 'capture' })
+  assert.deepEqual(await history, { text: 'history' })
+  assert.deepEqual(order, ['capture', 'history'])
+})
+
+test('cancelling history admission leaves active foreground OCR untouched', async () => {
+  const service = createService(0)
+  const foreground = deferred()
+  const order = []
+  service.ensureStarted = async () => {}
+  service.recognizeUncached = async (image) => {
+    order.push(image.toString())
+    return foreground.promise
+  }
+
+  const capture = service.recognize(Buffer.from('capture'))
+  const controller = new AbortController()
+  const history = service.recognize(Buffer.from('history'), { background: true, signal: controller.signal })
+  await new Promise((resolve) => setImmediate(resolve))
+  controller.abort()
+  await assert.rejects(history, { name: 'AbortError' })
+  assert.deepEqual(order, ['capture'])
+  foreground.resolve({ text: 'capture' })
+  assert.deepEqual(await capture, { text: 'capture' })
+})
+
+test('stopping rejects a history job that has not reached the sidecar', async () => {
+  const service = createService(0)
+  const startup = deferred()
+  service.ensureStarted = () => startup.promise
+  service.recognizeUncached = () => assert.fail('stopped history should not reach recognition')
+  const history = service.recognize(Buffer.from('history'), { background: true })
+  service.stop()
+  await assert.rejects(history, { code: 'OCR_STOPPED' })
+  startup.resolve()
+  assert.equal(service.isBusy(), false)
+})
+
 test('shares startup work and shuts down an active sidecar', async () => {
   const service = createService(0)
   const startup = deferred()

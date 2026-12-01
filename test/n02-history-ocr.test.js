@@ -242,6 +242,80 @@ test('N02 a record deleted while OCR runs drops the result instead of recreating
   })
 })
 
+test('N02 a record deleted during image preparation never submits recognition', async () => {
+  await withTempDirectory(async (directory) => {
+    const store = new MemoryStore()
+    const service = createService(directory, store)
+    const item = persist(service)
+    let started
+    let finish
+    const preparing = new Promise((resolve) => { started = resolve })
+    const prepared = new Promise((resolve) => { finish = resolve })
+    let recognitions = 0
+    const indexer = createIndexer({
+      service,
+      prepareImage: (_filePath, signal) => {
+        started(signal)
+        return prepared
+      },
+      recognize: async () => { recognitions += 1 }
+    })
+    service.attachOcrIndexer(indexer)
+    assert.equal(indexer.enqueue(item), true)
+    const signal = await preparing
+    service.delete(item.id)
+    assert.equal(signal.aborted, true)
+    finish(Buffer.from('obsolete bytes'))
+    await indexer.idle()
+    assert.equal(recognitions, 0)
+    assert.equal(indexer.state().failedCount, 0)
+    assert.equal(service.getItem(item.id), null)
+  })
+})
+
+test('N02 passes through screen-sized PNG bytes and prepares large and legacy formats as PNG', async () => {
+  await withTempDirectory(async (directory) => {
+    const sharp = require('sharp')
+    const store = new MemoryStore()
+    const service = createService(directory, store)
+    const records = ['small.png', 'large.png', 'legacy.jpg', 'broken.png']
+      .map((name) => ({ ...persist(service), filePath: path.join(directory, name) }))
+    const [small, large, legacy, broken] = records
+    const background = { r: 40, g: 120, b: 200, alpha: 0.5 }
+    const original = await sharp({ create: { width: 2048, height: 100, channels: 4, background } })
+      .png().toBuffer()
+    await fs.promises.writeFile(small.filePath, original)
+    await sharp({ create: { width: 270, height: 2160, channels: 4, background } })
+      .png().toFile(large.filePath)
+    await sharp({ create: { width: 640, height: 200, channels: 3, background } })
+      .jpeg().toFile(legacy.filePath)
+    await fs.promises.writeFile(broken.filePath, Buffer.from('broken input'))
+    const prepared = []
+    const indexer = createHistoryOcrIndexer({
+      getSettings: () => DEFAULT_SETTINGS,
+      getOcrService: () => ({
+        recognize: async (buffer) => {
+          prepared.push(buffer)
+          return { text: '' }
+        }
+      }),
+      getHistoryService: () => service
+    })
+
+    for (const record of records) assert.equal(indexer.enqueue(record), true)
+    const state = await indexer.idle()
+    assert.equal(state.processedCount, 3)
+    assert.equal(state.failedCount, 1)
+    assert.deepEqual(prepared[0], original)
+    const resized = await sharp(prepared[1]).metadata()
+    assert.deepEqual([resized.format, resized.width, resized.height, resized.hasAlpha], ['png', 256, 2048, true])
+    const converted = await sharp(prepared[2]).metadata()
+    assert.deepEqual([converted.format, converted.width, converted.height], ['png', 640, 200])
+    assert.equal(service.ocrStatusOf(service.getItem(small.id)), 'empty')
+    assert.equal(service.ocrStatusOf(service.getItem(broken.id)), 'failed')
+  })
+})
+
 test('N02 the queue dedupes ids, caps its length and runs one OCR at a time', async () => {
   await withTempDirectory(async (directory) => {
     const store = new MemoryStore()
@@ -567,12 +641,12 @@ test('N02 wiring: the indexer is created once, attached to both paths and needs 
   const ipcIndex = read(path.join('main', 'ipc', 'index.js'))
   assert.match(ipcIndex, /const \{ createHistoryOcrIndexer \} = require\('\.\.\/services\/history-ocr-indexer'\)/)
   assert.match(ipcIndex, /const historyOcrIndexer = createHistoryOcrIndexer\(\{/)
-  assert.match(ipcIndex, /getHistoryService,\n\s+nativeImage,\n\s+log/)
+  assert.match(ipcIndex, /getHistoryService,\n\s+measurePreparation: \(prepare\) => performanceMonitor\.measure\('history\.ocr\.prepare', prepare\)/)
   assert.match(ipcIndex, /captureDomain\.attachHistoryOcrIndexer\(historyOcrIndexer\)/)
   assert.match(ipcIndex, /service\.attachOcrIndexer\(ocrIndexer\)/)
   assert.match(ipcIndex, /app\.once\('will-quit', \(\) => historyOcrIndexer\.dispose\(\)\)/)
   assert.match(ipcIndex, /ocrIndexer: historyOcrIndexer/)
-  assert.match(ipcIndex, /ocrController\.ocr\(null, \{ imageBuffer, \.\.\.options \}\)/)
+  assert.match(ipcIndex, /ocrController\.indexHistory\(imageBuffer, options\)/)
   // main.js is frozen by H05: the assembly must not have needed it.
   assert.doesNotMatch(read('main.js'), /historyOcrIndexer|history-ocr-indexer|attachHistoryOcrIndexer/)
 
