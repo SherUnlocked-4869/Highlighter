@@ -71,11 +71,9 @@ function createSettingsEffects(deps) {
       id: 'plugins.ocr.off',
       when: (patch) => patch.plugins?.ocr === false,
       run: () => {
-        const service = ocrServiceRef.get()
-        if (service) {
-          service.stop()
-          ocrServiceRef.set(null)
-        }
+        // Retain the stopped service so a rapid re-enable, migration or quit
+        // can await the same model-handle and child-process cleanup.
+        ocrServiceRef.get()?.stop({ clearCaches: true })
       }
     },
     {

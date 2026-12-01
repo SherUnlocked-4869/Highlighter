@@ -8,12 +8,16 @@ function createHarness() {
   const record = (name) => (...args) => { calls.push({ name, args }) }
   const ocr = {
     stopped: false,
+    stopOptions: null,
     stopIdleCalls: 0,
     idleTimeouts: [],
-    stop() { this.stopped = true },
+    stop(options) { this.stopped = true; this.stopOptions = options },
     stopIfIdle() { this.stopIdleCalls += 1; this.stop(); return true },
+    async ensureStarted() { calls.push({ name: 'ocrHotStart', args: [] }) },
     setIdleTimeoutMs(value) { this.idleTimeouts.push(value) }
   }
+  let currentOcr = ocr
+  const ocrServiceRef = { get: () => currentOcr, set: (value) => { currentOcr = value } }
   const domain = createSettingsEffects({
     app: { setLoginItemSettings: record('login') },
     registerShortcuts: record('shortcuts'),
@@ -27,11 +31,8 @@ function createHarness() {
       setChannel: record('channel'),
       setAutoCheckEnabled: record('autoCheck')
     }),
-    ocrServiceRef: {
-      get: () => ocr.stopped ? null : ocr,
-      set: (value) => { if (value === null) ocr.stop() }
-    },
-    getOcrService: () => ({ ensureStarted: async () => { calls.push({ name: 'ocrHotStart', args: [] }) } }),
+    ocrServiceRef,
+    getOcrService: () => ocrServiceRef.get(),
     broadcastActionAppearance: record('appearance'),
     searchDomain: { notifySettingsChanged: record('search') },
     selectionHookServiceRef: {
@@ -39,7 +40,7 @@ function createHarness() {
     },
     log: record('log')
   })
-  return { domain, calls, ocr }
+  return { domain, calls, ocr, ocrServiceRef }
 }
 
 test('settings update effects are field-gated and ordered', () => {
@@ -113,6 +114,10 @@ test('OCR disable stops the sidecar and enable hot-starts only when configured',
   const off = createHarness()
   off.domain.applyUpdate({ plugins: { ocr: false } }, { system: {}, selectionToolbar: {}, ocr: {} })
   assert.equal(off.ocr.stopped, true)
+  assert.deepEqual(off.ocr.stopOptions, { clearCaches: true })
+  assert.equal(off.ocrServiceRef.get(), off.ocr, 'migration and shutdown can still await the stopped service')
+  off.domain.applyUpdate({ plugins: { ocr: true } }, { system: {}, selectionToolbar: {}, ocr: { hotStart: true } })
+  assert.deepEqual(off.calls.map((c) => c.name), ['ocrHotStart'])
 
   const hot = createHarness()
   hot.domain.applyUpdate({ plugins: { ocr: true } }, { system: {}, selectionToolbar: {}, ocr: { hotStart: true } })

@@ -9,6 +9,61 @@ const MODEL_FILES = [
   'ch_ppocr_mobile_v2.0_cls_mobile.onnx',
   'ch_PP-OCRv4_rec_mobile.onnx'
 ]
+const MODEL_READ_CHUNK_BYTES = 256 * 1024
+const SIDECAR_SHUTDOWN_GRACE_MS = 1000
+const SIDECAR_EXIT_CONFIRM_MS = 250
+
+function fileIdentity(stat) {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':')
+}
+
+function modelFileChanged(filePath) {
+  return Object.assign(new Error(`校验期间 OCR 模型文件已更改，请重试：${path.basename(filePath)}`), {
+    code: 'OCR_MODEL_CHANGED'
+  })
+}
+
+function stoppedError() {
+  return Object.assign(new Error('OCR 引擎已停止'), { code: 'OCR_STOPPED' })
+}
+
+async function readFileStat(filePath, signal) {
+  signal?.throwIfAborted()
+  try {
+    const stat = await fs.promises.stat(filePath)
+    signal?.throwIfAborted()
+    return stat
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
+    throw error
+  }
+}
+
+async function hashModelFile(filePath, stat, buffer, signal) {
+  const identity = fileIdentity(stat)
+  const file = await fs.promises.open(filePath, 'r').catch((error) => {
+    if (error.code === 'ENOENT') throw modelFileChanged(filePath)
+    throw error
+  })
+  try {
+    signal?.throwIfAborted()
+    if (fileIdentity(await file.stat()) !== identity) throw modelFileChanged(filePath)
+    const hash = crypto.createHash('sha256')
+    let offset = 0
+    while (offset < stat.size) {
+      signal?.throwIfAborted()
+      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, stat.size - offset), offset)
+      signal?.throwIfAborted()
+      if (bytesRead === 0) throw modelFileChanged(filePath)
+      hash.update(buffer.subarray(0, bytesRead))
+      offset += bytesRead
+    }
+    if (fileIdentity(await file.stat()) !== identity) throw modelFileChanged(filePath)
+    return hash.digest('hex')
+  } finally {
+    await file.close()
+  }
+}
 
 // DEV-06: optional stdin binary image frames. The legacy newline JSON protocol
 // that writes a temporary PNG and sends `imagePath` stays fully supported: it is
@@ -64,7 +119,8 @@ class OcrService {
     this.modelDir = options.modelDir
     this.log = options.log || (() => {})
     this.process = null
-    this.startPromise = null
+    this.retiringProcess = null
+    this.startTask = null
     this.ready = false
     this.stdoutBuffer = ''
     this.stdoutDecoder = new StringDecoder('utf8')
@@ -115,39 +171,76 @@ class OcrService {
     }
   }
 
-  validateFiles() {
-    if (!fs.existsSync(this.sidecarPath)) {
-      throw new Error(`OCR 组件不存在：${this.sidecarPath}`)
+  async validateFiles(signal) {
+    const checkedFiles = new Map()
+    const statFile = async (filePath) => {
+      const stat = await readFileStat(filePath, signal)
+      if (stat) checkedFiles.set(filePath, stat)
+      return stat
     }
-    const missing = MODEL_FILES.filter((name) => !fs.existsSync(path.join(this.modelDir, name)))
+
+    if (!await statFile(this.sidecarPath)) throw new Error(`OCR 组件不存在：${this.sidecarPath}`)
+    const missing = []
+    for (const name of MODEL_FILES) {
+      if (!await statFile(path.join(this.modelDir, name))) missing.push(name)
+    }
     if (missing.length) throw new Error(`OCR 模型不完整：${missing.join('、')}`)
     const runtimePath = path.join(path.dirname(this.sidecarPath), 'onnxruntime.dll')
-    if (!fs.existsSync(runtimePath)) throw new Error(`ONNX Runtime 不存在：${runtimePath}`)
+    if (!await statFile(runtimePath)) throw new Error(`ONNX Runtime 不存在：${runtimePath}`)
     const manifestPath = path.join(this.modelDir, 'model.json')
-    if (!fs.existsSync(manifestPath)) throw new Error('OCR 模型清单不存在')
-    let manifest
+    if (!await statFile(manifestPath)) throw new Error('OCR 模型清单不存在')
+    let files
     try {
-      manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+      const manifestText = await fs.promises.readFile(manifestPath, { encoding: 'utf8', signal })
+      files = JSON.parse(manifestText)?.files
+      if (!files || typeof files !== 'object' || Array.isArray(files)) throw new Error('缺少文件列表')
+      files = Object.values(files)
+      const byName = new Map(files.map((item) => [item?.name, item]))
+      if (files.some((item) => typeof item?.name !== 'string' || !item.name)
+        || byName.size !== files.length
+        || MODEL_FILES.some((name) => !byName.has(name))) throw new Error('模型文件列表不完整')
+      for (const name of MODEL_FILES) {
+        const { size, sha256 } = byName.get(name)
+        if (!Number.isSafeInteger(size) || size <= 0 || typeof sha256 !== 'string' || !/^[a-f\d]{64}$/i.test(sha256)) {
+          throw new Error(`模型文件缺少有效的大小或 SHA-256：${name}`)
+        }
+      }
     } catch (error) {
+      signal?.throwIfAborted()
+      if (error.code === 'ENOENT') throw modelFileChanged(manifestPath)
       throw new Error(`OCR 模型清单无效：${error.message}`)
     }
-    for (const item of Object.values(manifest.files || {})) {
-      const filePath = path.join(this.modelDir, item.name || '')
-      const stat = fs.statSync(filePath)
+
+    const validated = new Map()
+    let buffer
+    for (const item of files) {
+      const filePath = path.join(this.modelDir, item.name)
+      const stat = checkedFiles.get(filePath) ?? await statFile(filePath)
+      if (!stat) throw new Error(`OCR 模型不完整：${item.name}`)
       if (Number(item.size) && stat.size !== Number(item.size)) throw new Error(`OCR 模型大小异常：${item.name}`)
-      if (item.sha256) {
-        // Hashing all ~16 MB of models on every sidecar start blocks the main
-        // process; the sidecar is idle-stopped after 30s, so this repeated for
-        // every capture burst. Existence and size checks above still run every
-        // time — only the expensive digest is memoized against file identity.
-        const key = `${filePath}\u0000${stat.size}\u0000${stat.mtimeMs}\u0000${stat.ino ?? ''}`
-        const expected = String(item.sha256).toLowerCase()
-        if (this.validatedModelHashes.get(key) === expected) continue
-        const actual = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
-        if (actual !== expected) throw new Error(`OCR 模型校验失败：${item.name}`)
-        this.validatedModelHashes.set(key, expected)
+      if (!item.sha256) continue
+
+      const identity = fileIdentity(stat)
+      const expected = String(item.sha256).toLowerCase()
+      const cached = this.validatedModelHashes.get(filePath)
+      if (cached?.identity === identity && cached.digest === expected) {
+        validated.set(filePath, cached)
+        continue
       }
+      buffer ??= Buffer.allocUnsafe(MODEL_READ_CHUNK_BYTES)
+      const digest = await hashModelFile(filePath, stat, buffer, signal)
+      if (digest !== expected) throw new Error(`OCR 模型校验失败：${item.name}`)
+      validated.set(filePath, { identity, digest })
     }
+
+    // Recheck the paths as well as their open handles. A rename can replace a
+    // path while its original file remains readable, or between two models.
+    for (const [filePath, original] of checkedFiles) {
+      const current = await readFileStat(filePath, signal)
+      if (!current || fileIdentity(current) !== fileIdentity(original)) throw modelFileChanged(filePath)
+    }
+    signal?.throwIfAborted()
+    this.validatedModelHashes = validated
   }
 
   // "Busy" means a started sidecar must not be reclaimed: a request is either
@@ -187,13 +280,18 @@ class OcrService {
       this.armIdleStopIfIdle()
       return
     }
-    if (this.startPromise) return this.startPromise
-    this.startPromise = this.start()
-    try {
-      await this.startPromise
-    } finally {
-      this.startPromise = null
-    }
+    const previous = this.startTask
+    if (previous && !previous.controller.signal.aborted) return previous.promise
+    const controller = new AbortController()
+    const task = { controller, promise: null }
+    // A restarted service waits for cancellation to finish closing any open
+    // model file before beginning the next validation.
+    task.promise = this.start(controller.signal, previous?.promise).finally(() => {
+      if (this.startTask === task) this.startTask = null
+    })
+    this.startTask = task
+    await task.promise
+    controller.signal.throwIfAborted()
     // A hot start that never recognizes is exactly the leak this timer closes:
     // the previous implementation only armed the timer from recognize().
     this.armIdleStopIfIdle()
@@ -219,11 +317,20 @@ class OcrService {
       : FRAME_BODY_LIMIT
   }
 
-  start() {
+  async start(signal, previous) {
+    if (previous) await previous.catch(() => {})
+    const retiring = this.retiringProcess
+    if (retiring) {
+      await retiring.promise
+      signal.throwIfAborted()
+      if (this.retiringProcess === retiring) throw new Error('OCR 引擎尚未退出，请重试')
+    }
+    signal.throwIfAborted()
     const validationStarted = Date.now()
-    this.validateFiles()
+    await this.validateFiles(signal)
     const validationMs = Date.now() - validationStarted
     if (validationMs >= 5) this.log('OCR model validation', `${validationMs}ms`)
+    signal.throwIfAborted()
     this.stopping = false
     this.ready = false
     this.imageTransfer = null
@@ -250,18 +357,21 @@ class OcrService {
       }
       let settled = false
       const startupTimer = setTimeout(() => {
-        if (settled) return
-        settled = true
-        child.kill()
-        reject(new Error('OCR 引擎启动超时'))
+        const error = new Error('OCR 引擎启动超时')
+        failStart(error)
+        this.handleExit(child, error)
+        this.retireProcess(child, false)
       }, 60000)
 
       const failStart = (error) => {
         if (settled) return
         settled = true
         clearTimeout(startupTimer)
+        signal.removeEventListener('abort', cancelStart)
         reject(error)
       }
+      const cancelStart = () => failStart(signal.reason)
+      signal.addEventListener('abort', cancelStart, { once: true })
 
       child.stdout.on('data', (chunk) => {
         // A discarded process can still flush a line or a half-written chunk
@@ -272,6 +382,7 @@ class OcrService {
           if (message.type !== 'ready' || settled) return
           settled = true
           clearTimeout(startupTimer)
+          signal.removeEventListener('abort', cancelStart)
           this.handleReadyMessage(message)
           this.ready = true
           this.log('OCR ready', message.model, `${message.initDurationMs || 0}ms`, this.imageTransfer || 'json-lines')
@@ -498,7 +609,6 @@ class OcrService {
     // Invalidate queued frame writes before they run; they were addressed to
     // this child's stdin and must never reach the replacement process.
     this.generation += 1
-    try { child.kill() } catch {}
     this.process = null
     this.ready = false
     this.imageTransfer = null
@@ -512,7 +622,43 @@ class OcrService {
     }
     this.pending.clear()
     this.writingFrames.clear()
+    this.retireProcess(child, false)
     return true
+  }
+
+  retireProcess(child, graceful) {
+    if (!child || child.exitCode != null || child.signalCode != null) return
+    const force = () => {
+      try { if (!child.killed) child.kill() } catch {}
+    }
+    const shutdown = () => {
+      try { child.stdin.write(`${JSON.stringify({ action: 'shutdown' })}\n`) } catch {}
+    }
+    // A failed spawn has no OS process to await. Keep the same shutdown signal
+    // for the stream-only children used by unit tests.
+    if (!child.pid) {
+      if (graceful) shutdown()
+      else force()
+      return
+    }
+
+    let resolve
+    const retiring = { promise: new Promise((done) => { resolve = done }) }
+    this.retiringProcess = retiring
+    const graceMs = graceful ? SIDECAR_SHUTDOWN_GRACE_MS : 0
+    const graceTimer = graceful ? setTimeout(force, graceMs) : null
+    const confirmation = setTimeout(() => {
+      this.log('OCR sidecar exit could not be confirmed', child.pid)
+      resolve()
+    }, graceMs + SIDECAR_EXIT_CONFIRM_MS)
+    child.once('exit', () => {
+      clearTimeout(graceTimer)
+      clearTimeout(confirmation)
+      if (this.retiringProcess === retiring) this.retiringProcess = null
+      resolve()
+    })
+    if (graceful) shutdown()
+    else force()
   }
 
   requestFrame(payload, imageBuffer, timeoutMs = 120000) {
@@ -606,10 +752,12 @@ class OcrService {
     }
     // Legacy sidecar (no negotiated capability): keep the temp-file protocol and
     // its cleanup contract for both success and failure.
+    const generation = this.generation
     await fs.promises.mkdir(this.tempDir, { recursive: true })
     const imagePath = path.join(this.tempDir, `${crypto.randomUUID()}.png`)
     await fs.promises.writeFile(imagePath, imageBuffer)
     try {
+      if (this.generation !== generation) throw stoppedError()
       return await this.request({
         action: 'recognize',
         imagePath,
@@ -620,31 +768,35 @@ class OcrService {
     }
   }
 
-  stop() {
+  stop({ clearCaches = false } = {}) {
     this.clearIdleTimer()
     this.stopping = true
+    const startTask = this.startTask
+    const error = stoppedError()
+    startTask?.controller.abort(error)
     // Reject in-flight requests immediately instead of leaving them to the
     // per-request 120 s timeout: migration and quit paths await these promises,
     // and the old behaviour let a stop() (process=null) hide the exit event
     // behind the handleExit guard, freezing the caller for two minutes.
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer)
-      const error = new Error('OCR 引擎已停止')
-      error.code = 'OCR_STOPPED'
       pending.reject(error)
     }
     this.pending.clear()
     this.writingFrames.clear()
-    if (this.process && !this.process.killed) {
-      try { this.process.stdin.write(`${JSON.stringify({ action: 'shutdown' })}\n`) } catch {}
-      const child = this.process
-      setTimeout(() => { if (!child.killed) child.kill() }, 1000).unref()
+    if (clearCaches) {
+      this.resultCache.clear()
+      this.validatedModelHashes.clear()
     }
+    const child = this.process
     this.process = null
     this.ready = false
     // Frames still queued for the stopped sidecar are cancelled by the
     // generation check instead of being written after shutdown.
     this.generation += 1
+    this.retireProcess(child, true)
+    const retiring = this.retiringProcess
+    if (startTask || retiring) return Promise.allSettled([startTask?.promise, retiring?.promise])
   }
 }
 

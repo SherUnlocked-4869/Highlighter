@@ -136,8 +136,7 @@ let historyService = null, captureDocumentService = null
 let diagnosticsService = null
 let updateDomain = null
 let sessionExitRecorded = false
-// R1 (plan §5.2 exit safety): one-shot guard for the bounded recording shutdown awaited below.
-let recordingShutdownComplete = false
+let backgroundShutdown = 'idle'
 let proxyBridgeController = null
 // Feature A/B singletons. Both are created after the settings store exists (they read settings) and
 // are read lazily by the domains through the accessors below, so a capture window created during
@@ -236,6 +235,7 @@ function shouldFilterApp(programName) {
 }
 
 function getOcrService() {
+  if (backgroundShutdown !== 'idle') throw new Error('OCR 引擎正在退出')
   if (dataRootMigrationInProgress) throw new Error('数据目录正在迁移，请稍候')
   if (ocrService) return ocrService
   const resourceRoot = app.isPackaged ? process.resourcesPath : __dirname
@@ -1177,23 +1177,22 @@ else {
       clipboardDomain.dispose().catch((error) => log('Clipboard shutdown failed:', error.code || 'SHUTDOWN_FAILED')).finally(() => app.quit())
       return
     }
-    // R1 (plan §5.2 exit safety): the recording shutdown is AWAITED but bounded. It flushes the
-    // throttled project checkpoint and reaps export children, so quitting immediately can cut both
-    // off; the 3s cap keeps a wedged child from hanging the app. The second before-quit pass runs
-    // the remaining dispositions below.
-    if (!recordingShutdownComplete) {
+    // Flush the recording checkpoint within its shutdown budget and close any OCR model file.
+    if (backgroundShutdown !== 'complete') {
       event.preventDefault()
-      recordingShutdownComplete = true
-      recordDomain.shutdown({ timeoutMs: 3000 })
+      if (backgroundShutdown === 'pending') return
+      backgroundShutdown = 'pending'
+      const recordingStopped = recordDomain.shutdown({ timeoutMs: 3000 })
         .catch((error) => log('Recording shutdown failed:', error.message))
-        .finally(() => {
-          recordingService = null
-          app.quit()
-        })
+      Promise.allSettled([recordingStopped, ocrService?.stop()]).then(() => {
+        recordingService = null
+        ocrService = null
+        backgroundShutdown = 'complete'
+        app.quit()
+      })
       return
     }
     longCaptureDomain.closeLongCapture()
-    if (ocrService) { ocrService.stop(); ocrService = null }
     everythingRef.stop()
     selectionDomain.disposeSelectionHook()
     if (proxyBridgeController) { proxyBridgeController.dispose(); proxyBridgeController = null }

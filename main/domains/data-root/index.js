@@ -51,8 +51,8 @@ function createDataRootDomain(deps) {
     const activeOcrService = ocrServiceRef.get()
     if (activeOcrService) {
       const inFlight = [...activeOcrService.inFlight.values()]
-      activeOcrService.stop()
-      await Promise.allSettled(inFlight)
+      const startupStopped = activeOcrService.stop()
+      await Promise.allSettled([...inFlight, startupStopped])
       if (ocrServiceRef.get() === activeOcrService) ocrServiceRef.set(null)
     }
 

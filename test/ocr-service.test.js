@@ -206,7 +206,7 @@ test('an old sidecar exit cannot clear a replacement process', () => {
   assert.equal(service.ready, true)
 })
 
-test('validates the OCR runtime, model manifest, sizes, and hashes', async (t) => {
+async function createModelFixture(t, firstModel = Buffer.from('model-0')) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'highlighter-ocr-files-'))
   t.after(() => fsp.rm(root, { recursive: true, force: true }))
   const sidecarPath = path.join(root, 'HighlighterOcrSidecar.exe')
@@ -217,7 +217,7 @@ test('validates the OCR runtime, model manifest, sizes, and hashes', async (t) =
   await fsp.writeFile(runtimePath, 'runtime')
   const files = {}
   for (const [index, name] of MODEL_FILES.entries()) {
-    const content = Buffer.from(`model-${index}`)
+    const content = index === 0 ? firstModel : Buffer.from(`model-${index}`)
     await fsp.writeFile(path.join(modelDir, name), content)
     files[name] = {
       name,
@@ -227,60 +227,41 @@ test('validates the OCR runtime, model manifest, sizes, and hashes', async (t) =
   }
   await fsp.writeFile(path.join(modelDir, 'model.json'), JSON.stringify({ files }))
   const service = new OcrService({ sidecarPath, modelDir, tempDir: path.join(root, 'temp') })
+  return { service, modelDir, runtimePath }
+}
 
+test('validates the OCR runtime, model manifest, sizes, and hashes', async (t) => {
+  const { service, modelDir, runtimePath } = await createModelFixture(t)
   assert.deepEqual(service.getStatus().missingFiles, [])
   assert.equal(service.getStatus().available, true)
-  assert.doesNotThrow(() => service.validateFiles())
+  await service.validateFiles()
 
   await fsp.writeFile(path.join(modelDir, MODEL_FILES[0]), 'tampered')
-  assert.throws(() => service.validateFiles(), /大小异常|校验失败/)
+  await assert.rejects(service.validateFiles(), /大小异常/)
   await fsp.rm(runtimePath)
   assert.ok(service.getStatus().missingFiles.includes('onnxruntime.dll'))
+  await assert.rejects(service.validateFiles(), /ONNX Runtime 不存在/)
 })
 
 test('caches model digests by file identity so restarts skip re-hashing', async (t) => {
-  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'highlighter-ocr-cache-'))
-  t.after(() => fsp.rm(root, { recursive: true, force: true }))
-  const sidecarPath = path.join(root, 'HighlighterOcrSidecar.exe')
-  const modelDir = path.join(root, 'models')
-  await fsp.mkdir(modelDir)
-  await fsp.writeFile(sidecarPath, 'sidecar')
-  await fsp.writeFile(path.join(root, 'onnxruntime.dll'), 'runtime')
-  const files = {}
-  for (const [index, name] of MODEL_FILES.entries()) {
-    const content = Buffer.from(`model-${index}`)
-    await fsp.writeFile(path.join(modelDir, name), content)
-    files[name] = {
-      name,
-      size: content.length,
-      sha256: crypto.createHash('sha256').update(content).digest('hex')
-    }
-  }
-  await fsp.writeFile(path.join(modelDir, 'model.json'), JSON.stringify({ files }))
-  const service = new OcrService({ sidecarPath, modelDir, tempDir: path.join(root, 'temp') })
-
-  const hashCalls = []
-  const realCreateHash = crypto.createHash
-  crypto.createHash = (algorithm) => {
-    hashCalls.push(algorithm)
-    return realCreateHash(algorithm)
-  }
-  t.after(() => { crypto.createHash = realCreateHash })
-  try {
-    service.validateFiles()
-    const firstPass = hashCalls.length
-    assert.equal(firstPass, MODEL_FILES.length, 'first validation hashes every model')
-
-    service.validateFiles()
-    assert.equal(hashCalls.length, firstPass, 'second validation reuses cached digests')
-  } finally {
-    crypto.createHash = realCreateHash
-  }
+  const { service, modelDir } = await createModelFixture(t)
+  const open = t.mock.method(fsp, 'open')
+  await service.validateFiles()
+  assert.equal(open.mock.callCount(), MODEL_FILES.length, 'first validation hashes every model')
+  await service.validateFiles()
+  assert.equal(open.mock.callCount(), MODEL_FILES.length, 'second validation reuses cached digests')
 
   // A same-size rewrite changes identity, so the digest must be recomputed and
   // the tampered file must still be rejected.
-  await fsp.writeFile(path.join(modelDir, MODEL_FILES[0]), Buffer.from('model-X'))
-  assert.throws(() => service.validateFiles(), /校验失败/)
+  const modelPath = path.join(modelDir, MODEL_FILES[0])
+  await fsp.writeFile(modelPath, Buffer.from('model-X'))
+  const changedTime = new Date(Date.now() - 5000)
+  await fsp.utimes(modelPath, changedTime, changedTime)
+  await assert.rejects(service.validateFiles(), /校验失败/)
+  await fsp.writeFile(modelPath, Buffer.from('model-0'))
+  await fsp.utimes(modelPath, changedTime, changedTime)
+  await service.validateFiles()
+  assert.equal(service.validatedModelHashes.size, MODEL_FILES.length, 'a new identity replaces the previous entry for its path')
 })
 
 test('reports missing and malformed OCR model components', async (t) => {
@@ -291,15 +272,48 @@ test('reports missing and malformed OCR model components', async (t) => {
     modelDir: path.join(root, 'models'),
     tempDir: path.join(root, 'temp')
   })
-  assert.throws(() => service.validateFiles(), /OCR 组件不存在/)
+  await assert.rejects(service.validateFiles(), /OCR 组件不存在/)
   await fsp.writeFile(service.sidecarPath, 'sidecar')
   await fsp.mkdir(service.modelDir)
-  assert.throws(() => service.validateFiles(), /OCR 模型不完整/)
+  await assert.rejects(service.validateFiles(), /OCR 模型不完整/)
   for (const name of MODEL_FILES) await fsp.writeFile(path.join(service.modelDir, name), name)
   await fsp.writeFile(path.join(root, 'onnxruntime.dll'), 'runtime')
-  assert.throws(() => service.validateFiles(), /模型清单不存在/)
-  await fsp.writeFile(path.join(service.modelDir, 'model.json'), '{invalid')
-  assert.throws(() => service.validateFiles(), /模型清单无效/)
+  await assert.rejects(service.validateFiles(), /模型清单不存在/)
+  const manifestPath = path.join(service.modelDir, 'model.json')
+  for (const invalid of ['{invalid', 'null', '{"files": {}}']) {
+    await fsp.writeFile(manifestPath, invalid)
+    await assert.rejects(service.validateFiles(), /模型清单无效/)
+  }
+})
+
+test('requires sizes and digests for the bundled model manifest', async (t) => {
+  const { service, modelDir } = await createModelFixture(t)
+  const manifestPath = path.join(modelDir, 'model.json')
+  const manifest = JSON.parse(await fsp.readFile(manifestPath, 'utf8'))
+  for (const field of ['size', 'sha256']) {
+    const incomplete = structuredClone(manifest)
+    delete incomplete.files[MODEL_FILES[0]][field]
+    await fsp.writeFile(manifestPath, JSON.stringify(incomplete))
+    await assert.rejects(service.validateFiles(), /模型清单无效.*大小或 SHA-256/)
+  }
+})
+
+test('rejects a model whose path changed after its digest was checked', async (t) => {
+  const { service, modelDir } = await createModelFixture(t)
+  const firstModelPath = path.join(modelDir, MODEL_FILES[0])
+  const secondModelPath = path.join(modelDir, MODEL_FILES[1])
+  const open = fsp.open
+  t.mock.method(fsp, 'open', async (filePath, ...args) => {
+    if (filePath === secondModelPath) {
+      await fsp.writeFile(firstModelPath, 'model-X')
+      const changedTime = new Date(Date.now() - 5000)
+      await fsp.utimes(firstModelPath, changedTime, changedTime)
+    }
+    return open(filePath, ...args)
+  })
+
+  await assert.rejects(service.validateFiles(), { code: 'OCR_MODEL_CHANGED' })
+  assert.equal(service.validatedModelHashes.size, 0)
 })
 
 test('parses split sidecar messages and settles pending requests', async () => {
@@ -386,7 +400,7 @@ test('shares startup work and shuts down an active sidecar', async () => {
   assert.equal(starts, 1)
   startup.resolve()
   await Promise.all([first, second])
-  assert.equal(service.startPromise, null)
+  assert.equal(service.startTask, null)
 
   const writes = []
   const child = {
@@ -400,6 +414,153 @@ test('shares startup work and shuts down an active sidecar', async () => {
   assert.match(writes[0], /"action":"shutdown"/)
   assert.equal(service.process, null)
   assert.equal(service.ready, false)
+})
+
+test('prewarm and recognition share validation and the same sidecar', async (t) => {
+  const service = createService(0)
+  const validation = deferred()
+  const validate = t.mock.method(service, 'validateFiles', () => validation.promise)
+  const child = createFakeGenerationChild()
+  const spawnSidecar = t.mock.method(service, 'spawnSidecar', () => {
+    queueMicrotask(() => child.stdout.emit('data', Buffer.from('{"type":"ready","protocol":{"imageTransfer":"stdin-frame-v1"}}\n')))
+    return child
+  })
+  t.mock.method(service, 'requestFrame', async () => ({ text: 'recognized' }))
+  t.after(() => service.stop())
+
+  const prewarm = service.ensureStarted()
+  const recognition = service.recognize(Buffer.from('image'))
+  assert.equal(validate.mock.callCount(), 1)
+  assert.equal(spawnSidecar.mock.callCount(), 0, 'the model must pass validation before any spawn')
+  assert.equal(service.stopIfIdle(), false, 'disabling prewarm leaves the accepted recognition running')
+  validation.resolve()
+  await prewarm
+  assert.deepEqual(await recognition, { text: 'recognized' })
+  assert.equal(spawnSidecar.mock.callCount(), 1)
+})
+
+test('stopping during a model read closes the handle before restarting', async (t) => {
+  const chunkBytes = 256 * 1024
+  const { service } = await createModelFixture(t, Buffer.alloc(chunkBytes * 2 + 1, 7))
+  const reading = deferred()
+  const resume = deferred()
+  const readLengths = []
+  const open = fsp.open
+  let openHandles = 0
+  let peakHandles = 0
+  let opened = 0
+  let closed = 0
+  t.mock.method(fsp, 'open', async (...args) => {
+    const file = await open(...args)
+    opened++
+    openHandles++
+    peakHandles = Math.max(peakHandles, openHandles)
+    return {
+      stat: () => file.stat(),
+      async read(buffer, offset, length, position) {
+        readLengths.push(length)
+        if (readLengths.length === 1) {
+          reading.resolve()
+          await resume.promise
+        }
+        return file.read(buffer, offset, length, position)
+      },
+      async close() {
+        await file.close()
+        closed++
+        openHandles--
+      }
+    }
+  })
+  const child = createFakeGenerationChild()
+  const spawnSidecar = t.mock.method(service, 'spawnSidecar', () => {
+    queueMicrotask(() => child.stdout.emit('data', Buffer.from('{"type":"ready"}\n')))
+    return child
+  })
+  t.after(() => service.stop())
+
+  const stopped = assert.rejects(service.ensureStarted(), { code: 'OCR_STOPPED' })
+  await reading.promise
+  const drained = service.stop()
+  const restarted = service.ensureStarted()
+  try {
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(opened, 1)
+    assert.equal(spawnSidecar.mock.callCount(), 0)
+  } finally {
+    resume.resolve()
+  }
+  await Promise.all([stopped, drained, restarted])
+  assert.equal(spawnSidecar.mock.callCount(), 1)
+  assert.equal(peakHandles, 1)
+  assert.equal(opened, closed)
+  assert.deepEqual(readLengths, [chunkBytes, chunkBytes, chunkBytes, 1, 7, 7])
+  assert.equal(service.startTask, null)
+})
+
+test('startup can retry after the sidecar exits before the ready message', async (t) => {
+  const service = createService(0)
+  t.mock.method(service, 'validateFiles', async () => {})
+  const failedChild = createFakeGenerationChild()
+  const readyChild = createFakeGenerationChild()
+  let attempts = 0
+  t.mock.method(service, 'spawnSidecar', () => {
+    if (++attempts === 1) {
+      queueMicrotask(() => failedChild.emit('exit', 1))
+      return failedChild
+    }
+    queueMicrotask(() => readyChild.stdout.emit('data', Buffer.from('{"type":"ready"}\n')))
+    return readyChild
+  })
+  t.after(() => service.stop())
+
+  await assert.rejects(service.ensureStarted(), /异常退出/)
+  assert.equal(service.process, null)
+  await service.ensureStarted()
+  assert.equal(service.process, readyChild)
+  assert.equal(service.ready, true)
+})
+
+test('stop during a handshake waits for child exit before a replacement starts', async (t) => {
+  const service = createService(0)
+  const firstSpawned = deferred()
+  const retiring = createFakeGenerationChild()
+  retiring.pid = 12345
+  const replacement = createFakeGenerationChild()
+  t.mock.method(service, 'validateFiles', async () => {})
+  let spawns = 0
+  t.mock.method(service, 'spawnSidecar', () => {
+    if (++spawns === 1) {
+      firstSpawned.resolve()
+      return retiring
+    }
+    queueMicrotask(() => replacement.stdout.emit('data', Buffer.from('{"type":"ready"}\n')))
+    return replacement
+  })
+  t.after(() => service.stop())
+
+  const cancelled = assert.rejects(service.ensureStarted(), { code: 'OCR_STOPPED' })
+  await firstSpawned.promise
+  let stopResolved = false
+  service.resultCache.set('old-result', {})
+  service.validatedModelHashes.set('old-model', {})
+  const stopped = service.stop({ clearCaches: true }).then(() => { stopResolved = true })
+  const restarted = service.ensureStarted()
+  try {
+    retiring.stdout.emit('data', Buffer.from('{"type":"ready"}\n'))
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(service.ready, false)
+    assert.equal(spawns, 1)
+    assert.equal(stopResolved, false)
+    assert.equal(service.resultCache.size, 0)
+    assert.equal(service.validatedModelHashes.size, 0)
+  } finally {
+    retiring.emit('exit', 0)
+  }
+  await Promise.all([cancelled, stopped, restarted])
+  assert.equal(spawns, 2)
+  assert.equal(service.process, replacement)
+  assert.equal(service.retiringProcess, null)
 })
 
 // ===================== DEV-06: stdin binary image frames =====================
@@ -954,8 +1115,8 @@ test('DEV-06 a stdin error after a legacy JSON-line write callback is handled on
   child.kill = () => { killCount += 1; child.killed = true }
   t.after(() => service.stop())
 
-  const started = service.start()
-  child.stdout.emit('data', Buffer.from('{"type":"ready"}\n'))
+  const started = service.ensureStarted()
+  queueMicrotask(() => child.stdout.emit('data', Buffer.from('{"type":"ready"}\n')))
   await started
   assert.equal(service.ready, true)
 
