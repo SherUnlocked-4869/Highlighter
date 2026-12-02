@@ -77,6 +77,7 @@ function createHistoryFacade({ getHistoryService: resolveHistoryService, perform
       filtered: !!(filter?.query || filter?.source || filter?.tag)
     }),
     getThumbnail: (id) => getHistoryService().getThumbnail(id),
+    getThumbnails: (items) => getHistoryService().getThumbnails(items),
     listSources: () => performanceMonitor.measure('history.sources', () => getHistoryService().listSources()),
     stats: (options) => performanceMonitor.measure('history.stats', () => getHistoryService().stats(options)),
     getItem: (id) => getHistoryService().getItem(id),

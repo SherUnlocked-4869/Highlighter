@@ -16,6 +16,9 @@ test('history IPC registers query, batch management, and file actions', async ()
   const historyService = {
     list: (filter) => [filter],
     getThumbnail: (id) => `thumbnail:${id}`,
+    getThumbnails: async (items) => items.map((item) => ({
+      ...item, dataUrl: `thumbnail:${item.id}`, status: 'ok'
+    })),
     listSources: () => ['capture'],
     stats: () => ({ totalCount: 1 }),
     delete: () => true,
@@ -50,7 +53,12 @@ test('history IPC registers query, batch management, and file actions', async ()
     'history:export-pdf'
   ])
   assert.deepEqual(ipcMain.handlers.get('history:list')(null, { query: 'test' }), [{ query: 'test' }])
-  assert.equal(ipcMain.handlers.get('history:thumbnail')(null, '1'), 'thumbnail:1')
+  const thumbnail = ipcMain.handlers.get('history:thumbnail')
+  assert.equal(thumbnail(null, '1'), 'thumbnail:1')
+  assert.deepEqual(await thumbnail(null, { items: [{ id: '1', revisionId: 'v3' }, { id: 'legacy', revisionId: '' }] }), [
+    { id: '1', revisionId: 'v3', dataUrl: 'thumbnail:1', status: 'ok' },
+    { id: 'legacy', revisionId: '', dataUrl: 'thumbnail:legacy', status: 'ok' }
+  ])
   assert.equal(ipcMain.handlers.get('history:copy')(null, '1'), 'copied')
   assert.equal(ipcMain.handlers.get('history:copy')(null, 'missing'), false)
   // The history page previews the original image inside the app, so there is no

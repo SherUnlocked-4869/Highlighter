@@ -156,10 +156,13 @@ test('the refresh keeps the thumbnail cache and the loaded page count', () => {
   // thumbnail. It has to outlive a render now.
   assert.doesNotMatch(history, /renderHistory\s*\([^)]*\)\s*\{[^}]*const thumbnailCache = new Map\(\)/)
   assert.match(history, /let historyThumbnailCache = new Map\(\)/)
-  // Plan §6.5.1: cache key is (documentId, headRevisionId) so a new version cannot
-  // be served the previous version's thumbnail.
-  assert.match(history, /function historyThumbnailKey\(item\)/)
-  assert.match(history, /return `\$\{historyDocumentId\(item\)\}::\$\{historyRevisionId\(item\)\}`/)
+  // Reuse cached bytes across metadata edits, but isolate revisions and source changes.
+  const { historyThumbnailKey } = evaluateHelperSet(['historyDocumentId', 'historyRevisionId', 'historyThumbnailKey'])
+  const item = { id: 'capture', headRevisionId: 'revision-1', filePath: 'first.png' }
+  const key = historyThumbnailKey(item)
+  assert.equal(key, historyThumbnailKey({ ...item, tags: ['edited'] }))
+  assert.notEqual(key, historyThumbnailKey({ ...item, revisionId: 'revision-2' }))
+  assert.notEqual(key, historyThumbnailKey({ ...item, filePath: 'second.png' }))
   assert.match(history, /imageElement\.dataset\.historyThumbnailKey \|\| documentId/)
   assert.match(history, /data-history-thumbnail-key=/)
   // Bounded cache: a long-lived Map otherwise grows with every revision browsed.

@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   executeFunction: (name, payload) => ipcRenderer.invoke('app:execute-function', { name, payload }),
   getHistory: (filter) => ipcRenderer.invoke('history:list', filter),
   getHistoryThumbnail: (id) => ipcRenderer.invoke('history:thumbnail', id),
+  getHistoryThumbnails: (items) => ipcRenderer.invoke('history:thumbnail', { items }),
   getHistorySources: () => ipcRenderer.invoke('history:sources'),
   getHistoryStats: () => ipcRenderer.invoke('history:stats'),
   getCachedHistoryStats: () => ipcRenderer.invoke('history:stats', { cached: true }),

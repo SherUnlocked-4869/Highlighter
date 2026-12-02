@@ -197,6 +197,257 @@ test('persists thumbnails on capture and lazily backfills legacy items', () => {
   })
 })
 
+async function thumbnailTestDirectory(t) {
+  const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'highlighter-history-thumbnails-'))
+  t.after(() => fs.promises.rm(directory, { recursive: true, force: true }))
+  return directory
+}
+
+function thumbnailReceipt(request, status, bytes) {
+  return {
+    ...request,
+    dataUrl: bytes ? 'data:image/png;base64,' + bytes.toString('base64') : '',
+    status
+  }
+}
+
+test('reads existing thumbnail batches with one index snapshot and at most four parallel reads', async (t) => {
+  const directory = await thumbnailTestDirectory(t)
+  const captures = Array.from({ length: 9 }, (_, index) => ({
+    id: `capture-${index}`,
+    ...(index === 0 ? { headRevisionId: 'head' } : {}),
+    thumbnailPath: path.join(directory, `${index}-thumb.png`)
+  }))
+  const bytes = captures.map((_, index) => Buffer.from([index, 0, 0xff, 0x80]))
+  for (const [index, item] of captures.entries()) fs.writeFileSync(item.thumbnailPath, bytes[index])
+  const store = new MemoryStore(captures)
+  const snapshot = t.mock.method(store, 'get')
+  const write = t.mock.method(store, 'set')
+  const originalRead = fs.promises.readFile
+  const fasterRead = Promise.withResolvers()
+  const finished = []
+  let active = 0
+  let peak = 0
+  const read = t.mock.method(fs.promises, 'readFile', async (...args) => {
+    peak = Math.max(peak, ++active)
+    try {
+      const output = await originalRead(...args)
+      if (args[0] === captures[0].thumbnailPath) await fasterRead.promise
+      finished.push(args[0])
+      if (args[0] !== captures[0].thumbnailPath) fasterRead.resolve()
+      return output
+    } finally {
+      active--
+    }
+  })
+  const service = createService(directory, captures, { store })
+
+  const order = [0, 8, 4, 5, 2, 7, 1, 3, 6, 0]
+  const requests = order.map((index) => ({ id: captures[index].id, revisionId: index === 0 ? 'head' : '' }))
+  const stale = { id: captures[0].id, revisionId: 'old-head' }
+  const missing = { id: 'deleted', revisionId: '' }
+  const results = await service.getThumbnails([...requests, stale, missing])
+
+  assert.equal(snapshot.mock.callCount(), 1)
+  assert.equal(write.mock.callCount(), 0)
+  assert.equal(read.mock.callCount(), captures.length, 'duplicate and stale requests do not reread the thumbnail')
+  assert.ok(peak >= 2 && peak <= 4, `observed ${peak} parallel reads`)
+  assert.notEqual(finished[0], captures[0].thumbnailPath)
+  assert.deepEqual(results, [
+    ...requests.map((request, index) => thumbnailReceipt(request, 'ok', bytes[order[index]])),
+    thumbnailReceipt(stale, 'stale'),
+    thumbnailReceipt(missing, 'missing')
+  ])
+})
+
+test('rejects malformed or oversized thumbnail batches before touching the index', async (t) => {
+  const directory = await thumbnailTestDirectory(t)
+  const store = new MemoryStore()
+  const snapshot = t.mock.method(store, 'get')
+  const service = createService(directory, [], { store })
+
+  assert.deepEqual(await service.getThumbnails([]), [])
+  for (const items of [null, { id: 'id', revisionId: '' }, [null], [{ id: {} }], [{ id: 'id', revisionId: {} }]]) {
+    await assert.rejects(async () => service.getThumbnails(items), TypeError)
+  }
+  await assert.rejects(async () => service.getThumbnails(Array.from({ length: 13 }, (_, index) => ({
+    id: `capture-${index}`, revisionId: ''
+  }))), RangeError)
+  assert.equal(snapshot.mock.callCount(), 0)
+})
+
+test('the thumbnail loader admits one waiting batch and snapshots it on start', async (t) => {
+  const directory = await thumbnailTestDirectory(t)
+  const entries = ['active', 'waiting'].map((id) => ({ id, thumbnailPath: path.join(directory, `${id}-thumb.png`) }))
+  for (const item of entries) fs.writeFileSync(item.thumbnailPath, item.id)
+  const store = new MemoryStore(entries)
+  const snapshot = t.mock.method(store, 'get')
+  const originalRead = fs.promises.readFile
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  t.mock.method(fs.promises, 'readFile', async (...args) => {
+    if (args[0] === entries[0].thumbnailPath) {
+      entered.resolve()
+      await release.promise
+    }
+    return originalRead(...args)
+  })
+  const service = createService(directory, entries, { store })
+  const requests = entries.map(({ id }) => ({ id, revisionId: '' }))
+  const active = service.getThumbnails([requests[0]])
+  let waiting
+  try {
+    await entered.promise
+    waiting = service.getThumbnails([requests[1]])
+    await assert.rejects(async () => service.getThumbnails([requests[1]]), /busy/)
+    assert.equal(snapshot.mock.callCount(), 1, 'a waiting batch must take its snapshot when it starts')
+  } finally {
+    release.resolve()
+  }
+  assert.deepEqual(await active, [thumbnailReceipt(requests[0], 'ok', Buffer.from('active'))])
+  assert.deepEqual(await waiting, [thumbnailReceipt(requests[1], 'ok', Buffer.from('waiting'))])
+  assert.equal(snapshot.mock.callCount(), 2)
+})
+
+test('serves existing thumbnails during a write block and backfills legacy rows after writes resume', async (t) => {
+  const directory = await thumbnailTestDirectory(t)
+  const existingPath = path.join(directory, 'existing-thumb.png')
+  const legacyPath = path.join(directory, 'legacy.png')
+  fs.writeFileSync(existingPath, 'existing bytes')
+  fs.writeFileSync(legacyPath, 'capture bytes')
+  const requests = [{ id: 'existing', revisionId: '' }, { id: 'legacy', revisionId: '' }, { id: 'lost', revisionId: '' }]
+  const store = new MemoryStore([
+    { id: 'existing', thumbnailPath: existingPath },
+    { id: 'legacy', filePath: legacyPath, tags: ['preserve'] },
+    { id: 'lost', filePath: path.join(directory, 'lost.png') }
+  ])
+  let writable = false
+  const service = createService(directory, [], {
+    store,
+    assertWritable() { if (!writable) throw new Error('storage is moving') }
+  })
+  const existing = thumbnailReceipt(requests[0], 'ok', Buffer.from('existing bytes'))
+
+  assert.deepEqual(await service.getThumbnails(requests), [
+    existing, thumbnailReceipt(requests[1], 'missing'), thumbnailReceipt(requests[2], 'missing')
+  ])
+  assert.equal(service.getItem('legacy').thumbnailPath, undefined)
+
+  writable = true
+  assert.deepEqual(await service.getThumbnails(requests), [
+    existing, thumbnailReceipt(requests[1], 'ok', Buffer.from('thumb')), thumbnailReceipt(requests[2], 'missing')
+  ])
+  assert.equal(fs.readFileSync(service.getItem('legacy').thumbnailPath, 'utf8'), 'thumb')
+  assert.deepEqual(service.getItem('legacy').tags, ['preserve'])
+})
+
+test('thumbnail fallback after an async read preserves newer fields and never revives deleted or revised rows', async (t) => {
+  const directory = await thumbnailTestDirectory(t)
+  const captures = ['revised', 'deleted', 'kept'].map((id) => ({
+    id,
+    revisionId: id === 'revised' ? 'old' : '',
+    filePath: path.join(directory, `${id}.png`),
+    thumbnailPath: path.join(directory, `${id}-original-thumb.png`)
+  }))
+  for (const item of captures) {
+    fs.writeFileSync(item.filePath, 'capture bytes')
+    fs.writeFileSync(item.thumbnailPath, 'old thumb')
+  }
+  const originalRead = fs.promises.readFile
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const oldThumbnails = new Set(captures.map((item) => item.thumbnailPath))
+  let count = 0
+  t.mock.method(fs.promises, 'readFile', async (...args) => {
+    if (oldThumbnails.has(args[0])) {
+      if (++count === captures.length) entered.resolve()
+      await release.promise
+    }
+    return originalRead(...args)
+  })
+  const service = createService(directory, captures)
+  const requests = captures.map(({ id, revisionId }) => ({ id, revisionId }))
+  const pending = service.getThumbnails(requests)
+  const latest = { ...captures[0], revisionId: 'new', thumbnailPath: path.join(directory, 'new-thumb.png') }
+
+  try {
+    await entered.promise
+    service.delete('deleted')
+    for (const item of [captures[0], captures[2]]) fs.unlinkSync(item.thumbnailPath)
+    fs.writeFileSync(latest.thumbnailPath, 'new revision bytes')
+    assert.equal(service.updateOcrText('kept', 'newly indexed text'), true)
+    service.writeHistory([latest, service.getItem('kept')])
+  } finally {
+    release.resolve()
+  }
+
+  assert.deepEqual(await pending, [
+    thumbnailReceipt(requests[0], 'stale'),
+    thumbnailReceipt(requests[1], 'missing'),
+    thumbnailReceipt(requests[2], 'ok', Buffer.from('thumb'))
+  ])
+  assert.deepEqual(service.getItem('revised'), latest)
+  assert.equal(service.getItem('deleted'), null)
+  assert.equal(service.getItem('kept').ocrText, 'newly indexed text')
+  assert.equal(fs.existsSync(service.thumbnailPath('deleted')), false)
+  assert.equal(fs.existsSync(service.thumbnailPath('revised')), false)
+  assert.equal(fs.readFileSync(service.getItem('kept').thumbnailPath, 'utf8'), 'thumb')
+})
+
+test('legacy thumbnail repairs yield between native decodes and revalidate before writing', async (t) => {
+  const directory = await thumbnailTestDirectory(t)
+  const entries = ['removed', 'kept'].map((id) => ({ id, filePath: path.join(directory, `${id}.png`) }))
+  for (const entry of entries) fs.writeFileSync(entry.filePath, 'capture bytes')
+  const service = createService(directory, entries)
+  const events = []
+  const decode = service.nativeImage.createFromPath
+  t.mock.method(service.nativeImage, 'createFromPath', (filePath) => {
+    const id = path.basename(filePath, '.png')
+    events.push(`decoded ${id}`)
+    if (id === 'removed') {
+      setImmediate(() => {
+        service.delete(id)
+        service.updateOcrText('kept', 'written between decodes')
+        events.push('history changed')
+      })
+    }
+    return decode(filePath)
+  })
+  const requests = entries.map(({ id }) => ({ id, revisionId: '' }))
+
+  assert.deepEqual(await service.getThumbnails(requests), [
+    thumbnailReceipt(requests[0], 'missing'), thumbnailReceipt(requests[1], 'ok', Buffer.from('thumb'))
+  ])
+  assert.deepEqual(events, ['decoded removed', 'history changed', 'decoded kept'])
+  assert.equal(service.getItem('removed'), null)
+  assert.equal(fs.existsSync(service.thumbnailPath('removed')), false)
+  assert.equal(service.getItem('kept').ocrText, 'written between decodes')
+  assert.equal(fs.readFileSync(service.getItem('kept').thumbnailPath, 'utf8'), 'thumb')
+})
+
+test('legacy backfill skips a source unlinked after decoding without a history index change', async (t) => {
+  const directory = await thumbnailTestDirectory(t)
+  const removed = { id: 'removed', filePath: path.join(directory, 'removed.png') }
+  const kept = { id: 'kept', filePath: path.join(directory, 'kept.png') }
+  fs.writeFileSync(removed.filePath, 'capture bytes')
+  fs.writeFileSync(kept.filePath, 'capture bytes')
+  const service = createService(directory, [removed, kept])
+  const decode = service.nativeImage.createFromPath
+  t.mock.method(service.nativeImage, 'createFromPath', (filePath) => {
+    if (filePath === removed.filePath) setImmediate(() => fs.unlinkSync(filePath))
+    else assert.equal(fs.existsSync(removed.filePath), false, 'the earlier source disappears between decodes')
+    return decode(filePath)
+  })
+  const requests = [removed, kept].map(({ id }) => ({ id, revisionId: '' }))
+
+  assert.deepEqual(await service.getThumbnails(requests), [
+    thumbnailReceipt(requests[0], 'missing'), thumbnailReceipt(requests[1], 'ok', Buffer.from('thumb'))
+  ])
+  assert.deepEqual(service.getItem(removed.id), removed)
+  assert.equal(fs.existsSync(service.thumbnailPath(removed.id)), false)
+  assert.equal(fs.readFileSync(service.getItem(kept.id).thumbnailPath, 'utf8'), 'thumb')
+})
+
 test('history limits apply uniformly and ignore legacy favorite metadata', () => {
   withTempDirectory((directory) => {
     const favoritePath = path.join(directory, 'favorite.png')

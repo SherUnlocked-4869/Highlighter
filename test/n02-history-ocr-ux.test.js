@@ -225,12 +225,9 @@ test('N02 a filter change keeps load more, thumbnails and the tag filter usable'
   assert.match(historyRoute, /state\.items !== displayedItems \|\| state\.nextCursor !== cursor\) return/)
   assert.match(historyRoute, /state\.version = renderVersion/)
   assert.match(historyRoute, /state\.version = refreshVersion/)
-  // A results-only filter change bumps historyRenderVersion; an in-flight thumbnail IPC must
-  // not be mistaken for a failed load (that used to poison every plate on the first keystroke).
-  const loadThumbnail = functionBody('historyLoadThumbnail')
-  assert.doesNotMatch(loadThumbnail, /renderVersion/)
-  assert.match(loadThumbnail, /if \(!thumbnail\) \{\s*historyMarkThumbnailUnavailable\(imageElement\)\s*return/)
-  assert.match(loadThumbnail, /if \(currentRoute === 'history' && imageElement\.isConnected\) imageElement\.src = thumbnail/)
+  // Thumbnail replies are scoped to the route and to each card's revision. The renderer
+  // regression in history-management-ui.test.js advances the render version in mid-flight.
+  assert.doesNotMatch(functionBody('historyFlushThumbnailBatch'), /renderVersion/)
   // An optional tag-read failure keeps the active tag filter instead of clearing it.
   const refreshTags = functionBody('refreshHistoryTags')
   assert.match(refreshTags, /window\.electronAPI\.getHistoryTags\(\)\.catch\(\(\) => null\)/)
@@ -709,6 +706,7 @@ test('N02 a background OCR write changes the card signature', () => {
   const { historyCardSignature } = evaluateHelpers([
     'historyDocumentId',
     'historyRevisionId',
+    'historyThumbnailKey',
     'historyVersion',
     'historyCardSignature'
   ])

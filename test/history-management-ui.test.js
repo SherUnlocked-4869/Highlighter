@@ -18,6 +18,7 @@ const naming = fs.readFileSync(path.join(root, 'main', 'services', 'capture-nami
 test('preload exposes fixed history management methods', () => {
   assert.match(preload, /getHistoryStats:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('history:stats'\)/)
   assert.match(preload, /getHistoryThumbnail:\s*\(id\)\s*=>\s*ipcRenderer\.invoke\('history:thumbnail', id\)/)
+  assert.match(preload, /getHistoryThumbnails:\s*\(items\)\s*=>\s*ipcRenderer\.invoke\('history:thumbnail', \{ items \}\)/)
   assert.match(preload, /deleteHistoryMany:\s*\(ids\)\s*=>\s*ipcRenderer\.invoke\('history:delete-many', ids\)/)
   assert.match(preload, /exportHistory:\s*\(ids\)\s*=>\s*ipcRenderer\.invoke\('history:export', ids\)/)
   assert.match(preload, /cleanupHistory:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('history:cleanup'\)/)
@@ -89,6 +90,174 @@ test('history statistics distinguish unknown from zero and discard late results 
   await vm.runInContext('refreshHistoryStats(state)', context)
   assert.deepEqual(cells.map((cell) => cell.textContent), ['0 B', 0, 0, 0])
   assert.equal(state.statsRetry.hidden, true)
+})
+
+function thumbnailDataUrl({ id, revisionId }) {
+  return 'data:image/png;base64,' + Buffer.from(`${id}:${revisionId}`).toString('base64')
+}
+
+function thumbnailRenderer() {
+  const calls = []
+  let observer
+  class TestObserver {
+    constructor(callback) {
+      this.callback = callback
+      this.targets = new Set()
+      observer = this
+    }
+
+    observe(target) { this.targets.add(target) }
+    unobserve(target) { this.targets.delete(target) }
+    disconnect() { this.targets.clear() }
+  }
+  const context = vm.createContext({
+    currentRoute: 'history',
+    settings: { screenshot: { historyDirectory: 'test-directory' } },
+    view: {}, queueMicrotask, clearTimeout, IntersectionObserver: TestObserver,
+    t: (key) => key,
+    window: {
+      IntersectionObserver: TestObserver,
+      electronAPI: {
+        getHistoryThumbnails(items) {
+          const deferred = Promise.withResolvers()
+          calls.push({ items: Array.from(items, ({ id, revisionId }) => ({ id, revisionId })), resolve: deferred.resolve })
+          return deferred.promise
+        }
+      }
+    }
+  })
+  vm.runInContext(fs.readFileSync(path.join(root, 'config', 'routes', 'history.js'), 'utf8'), context)
+  vm.runInContext('historyLastDirectory = historyDirectoryKey()', context)
+  return {
+    context,
+    calls,
+    image(id, revisionId = '', filePath = '') {
+      const plate = { dataset: {}, classList: { add() {} } }
+      return {
+        dataset: {
+          historyThumbnail: id,
+          historyThumbnailKey: context.historyThumbnailKey({ id, revisionId, filePath }),
+          historyThumbnailRevision: revisionId
+        },
+        isConnected: true,
+        closest: () => plate,
+        plate
+      }
+    },
+    observe(images) { context.historyObserveThumbnailElements(images) },
+    intersect(visible, hidden = []) {
+      const entries = [...visible.map((target) => ({ target, isIntersecting: true })),
+        ...hidden.map((target) => ({ target, isIntersecting: false }))]
+      for (const { target } of entries) assert.ok(observer.targets.has(target), 'visibility events originate from observed images')
+      observer.callback(entries, observer)
+    }
+  }
+}
+
+const nextTurn = () => new Promise((resolve) => setImmediate(resolve))
+
+function resolveThumbnails(call, statuses = {}) {
+  call.resolve(call.items.map((item) => {
+    const status = statuses[item.id] || 'ok'
+    return { ...item, status, dataUrl: status === 'ok' ? thumbnailDataUrl(item) : '' }
+  }))
+}
+
+test('history batches intersecting cards, paints current revisions and reuses their cached bytes', async () => {
+  const renderer = thumbnailRenderer()
+  const visible = Array.from({ length: 14 }, (_, index) => renderer.image(`capture-${index}`, 'v1'))
+  const duplicate = renderer.image('capture-0', 'v1')
+  const hidden = renderer.image('outside', 'v1')
+  renderer.observe([...visible, duplicate, hidden])
+  await nextTurn()
+  assert.equal(renderer.calls.length, 0)
+  renderer.intersect([...visible, duplicate], [hidden])
+  await nextTurn()
+
+  assert.equal(renderer.calls.length, 1)
+  const first = renderer.calls[0]
+  assert.deepEqual(first.items, visible.slice(0, 12).map((image) => ({ id: image.dataset.historyThumbnail, revisionId: 'v1' })))
+  visible[1].isConnected = false
+  visible[2].dataset.historyThumbnailKey = renderer.context.historyThumbnailKey({ id: 'capture-2', revisionId: 'v2' })
+  visible[2].dataset.historyThumbnailRevision = 'v2'
+  // The renderer keeps the card across a search refresh even when its list version advances.
+  vm.runInContext('historyRenderVersion++', renderer.context)
+  resolveThumbnails(first, { 'capture-3': 'stale', 'capture-4': 'missing' })
+  await nextTurn()
+
+  assert.equal(visible[0].src, thumbnailDataUrl(first.items[0]))
+  assert.equal(duplicate.src, visible[0].src)
+  for (const index of [1, 2, 3, 4]) assert.equal(visible[index].src, undefined)
+  assert.equal(visible[3].plate.dataset.unavailable, undefined)
+  assert.equal(visible[4].plate.dataset.unavailable, 'config.history.thumbnail-unavailable')
+  assert.equal(renderer.calls.length, 2)
+  assert.deepEqual(renderer.calls[1].items, [{ id: 'capture-12', revisionId: 'v1' }, { id: 'capture-13', revisionId: 'v1' }])
+  const reentered = renderer.image('capture-0', 'v1')
+  renderer.observe([reentered])
+  renderer.intersect([reentered])
+  await nextTurn()
+  assert.equal(renderer.calls.length, 2)
+  assert.equal(reentered.src, visible[0].src, 'a cache hit paints while an unrelated batch is still pending')
+  assert.equal(hidden.src, undefined)
+  resolveThumbnails(renderer.calls[1])
+  await nextTurn()
+})
+
+test('history route exit discards pending thumbnail targets and late results before a new visit', async () => {
+  const renderer = thumbnailRenderer()
+  const old = renderer.image('reused-id', 'v1')
+  const queued = renderer.image('already-offscreen', 'v1')
+  renderer.observe([old, queued])
+  renderer.intersect([old])
+  await nextTurn()
+  renderer.intersect([queued])
+  await nextTurn()
+  assert.equal(renderer.calls.length, 1)
+
+  renderer.context.currentRoute = 'home'
+  vm.runInContext('historyThumbnailObserver.disconnect(); historyThumbnailObserver = null; historyDeactivate()', renderer.context)
+  renderer.context.currentRoute = 'history'
+  const replacement = renderer.image('reused-id', 'v1')
+  renderer.observe([replacement])
+  renderer.intersect([replacement])
+  await nextTurn()
+  assert.equal(renderer.calls.length, 1)
+  renderer.calls[0].resolve([{ id: 'reused-id', revisionId: 'v1', status: 'ok', dataUrl: 'data:old-thumbnail' }])
+  await nextTurn()
+
+  assert.equal(old.src, undefined)
+  assert.equal(queued.src, undefined)
+  assert.equal(replacement.src, undefined)
+  assert.equal(renderer.calls.length, 2)
+  assert.deepEqual(renderer.calls[1].items, [{ id: 'reused-id', revisionId: 'v1' }])
+  resolveThumbnails(renderer.calls[1])
+  await nextTurn()
+  assert.equal(replacement.src, thumbnailDataUrl(renderer.calls[1].items[0]))
+})
+
+test('a new source for the same legacy row requests its own thumbnail during an outstanding batch', async () => {
+  const renderer = thumbnailRenderer()
+  const old = renderer.image('legacy-id', '', 'original.png')
+  renderer.observe([old])
+  renderer.intersect([old])
+  await nextTurn()
+
+  old.isConnected = false
+  const replacement = renderer.image('legacy-id', '', 'new.png')
+  renderer.observe([replacement])
+  renderer.intersect([replacement])
+  await nextTurn()
+  assert.equal(renderer.calls.length, 1)
+  resolveThumbnails(renderer.calls[0], { 'legacy-id': 'stale' })
+  await nextTurn()
+
+  assert.equal(replacement.src, undefined)
+  assert.equal(replacement.plate.dataset.unavailable, undefined)
+  assert.equal(renderer.calls.length, 2)
+  assert.deepEqual(renderer.calls[1].items, [{ id: 'legacy-id', revisionId: '' }])
+  resolveThumbnails(renderer.calls[1])
+  await nextTurn()
+  assert.equal(replacement.src, thumbnailDataUrl(renderer.calls[1].items[0]))
 })
 
 test('history action buttons keep readable color in dark mode', () => {

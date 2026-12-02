@@ -1,5 +1,6 @@
 const fs = require('fs')
 const path = require('path')
+const { setImmediate: nextMainTurn } = require('node:timers/promises')
 const { ensureDirectory: ensureDirectorySync } = require('./fs-utils')
 const { DATA_URL_PATTERN, DATA_URL_PREFIX } = require('./image-buffer')
 const { createHistoryFileReader, forEachHistoryFile, FILE_CONCURRENCY } = require('./history-file-reader')
@@ -12,6 +13,8 @@ const {
 
 const MAX_HISTORY_QUERY_LENGTH = 200
 const MAX_HISTORY_BATCH_SIZE = 500
+const MAX_THUMBNAIL_BATCH_SIZE = 12
+const MAX_THUMBNAIL_BATCHES = 2
 const DEFAULT_HISTORY_PAGE_SIZE = 40
 const MAX_HISTORY_PAGE_SIZE = 100
 const STALE_SCAN = Symbol('stale history scan')
@@ -116,6 +119,38 @@ function normalizeHistoryIds(value) {
     .filter(Boolean))]
 }
 
+function normalizeThumbnailRequests(items) {
+  if (!Array.isArray(items)) throw new TypeError('History thumbnail items must be an array')
+  if (items.length > MAX_THUMBNAIL_BATCH_SIZE) throw new RangeError('History thumbnail batch is too large')
+  return Array.from(items, (item) => {
+    const id = item?.id
+    const revisionId = item?.revisionId
+    if (typeof id !== 'string' || !id.trim() || id.length > 128 || id.includes('\0') ||
+        typeof revisionId !== 'string' || revisionId.length > 128 || revisionId.includes('\0')) {
+      throw new TypeError('Invalid history thumbnail item')
+    }
+    return { id, revisionId }
+  })
+}
+
+function thumbnailRevision(item) {
+  return String(item.revisionId || item.headRevisionId || '')
+}
+
+function sameThumbnailSource(previous, item) {
+  return Boolean(previous && item && previous.id === item.id && previous.filePath === item.filePath &&
+    previous.createdAt === item.createdAt && previous.version === item.version &&
+    thumbnailRevision(previous) === thumbnailRevision(item))
+}
+
+function thumbnailNeedsGeneration(error) {
+  return error?.code === 'ENOENT' || error?.code === 'ENOTDIR'
+}
+
+function thumbnailDataUrl(bytes) {
+  return `${DATA_URL_PREFIX}${bytes.toString('base64')}`
+}
+
 function isOwnedHistoryFile(filePath) {
   const name = path.basename(String(filePath || ''))
   return OWNED_CAPTURE_FILE.test(name) || OWNED_THUMBNAIL_FILE.test(name)
@@ -158,6 +193,9 @@ class HistoryService {
     this.queryRoot = null
     this.activeScan = null
     this.thumbnailChangeTimer = null
+    this.thumbnailIndexVersion = 0
+    this.pendingThumbnailBatches = 0
+    this.thumbnailBatch = Promise.resolve()
     // H01: set by attachDocumentService() once the document service exists (main.js assembly).
     this.documentService = null
     // N02: set by attachOcrIndexer() once the background OCR indexer exists (main/ipc/index.js
@@ -183,6 +221,7 @@ class HistoryService {
   writeHistorySilently(history, { storageChanged = true } = {}) {
     if (storageChanged) this.invalidateQueries()
     this.store.set('captureHistory', history.map(withoutFavorite))
+    this.thumbnailIndexVersion++
   }
 
   invalidateQueries() {
@@ -293,14 +332,25 @@ class HistoryService {
     return path.join(this.ensureDirectory(this.defaultHistoryDirectory), `${String(id)}-thumb.png`)
   }
 
-  persistThumbnail(image, id) {
-    if (!image || image.isEmpty?.()) return ''
+  thumbnailPng(image) {
+    if (!image || image.isEmpty?.()) return null
     const size = image.getSize()
     const width = Math.max(1, Math.min(360, Number(size.width) || 360))
-    const thumbnail = image.resize({ width, quality: 'good' })
+    return image.resize({ width, quality: 'good' }).toPNG()
+  }
+
+  persistThumbnail(image, id) {
+    const png = this.thumbnailPng(image)
+    if (!png) return ''
     const outputPath = this.thumbnailPath(id)
-    fs.writeFileSync(outputPath, thumbnail.toPNG())
+    fs.writeFileSync(outputPath, png)
     return outputPath
+  }
+
+  generateThumbnail(item) {
+    if (!item.filePath || !fs.existsSync(item.filePath)) return ''
+    this.assertWritable()
+    return this.persistThumbnail(this.nativeImage.createFromPath(item.filePath), item.id)
   }
 
   ensureThumbnail(id) {
@@ -310,10 +360,8 @@ class HistoryService {
     if (index < 0) return ''
     const item = history[index]
     if (item.thumbnailPath && fs.existsSync(item.thumbnailPath)) return item.thumbnailPath
-    if (!item.filePath || !fs.existsSync(item.filePath)) return ''
     try {
-      this.assertWritable()
-      const thumbnailPath = this.persistThumbnail(this.nativeImage.createFromPath(item.filePath), item.id)
+      const thumbnailPath = this.generateThumbnail(item)
       if (!thumbnailPath) return ''
       history[index] = { ...item, thumbnailPath }
       this.writeHistorySilently(history)
@@ -342,11 +390,152 @@ class HistoryService {
     const thumbnailPath = this.ensureThumbnail(id)
     if (!thumbnailPath) return ''
     try {
-      return `${DATA_URL_PREFIX}${fs.readFileSync(thumbnailPath).toString('base64')}`
+      return thumbnailDataUrl(fs.readFileSync(thumbnailPath))
     } catch (error) {
       this.log('History thumbnail read failed:', thumbnailPath, error.message)
       return ''
     }
+  }
+
+  async getThumbnails(items) {
+    const requests = normalizeThumbnailRequests(items)
+    if (!requests.length) return []
+    if (this.pendingThumbnailBatches >= MAX_THUMBNAIL_BATCHES) throw new Error('History thumbnail loader is busy')
+    // One active batch and one waiting consumer (for example when reopening the route).
+    // Reuse the history file workers without growing a queue of pending disk reads.
+    this.pendingThumbnailBatches++
+    const batch = this.thumbnailBatch.then(() => this.readThumbnailBatch(requests))
+    // Keep the scheduling token settled without retaining the base64 response.
+    this.thumbnailBatch = batch.then(() => {}, () => {})
+    try {
+      return await batch
+    } finally {
+      this.pendingThumbnailBatches--
+    }
+  }
+
+  thumbnailEntries(history, ids) {
+    const entries = new Map()
+    for (let index = 0; index < history.length; index++) {
+      const item = history[index]
+      const id = this.documentIdFor(item)
+      if (ids.has(id) && !entries.has(id)) entries.set(id, { item, index })
+    }
+    return entries
+  }
+
+  async readThumbnailBatch(requests) {
+    let indexVersion = this.thumbnailIndexVersion
+    const ids = new Set(requests.map(({ id }) => id))
+    let history = this.readHistory()
+    const entries = this.thumbnailEntries(history, ids)
+    const selected = new Map()
+    for (const { id, revisionId } of requests) {
+      const entry = entries.get(id)
+      if (entry && thumbnailRevision(entry.item) === revisionId) selected.set(id, entry.item)
+    }
+
+    const urls = new Map()
+    await forEachHistoryFile(selected, async ([id, item]) => {
+      if (!item.thumbnailPath) return
+      try {
+        urls.set(id, { path: item.thumbnailPath, dataUrl: thumbnailDataUrl(await fs.promises.readFile(item.thumbnailPath)) })
+      } catch (error) {
+        if (thumbnailNeedsGeneration(error)) return
+        urls.set(id, { path: item.thumbnailPath, dataUrl: '' })
+        this.log('History thumbnail read failed:', item.thumbnailPath, error.message)
+      }
+    })
+
+    // Files are read without locking the history. A save, edit or delete can run
+    // while those reads wait. Only in that case fetch a fresh snapshot and check
+    // the asset identity before returning bytes or repairing missing thumbnails.
+    let current = entries
+    const refreshIndex = () => {
+      if (this.thumbnailIndexVersion === indexVersion) return
+      indexVersion = this.thumbnailIndexVersion
+      history = this.readHistory()
+      current = this.thumbnailEntries(history, ids)
+    }
+    refreshIndex()
+
+    const generated = new Map()
+    for (const [id, previous] of selected) {
+      let item = current.get(id)?.item
+      const cached = urls.get(id)
+      if (!sameThumbnailSource(previous, item) || !item.filePath || (cached && cached.path === item.thumbnailPath) ||
+          (item.thumbnailPath && fs.existsSync(item.thumbnailPath))) continue
+      // Legacy sources can require a large synchronous native decode. Yield
+      // between repairs and hold the PNG until its source is verified again.
+      await nextMainTurn()
+      refreshIndex()
+      item = current.get(id)?.item
+      if (!sameThumbnailSource(previous, item) || !item.filePath || !fs.existsSync(item.filePath) ||
+          (item.thumbnailPath && fs.existsSync(item.thumbnailPath))) continue
+      try {
+        this.assertWritable()
+        const png = this.thumbnailPng(this.nativeImage.createFromPath(item.filePath))
+        if (png) generated.set(id, png)
+      } catch (error) {
+        this.log('History thumbnail generation failed:', item.filePath, error.message)
+      }
+    }
+    refreshIndex()
+
+    const repaired = new Set()
+    const results = requests.map(({ id, revisionId }) => {
+      const entry = current.get(id)
+      if (!entry) return { id, revisionId, dataUrl: '', status: 'missing' }
+      const { item, index } = entry
+      const previous = selected.get(id)
+      if (thumbnailRevision(item) !== revisionId || !sameThumbnailSource(previous, item)) {
+        return { id, revisionId, dataUrl: '', status: 'stale' }
+      }
+
+      if (!urls.has(id) || urls.get(id).path !== item.thumbnailPath) {
+        const recovered = this.recoverBatchThumbnail(item, generated.get(id))
+        urls.set(id, { path: item.thumbnailPath, dataUrl: recovered.dataUrl })
+        if (recovered.thumbnailPath) {
+          history[index] = { ...item, thumbnailPath: recovered.thumbnailPath }
+          repaired.add(id)
+        }
+      }
+      const { dataUrl } = urls.get(id)
+      return { id, revisionId, dataUrl, status: dataUrl ? 'ok' : 'missing' }
+    })
+
+    if (repaired.size) {
+      try {
+        this.writeHistorySilently(history)
+        this.notifyThumbnailChange()
+      } catch (error) {
+        this.log('History thumbnail index update failed:', error.message)
+        for (const result of results) {
+          if (repaired.has(result.id) && result.status === 'ok') {
+            result.dataUrl = ''
+            result.status = 'missing'
+          }
+        }
+      }
+    }
+    return results
+  }
+
+  recoverBatchThumbnail(item, png) {
+    try {
+      if (item.thumbnailPath && fs.existsSync(item.thumbnailPath)) {
+        return { dataUrl: thumbnailDataUrl(fs.readFileSync(item.thumbnailPath)) }
+      }
+      if (png && item.filePath && fs.existsSync(item.filePath)) {
+        this.assertWritable()
+        const thumbnailPath = this.thumbnailPath(item.id)
+        fs.writeFileSync(thumbnailPath, png)
+        return { thumbnailPath, dataUrl: thumbnailDataUrl(png) }
+      }
+    } catch (error) {
+      this.log('History thumbnail recovery failed:', item.filePath, error.message)
+    }
+    return { dataUrl: '' }
   }
 
   historyDirectories(configuredDirectory = this.getSettings()?.screenshot?.historyDirectory) {

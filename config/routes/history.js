@@ -8,6 +8,9 @@ let historyRenderVersion = 0
 let historySearchTimer = null
 let historySelectedIds = new Set()
 let historyThumbnailObserver = null
+let historyThumbnailQueue = new Map()
+let historyThumbnailFlushScheduled = false
+let historyThumbnailBatchRunning = false
 // N02 follow-up (real-device verification, 2026-11-27): the search box used to run the full
 // page render on every `input` event. During an IME composition Chromium fires `input` for each
 // pinyin keystroke, and the rebuild replaced the focused <input>, aborting the composition and
@@ -37,6 +40,7 @@ const HISTORY_PAGE_SIZE = 40
 // largest page the service accepts keeps the round-trip count down.
 const HISTORY_MAX_PAGE_SIZE = 100
 const HISTORY_THUMBNAIL_CACHE_LIMIT = 120
+const HISTORY_THUMBNAIL_BATCH_LIMIT = 12
 // One user action can push several history:changed events (batch delete); coalesce
 // the burst so a refresh reads the list once and restores the scroll once.
 const HISTORY_REFRESH_DELAY = 60
@@ -62,7 +66,7 @@ function historyDocumentId(item) {
 }
 
 function historyRevisionId(item) {
-  return String(item?.revisionId ?? '')
+  return String(item?.revisionId || item?.headRevisionId || '')
 }
 
 // The version starts at 1 and legacy rows have no field at all: `Math.trunc(Number(x)) || 1`
@@ -72,11 +76,9 @@ function historyVersion(item) {
   return version > 1 ? version : 1
 }
 
-// Cache key for a thumbnail. The `history:thumbnail` IPC still takes a bare id, so
-// the request keeps using documentId while the cache uses (documentId, revisionId)
-// — a new revision must not be served the previous version's image.
+// Thumbnail requests and the cache both identify the revision shown on the card.
 function historyThumbnailKey(item) {
-  return `${historyDocumentId(item)}::${historyRevisionId(item)}`
+  return JSON.stringify([historyDocumentId(item), historyRevisionId(item), String(item?.filePath || '')])
 }
 
 function historySourceLabel(source) {
@@ -182,8 +184,7 @@ async function historyRemoveTag(card, tag) {
 // would patch the list without ever updating the badge on the card.
 function historyCardSignature(item) {
   return [
-    historyDocumentId(item),
-    historyRevisionId(item),
+    historyThumbnailKey(item),
     String(item?.id ?? ''),
     String(item?.createdAt ?? ''),
     String(item?.source ?? ''),
@@ -251,7 +252,7 @@ function historyCardMarkup(item) {
     : ''
   return `<article class="card history-item ${selected ? 'selected' : ''}" data-history-document="${id}" data-history-signature="${escapeHtml(historyCardSignature(item))}">
     <label class="history-select" title="${t('config.history.select-item')}"><input type="checkbox" aria-label="${t('config.history.select-item')}" data-history-select data-id="${id}" ${selected ? 'checked' : ''}></label>
-    <button type="button" class="history-image" data-history-action="preview" data-id="${id}" aria-label="${escapeHtml(t('config.history.preview-action'))}" title="${escapeHtml(imageTitle)}"><img data-history-thumbnail="${id}" data-history-thumbnail-key="${escapeHtml(historyThumbnailKey(item))}" loading="lazy" decoding="async" alt="">${ocrBadge}</button>
+    <button type="button" class="history-image" data-history-action="preview" data-id="${id}" aria-label="${escapeHtml(t('config.history.preview-action'))}" title="${escapeHtml(imageTitle)}"><img data-history-thumbnail="${id}" data-history-thumbnail-key="${escapeHtml(historyThumbnailKey(item))}" data-history-thumbnail-revision="${escapeHtml(historyRevisionId(item))}" loading="lazy" decoding="async" alt="">${ocrBadge}</button>
     <div class="history-meta"><span class="history-meta-time">${new Date(item.createdAt).toLocaleString()}</span><span class="history-meta-sub">${escapeHtml(historySourceLabel(item.source))} · ${escapeHtml(item.width)}×${escapeHtml(item.height)}</span>${versionBadge}</div>
     ${historyTagsMarkup(item)}
     <div class="history-actions action-group">
@@ -285,44 +286,123 @@ function historyCacheThumbnail(cacheKey, thumbnail) {
   }
 }
 
-async function historyLoadThumbnail(imageElement) {
+function historyLoadThumbnail(imageElement) {
   const documentId = imageElement.dataset.historyThumbnail
-  if (!documentId || imageElement.dataset.loaded === 'true') return
-  const directory = historyDirectoryKey()
+  if (currentRoute !== 'history' || !documentId || imageElement.dataset.loaded === 'true') return
   const cacheKey = imageElement.dataset.historyThumbnailKey || documentId
   imageElement.dataset.loaded = 'true'
-  let thumbnail = null
-  try {
-    thumbnail = historyThumbnailCache.get(cacheKey) || await window.electronAPI.getHistoryThumbnail(documentId)
-  } catch {
-    thumbnail = null
-  }
-  if (!thumbnail) {
-    historyMarkThumbnailUnavailable(imageElement)
+  const cached = historyLastDirectory === historyDirectoryKey() && historyThumbnailCache.get(cacheKey)
+  if (cached && imageElement.isConnected) {
+    historyApplyThumbnail(cacheKey, [imageElement], cached)
     return
   }
-  if (directory !== historyDirectoryKey()) return
-  historyCacheThumbnail(cacheKey, thumbnail)
-  // Only a detached element (route left, full page rebuilt) is stale. A results-only filter
-  // change bumps historyRenderVersion but keeps the card and its plate connected, and the
-  // thumbnail is keyed by document/revision, so applying it is still correct - treating the
-  // version bump as a failure used to poison every in-flight thumbnail on the first keystroke.
-  if (currentRoute === 'history' && imageElement.isConnected) imageElement.src = thumbnail
+  const queued = historyThumbnailQueue.get(cacheKey)
+  if (queued) {
+    for (const image of queued.images) {
+      if (!historyThumbnailTargetMatches(image, cacheKey)) queued.images.delete(image)
+    }
+    queued.images.add(imageElement)
+    return
+  }
+  historyThumbnailQueue.set(cacheKey, {
+    id: documentId, revisionId: imageElement.dataset.historyThumbnailRevision || '', images: new Set([imageElement])
+  })
+  historyScheduleThumbnailBatch()
+}
+
+function historyResetThumbnailQueue() {
+  historyThumbnailQueue.clear()
+  historyThumbnailQueue = new Map()
+}
+
+function historyScheduleThumbnailBatch() {
+  if (historyThumbnailFlushScheduled || historyThumbnailBatchRunning || !historyThumbnailQueue.size) return
+  historyThumbnailFlushScheduled = true
+  // Coalesce the visible cards reported in one observer turn before issuing IPC.
+  queueMicrotask(() => {
+    historyThumbnailFlushScheduled = false
+    void historyFlushThumbnailBatch()
+  })
+}
+
+function historyThumbnailTargetMatches(imageElement, cacheKey) {
+  const { historyThumbnailKey, historyThumbnail } = imageElement.dataset
+  return imageElement.isConnected && (historyThumbnailKey || historyThumbnail) === cacheKey
+}
+
+function historyApplyThumbnail(cacheKey, images, thumbnail) {
+  if (thumbnail) historyCacheThumbnail(cacheKey, thumbnail)
+  for (const imageElement of images) {
+    // Filtering may reuse the same connected card across render version bumps.
+    if (!historyThumbnailTargetMatches(imageElement, cacheKey)) continue
+    if (thumbnail) imageElement.src = thumbnail
+    else historyMarkThumbnailUnavailable(imageElement)
+  }
+}
+
+async function historyFlushThumbnailBatch() {
+  if (currentRoute !== 'history' || historyThumbnailBatchRunning) return
+  const queue = historyThumbnailQueue
+  const directory = historyDirectoryKey()
+  const batch = []
+  for (const [cacheKey, request] of queue) {
+    const { id, revisionId, images } = request
+    for (const image of images) {
+      if (!historyThumbnailTargetMatches(image, cacheKey)) images.delete(image)
+    }
+    const cached = historyLastDirectory === directory && historyThumbnailCache.get(cacheKey)
+    if (!images.size || cached) {
+      queue.delete(cacheKey)
+      if (images.size) historyApplyThumbnail(cacheKey, images, cached)
+      continue
+    }
+    batch.push({ cacheKey, id, revisionId, images })
+    if (batch.length === HISTORY_THUMBNAIL_BATCH_LIMIT) break
+  }
+  if (!batch.length) return
+
+  historyThumbnailBatchRunning = true
+  try {
+    let results
+    try {
+      results = await window.electronAPI.getHistoryThumbnails(batch.map(({ id, revisionId }) => ({ id, revisionId })))
+    } catch {
+      results = []
+    }
+    if (queue !== historyThumbnailQueue || currentRoute !== 'history' || directory !== historyDirectoryKey()) return
+    batch.forEach(({ cacheKey, id, revisionId, images }, index) => {
+      const result = Array.isArray(results) ? results[index] : null
+      if (result?.id === id && result.revisionId === revisionId) {
+        // The next list refresh owns the replacement card for a changed revision.
+        if (result.status === 'stale') return
+        if (result.status === 'ok' && result.dataUrl) {
+          historyApplyThumbnail(cacheKey, images, result.dataUrl)
+          return
+        }
+      }
+      historyApplyThumbnail(cacheKey, images, '')
+    })
+  } finally {
+    for (const { cacheKey } of batch) queue.delete(cacheKey)
+    historyThumbnailBatchRunning = false
+    historyScheduleThumbnailBatch()
+  }
 }
 
 function historyObserveThumbnailElements(elements) {
   const images = [...(elements || [])]
   if (!images.length) return
   if (!('IntersectionObserver' in window)) {
-    images.forEach((imageElement) => { void historyLoadThumbnail(imageElement) })
+    images.forEach(historyLoadThumbnail)
     return
   }
   if (!historyThumbnailObserver) {
     historyThumbnailObserver = new IntersectionObserver((entries, observer) => {
+      if (observer !== historyThumbnailObserver) return
       entries.forEach((entry) => {
         if (!entry.isIntersecting) return
         observer.unobserve(entry.target)
-        void historyLoadThumbnail(entry.target)
+        historyLoadThumbnail(entry.target)
       })
     }, { root: view, rootMargin: '240px' })
   }
@@ -1073,6 +1153,7 @@ async function renderHistoryPage(renderVersion) {
   if (currentRoute !== 'history') return
   historyThumbnailObserver?.disconnect()
   historyThumbnailObserver = null
+  historyResetThumbnailQueue()
   const directory = historyDirectoryKey()
   if (directory !== historyLastDirectory) {
     historyLastDirectory = directory
@@ -1338,6 +1419,7 @@ async function renderHistoryPage(renderVersion) {
 // U05: called by the shell's navigate() when the history route is left. The debounced search
 // timer belongs to this page and must not fire against another route's DOM.
 function historyDeactivate() {
+  historyResetThumbnailQueue()
   clearTimeout(historyRefreshTimer)
   historyRefreshTimer = null
   historyRefreshPending = false

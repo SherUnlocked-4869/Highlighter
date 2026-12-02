@@ -2,7 +2,7 @@
 //
 // deps signature (stable; main.js wires this object):
 //   ipcMain                       the secure ipcMain wrapper (or a plain fake in tests)
-//   historyService                { list, getThumbnail, listSources, stats, getItem, delete,
+//   historyService                { list, getThumbnail, getThumbnails, listSources, stats, getItem, delete,
 //                                   deleteMany, exportMany, cleanup, clear,
 //                                   selectExportItems?, updateTags? }
 //   copyItem(item) / copyPathItem(item) / editItem(item)
@@ -200,7 +200,12 @@ function registerHistoryIpc({
     }
     return historyService.list(filter)
   })
-  ipcMain.handle('history:thumbnail', (_event, id) => historyService.getThumbnail(id))
+  ipcMain.handle('history:thumbnail', (_event, payload) => {
+    if (payload && typeof payload === 'object' && Object.hasOwn(payload, 'items')) {
+      return historyService.getThumbnails(payload.items)
+    }
+    return historyService.getThumbnail(payload)
+  })
   ipcMain.handle('history:sources', () => historyService.listSources())
   ipcMain.handle('history:stats', (_event, options) => historyService.stats({ cached: options?.cached === true }))
   ipcMain.handle('history:delete', (_event, id) => historyService.delete(id))
