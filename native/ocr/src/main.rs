@@ -39,6 +39,7 @@ const FRAME_PREFIX_BYTES: usize = FRAME_FIXED_BYTES - FRAME_MAGIC.len();
 const FRAME_HEADER_LIMIT: usize = 8 * 1024;
 const FRAME_BODY_LIMIT: usize = 64 * 1024 * 1024;
 const IMAGE_TRANSFER_FRAME: &str = "stdin-frame-v1";
+const ARENA_RECLAIM_PROTOCOL: &str = "cpu-arena-reclaim-v1";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -360,6 +361,7 @@ fn ready_message(init_duration_ms: u128) -> Value {
             "imageTransfer": IMAGE_TRANSFER_FRAME,
             "maxFrameHeaderBytes": FRAME_HEADER_LIMIT as u64,
             "maxFrameBodyBytes": FRAME_BODY_LIMIT as u64,
+            "arenaReclaim": ARENA_RECLAIM_PROTOCOL,
         }
     })
 }
@@ -370,15 +372,33 @@ fn process_request(engine: &mut OcrLite, request: Request) -> bool {
         emit(&json!({ "id": id, "ok": true }));
         return false;
     }
+    if request.action == "reclaimArena" {
+        match engine.reclaim_detector_arena() {
+            Ok(()) => emit(&json!({ "id": id, "ok": true })),
+            Err(error) => emit(&json!({
+                "id": id, "ok": false, "error": format!("OCR detector arena reclaim failed: {error:?}")
+            })),
+        }
+        return true;
+    }
     if request.action != "recognize" {
         emit(&json!({ "id": id, "ok": false, "error": "Unsupported OCR action" }));
         return true;
     }
-    match recognize(engine, &request) {
-        Ok(result) => emit(&json!({ "id": id, "ok": true, "result": result })),
-        Err(error) => emit(&json!({ "id": id, "ok": false, "error": error })),
-    }
+    let result = recognize(engine, &request);
+    emit_recognition(engine, id, result);
     true
+}
+
+fn emit_recognition(engine: &mut OcrLite, id: Option<String>, result: Result<DetectResponse, String>) {
+    let mut response = match result {
+        Ok(result) => json!({ "id": id, "ok": true, "result": result }),
+        Err(error) => json!({ "id": id, "ok": false, "error": error }),
+    };
+    if engine.take_large_detection() {
+        response["largeDetection"] = Value::Bool(true);
+    }
+    emit(&response);
 }
 
 fn process_line(engine: &mut OcrLite, line: &str) -> bool {
@@ -421,10 +441,8 @@ fn process_frame(engine: &mut OcrLite, header: Value, body: Vec<u8>) -> bool {
             return true;
         }
     };
-    match recognize_source(engine, &request, source) {
-        Ok(result) => emit(&json!({ "id": id, "ok": true, "result": result })),
-        Err(error) => emit(&json!({ "id": id, "ok": false, "error": error })),
-    }
+    let result = recognize_source(engine, &request, source);
+    emit_recognition(engine, id, result);
     true
 }
 
@@ -709,5 +727,6 @@ mod tests {
         assert_eq!(ready["protocol"]["imageTransfer"], IMAGE_TRANSFER_FRAME);
         assert_eq!(ready["protocol"]["maxFrameBodyBytes"], FRAME_BODY_LIMIT as u64);
         assert_eq!(ready["protocol"]["maxFrameHeaderBytes"], FRAME_HEADER_LIMIT as u64);
+        assert_eq!(ready["protocol"]["arenaReclaim"], ARENA_RECLAIM_PROTOCOL);
     }
 }

@@ -245,6 +245,7 @@ function getOcrService() {
     modelDir: path.join(resourceRoot, 'ocr', 'models', 'ppocr-v4-ch'),
     tempDir: activePaths?.ocrCache || path.join(app.getPath('temp'), 'Highlighter', 'ocr'),
     idleTimeoutMs: ocrSettings.idleTimeoutMs,
+    isArenaReclaimAllowed: () => !dataRootMigrationInProgress && backgroundShutdown === 'idle' && !isHistoryOcrBusy(),
     log
   })
   return ocrService
@@ -988,7 +989,7 @@ function setGameModeEnabled(enabled, reason = 'tray') {
 // H05 (section 2.5): every channel registration is aggregated in main/ipc/index.js. main.js hands
 // over the live collaborators only; anything created during startApplication (settings,
 // history, export results) is passed as a resolver so registration stays order-independent.
-registerAllIpc({
+const { isHistoryOcrBusy } = registerAllIpc({
   ipcMain: secureIpcMain,
   app,
   path,
@@ -1024,6 +1025,7 @@ registerAllIpc({
   searchDomain,
   selectionDomain,
   ocrController,
+  ocrServiceRef,
   functionRouter,
   resolveUpdateService
 })
@@ -1170,13 +1172,13 @@ else {
     cursorProvider?.dispose()
   })
   app.on('before-quit', (event) => {
+    if (backgroundShutdown === 'idle') backgroundShutdown = 'preparing'
     if (deviceBattery.shutdownBeforeQuit(event)) return
     if (clipboardDomain && !clipboardDomain.isShutdownComplete()) {
       event.preventDefault()
       clipboardDomain.dispose().catch((error) => log('Clipboard shutdown failed:', error.code || 'SHUTDOWN_FAILED')).finally(() => app.quit())
       return
     }
-    // Flush the recording checkpoint within its shutdown budget and close any OCR model file.
     if (backgroundShutdown !== 'complete') {
       event.preventDefault()
       if (backgroundShutdown === 'pending') return

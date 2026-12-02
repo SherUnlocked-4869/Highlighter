@@ -180,6 +180,7 @@ function registerAllIpc({
   searchDomain,
   selectionDomain,
   ocrController,
+  ocrServiceRef,
   functionRouter,
   resolveUpdateService,
   // Injectable only so the registration test can keep the usage feature (worker, SQLite) out of
@@ -207,14 +208,14 @@ function registerAllIpc({
     }),
     getHistoryService,
     measurePreparation: (prepare) => performanceMonitor.measure('history.ocr.prepare', prepare),
+    onBusyChange: (busy) => ocrServiceRef?.get()?.setHistoryOcrBusy(busy),
     log
   })
   if (captureDomain && typeof captureDomain.attachHistoryOcrIndexer === 'function') {
     captureDomain.attachHistoryOcrIndexer(historyOcrIndexer)
   }
-  // N02: the app has no other quit hook for this queue (main.js is frozen by H05). 'will-quit'
-  // is emitted before the OCR sidecar is stopped, and dispose() makes the queue and any
-  // not-yet-started job bail out, so shutdown can never start a fresh sidecar or write a record.
+  // The sidecar shuts down during before-quit. Dispose the history queue as well
+  // so any remaining preparation is cancelled when the application exits.
   if (app && typeof app.once === 'function') {
     app.once('will-quit', () => historyOcrIndexer.dispose())
   }
@@ -423,7 +424,7 @@ function registerAllIpc({
 
   // The tray/selection-toolbar window listeners stay in main.js by design (D26): they are the
   // only channels the main page's preload owns directly and they need the reclaimer's arm().
-  return { recordController }
+  return { recordController, isHistoryOcrBusy: historyOcrIndexer.isBusy }
 }
 
 module.exports = { registerAllIpc, createHistoryFacade, createSettingsFacade }

@@ -13,6 +13,9 @@ const MODEL_FILES = [
 const MODEL_READ_CHUNK_BYTES = 256 * 1024
 const SIDECAR_SHUTDOWN_GRACE_MS = 1000
 const SIDECAR_EXIT_CONFIRM_MS = 250
+const ARENA_RECLAIM_PROTOCOL = 'cpu-arena-reclaim-v1'
+const ARENA_RECLAIM_DELAY_MS = 200
+const ARENA_RECLAIM_TIMEOUT_MS = 250
 
 function fileIdentity(stat) {
   return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':')
@@ -147,6 +150,14 @@ class OcrService {
     this.tempDir = path.resolve(options.tempDir)
     this.idleTimeoutMs = Number.isFinite(Number(options.idleTimeoutMs)) ? Number(options.idleTimeoutMs) : 30000
     this.idleTimer = null
+    this.arenaReclaimDelayMs = options.arenaReclaimDelayMs ?? ARENA_RECLAIM_DELAY_MS
+    this.arenaReclaimTimeoutMs = options.arenaReclaimTimeoutMs ?? ARENA_RECLAIM_TIMEOUT_MS
+    this.isArenaReclaimAllowed = options.isArenaReclaimAllowed ?? (() => true)
+    this.historyOcrBusy = options.historyOcrBusy === true
+    this.arenaReclaimSupported = false
+    this.arenaReclaimNeeded = false
+    this.arenaReclaimTimer = null
+    this.arenaReclaim = null
     this.validatedModelHashes = new Map()
     // A frame write that never flushes (a sidecar that stopped reading but is
     // still alive) would pin every later request behind the serialized chain.
@@ -324,6 +335,7 @@ class OcrService {
   handleReadyMessage(message) {
     const protocol = message && typeof message.protocol === 'object' && message.protocol ? message.protocol : null
     this.imageTransfer = protocol && protocol.imageTransfer === IMAGE_TRANSFER_FRAME ? IMAGE_TRANSFER_FRAME : null
+    this.arenaReclaimSupported = this.imageTransfer === IMAGE_TRANSFER_FRAME && protocol.arenaReclaim === ARENA_RECLAIM_PROTOCOL
     const advertised = Number(protocol && protocol.maxFrameBodyBytes)
     this.frameBodyLimit = Number.isFinite(advertised) && advertised > 0
       ? Math.min(FRAME_BODY_LIMIT, Math.floor(advertised))
@@ -436,10 +448,15 @@ class OcrService {
           const message = JSON.parse(line)
           onMessage(message)
           if (message.id) {
+            if (message.id === this.arenaReclaim?.id && typeof message.ok === 'boolean') {
+              if (!message.ok) this.disableArenaReclaim(message.error || 'unsupported command')
+              this.finishArenaReclaim()
+            }
             const pending = this.pending.get(message.id)
             if (pending) {
               this.pending.delete(message.id)
               clearTimeout(pending.timer)
+              if (this.arenaReclaimSupported && message.largeDetection === true) this.arenaReclaimNeeded = true
               if (message.ok) pending.resolve(message.result)
               else pending.reject(new Error(message.error || 'OCR 识别失败'))
             }
@@ -470,6 +487,7 @@ class OcrService {
     this.generation += 1
     this.process = null
     this.ready = false
+    this.resetArenaReclaim()
     this.imageTransfer = null
     this.frameBodyLimit = FRAME_BODY_LIMIT
     for (const pending of this.pending.values()) {
@@ -511,6 +529,84 @@ class OcrService {
     if (this.isBusy()) return false
     this.stop()
     return true
+  }
+
+  setHistoryOcrBusy(busy) {
+    this.historyOcrBusy = busy
+    if (busy) this.clearArenaReclaimTimer()
+    else this.scheduleArenaReclaim()
+  }
+
+  clearArenaReclaimTimer() {
+    clearTimeout(this.arenaReclaimTimer)
+    this.arenaReclaimTimer = null
+  }
+
+  canReclaimArena() {
+    const child = this.process
+    return this.arenaReclaimSupported && this.arenaReclaimNeeded && !this.arenaReclaim &&
+      this.ready && child && !child.killed && !this.stopping && !this.historyOcrBusy &&
+      !this.isBusy() && !child.stdin.writableLength && this.isArenaReclaimAllowed()
+  }
+
+  scheduleArenaReclaim() {
+    if (this.arenaReclaimTimer || !this.canReclaimArena()) return
+    // A quiet period batches consecutive requests. All queue and pipe checks
+    // are repeated immediately before writing the optional command.
+    this.arenaReclaimTimer = setTimeout(() => {
+      this.arenaReclaimTimer = null
+      if (this.canReclaimArena()) this.sendArenaReclaim()
+    }, this.arenaReclaimDelayMs)
+    this.arenaReclaimTimer.unref?.()
+  }
+
+  disableArenaReclaim(reason) {
+    this.arenaReclaimSupported = false
+    this.arenaReclaimNeeded = false
+    this.clearArenaReclaimTimer()
+    this.log('OCR arena reclaim disabled for this sidecar:', reason)
+  }
+
+  sendArenaReclaim() {
+    const child = this.process
+    const id = crypto.randomUUID()
+    let resolve
+    const done = new Promise((finish) => { resolve = finish })
+    const fail = (error) => {
+      if (this.arenaReclaim !== reclaim) return
+      this.log('OCR arena reclaim failed:', error.message)
+      this.discardProcess(child, error)
+    }
+    const timer = setTimeout(() => fail(new Error('OCR arena reclaim timed out')), this.arenaReclaimTimeoutMs)
+    timer.unref?.()
+    const reclaim = { id, timer, done, resolve }
+    this.arenaReclaimNeeded = false
+    this.arenaReclaim = reclaim
+    // Keep this outside business pending requests. Reclaim must not extend the
+    // idle exit deadline, and a queued recognition must wait for the reply or
+    // recovery before it writes to this child.
+    try {
+      child.stdin.write(`${JSON.stringify({ id, action: 'reclaimArena' })}\n`, (error) => {
+        if (error) fail(error)
+      })
+    } catch (error) {
+      fail(error)
+    }
+  }
+
+  finishArenaReclaim() {
+    const reclaim = this.arenaReclaim
+    if (!reclaim) return
+    this.arenaReclaim = null
+    clearTimeout(reclaim.timer)
+    reclaim.resolve()
+  }
+
+  resetArenaReclaim() {
+    this.arenaReclaimSupported = false
+    this.arenaReclaimNeeded = false
+    this.clearArenaReclaimTimer()
+    this.finishArenaReclaim()
   }
 
   request(payload, timeoutMs = 120000) {
@@ -601,6 +697,7 @@ class OcrService {
         () => {
           if (request) request.frameState = 'written'
           this.writingFrames.delete(key)
+          this.scheduleArenaReclaim()
         },
         (error) => {
           this.writingFrames.delete(key)
@@ -624,6 +721,7 @@ class OcrService {
     this.generation += 1
     this.process = null
     this.ready = false
+    this.resetArenaReclaim()
     this.imageTransfer = null
     this.frameBodyLimit = FRAME_BODY_LIMIT
     const recycled = new Error('OCR sidecar was recycled after a frame write failure')
@@ -698,6 +796,11 @@ class OcrService {
         // piece of state: it may still be in flight, and a late write failure
         // below must recycle the pipe even though this id left pending.
         this.pending.delete(id)
+        // A sent frame can still be inside native inference after the caller
+        // times out. Without its reply this generation cannot prove quiescence.
+        if (request.frameState !== 'queued' && this.arenaReclaimSupported) {
+          this.disableArenaReclaim('recognition timed out after its write started')
+        }
         reject(new Error('OCR recognition timed out'))
       }, timeoutMs)
       // queued  -> not started writing yet (safe to skip when the caller times out)
@@ -729,6 +832,7 @@ class OcrService {
       ? (options.signal ? AbortSignal.any([serviceSignal, options.signal]) : serviceSignal)
       : null
     backgroundSignal?.throwIfAborted()
+    this.clearArenaReclaimTimer()
     const requestOptions = {
       scaleFactor: Number(options.scaleFactor) || 1,
       detectAngle: !!options.detectAngle,
@@ -744,6 +848,7 @@ class OcrService {
       // request is in flight. Admit history work only after those requests settle.
       this.backgroundWaiting += 1
       try {
+        if (this.arenaReclaim) await waitWithAbort(this.arenaReclaim.done, backgroundSignal)
         await waitWithAbort(this.ensureStarted(), backgroundSignal)
         while (this.inFlight.size && !this.inFlight.has(cacheKey) && !this.resultCache.has(cacheKey)) {
           await waitWithAbort(Promise.allSettled(this.inFlight.values()), backgroundSignal)
@@ -751,6 +856,7 @@ class OcrService {
         backgroundSignal.throwIfAborted()
       } finally {
         this.backgroundWaiting -= 1
+        if (backgroundSignal.aborted) this.scheduleArenaReclaim()
       }
     }
     const cached = this.resultCache.get(cacheKey)
@@ -758,6 +864,7 @@ class OcrService {
       this.resultCache.delete(cacheKey)
       this.resultCache.set(cacheKey, cached)
       this.scheduleIdleStop()
+      this.scheduleArenaReclaim()
       return { ...cached, cached: true, durationMs: 0 }
     }
     const existing = this.inFlight.get(cacheKey)
@@ -772,12 +879,20 @@ class OcrService {
     }).finally(() => {
       this.inFlight.delete(cacheKey)
       this.scheduleIdleStop()
+      this.scheduleArenaReclaim()
     })
     this.inFlight.set(cacheKey, task)
     return task
   }
 
   async recognizeUncached(imageBuffer, options) {
+    if (this.arenaReclaim) {
+      const signal = this.backgroundAdmission.signal
+      await this.arenaReclaim.done
+      // Exit or timeout allows a new handshake. An explicit stop (quit or
+      // migration) must cancel the waiter instead of restarting the sidecar.
+      signal.throwIfAborted()
+    }
     await this.ensureStarted()
     if (this.imageTransfer === IMAGE_TRANSFER_FRAME) {
       // DEV-06: the image travels inside the stdin frame; no temp PNG is written.
@@ -809,6 +924,7 @@ class OcrService {
     this.backgroundAdmission.abort(error)
     this.backgroundAdmission = new AbortController()
     startTask?.controller.abort(error)
+    this.resetArenaReclaim()
     // Reject in-flight requests immediately instead of leaving them to the
     // per-request 120 s timeout: migration and quit paths await these promises,
     // and the old behaviour let a stop() (process=null) hide the exit event

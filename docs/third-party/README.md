@@ -1,5 +1,13 @@
 # Third-party notices
 
+## paddle-ocr-rs
+
+The native OCR helper includes [paddle-ocr-rs 0.6.1](https://crates.io/crates/paddle-ocr-rs/0.6.1),
+copyright 2024 paddle-ocr-rust Contributors, under the Apache License 2.0. The
+license text is in `LICENSE-Index-Translate.txt` and in the vendored crate's
+`LICENSE`. Highlighter adds detector input-size reporting and batch-end CPU
+arena reclamation. The crate provenance is in `native/ocr/vendor/paddle-ocr-rs/PROVENANCE.md`.
+
 ## Index-Translate (bilibili)
 
 `main/services/translation-proxy-service.js` contains a rewritten, in-process

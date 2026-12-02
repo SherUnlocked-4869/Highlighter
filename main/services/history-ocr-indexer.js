@@ -63,6 +63,7 @@ function createHistoryOcrIndexer(options = {}) {
     getHistoryService,
     prepareImage = prepareHistoryImage,
     measurePreparation = (prepare) => prepare(),
+    onBusyChange = () => {},
     log = () => {},
     schedule = (callback) => setImmediate(callback),
     cancelSchedule = (handle) => clearImmediate(handle),
@@ -78,6 +79,7 @@ function createHistoryOcrIndexer(options = {}) {
   const idleWaiters = []
   const queueLimit = Math.max(1, Number(maxQueueSize) || DEFAULT_MAX_QUEUE_SIZE)
   let running = false
+  let busy = false
   let disposed = false
   let scheduled = null
   let inFlightId = ''
@@ -162,8 +164,15 @@ function createHistoryOcrIndexer(options = {}) {
     }
   }
 
+  function setBusy(value) {
+    if (busy === value) return
+    busy = value
+    onBusyChange(value)
+  }
+
   function settleIdle() {
     if (!disposed && (running || queue.length)) return
+    setBusy(false)
     const waiters = idleWaiters.splice(0)
     const snapshot = stateSnapshot()
     for (const resolve of waiters) resolve(snapshot)
@@ -313,6 +322,7 @@ function createHistoryOcrIndexer(options = {}) {
     if (!indexingEnabled()) return false
     indexedIds.add(id)
     queue.push({ id, filePath })
+    setBusy(true)
     // N02 follow-up: "pending" is derived from this in-memory set (HistoryService.ocrStatusOf
     // asks isActive()), so accepting a job never rewrites the history store; the broadcast only
     // makes an open page re-read the projection and show "recognizing".
@@ -367,6 +377,7 @@ function createHistoryOcrIndexer(options = {}) {
     discard,
     dispose,
     idle,
+    isBusy: () => busy,
     state: stateSnapshot,
     has,
     isActive,

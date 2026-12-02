@@ -841,8 +841,6 @@ dependencies = [
 [[package]]
 name = "paddle-ocr-rs"
 version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f744f2ab40f89c1a89a60eb2e62187099e6f59229830bc2c1e25335563f7f3ce"
 dependencies = [
  "clipper-sys",
  "geo-clipper",

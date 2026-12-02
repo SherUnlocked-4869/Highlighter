@@ -8,6 +8,8 @@ const { spawn } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
 
 const crypto = require('node:crypto')
+const { createDataRootDomain } = require('../main/domains/data-root')
+const { createHistoryOcrIndexer } = require('../main/services/history-ocr-indexer')
 const { OcrService, MODEL_FILES, encodeImageFrame, IMAGE_FRAME } = require('../main/services/ocr-service')
 
 function deferred() {
@@ -1387,4 +1389,373 @@ test('DEV-06 a frame write that never flushes is reclaimed after the stall deadl
   assert.equal(recovered.text, `fake-frame:${recoveredImage.length}`)
   const starts = fs.readFileSync(path.join(root, 'starts.log'), 'utf8').trim().split('\n')
   assert.equal(starts.length, 2, 'the next recognition established exactly one fresh handshake')
+})
+
+const ARENA_RECLAIM_DELAY_MS = 20
+const ARENA_RECLAIM_TIMEOUT_MS = 80
+const ARENA_RECLAIM_CAPABILITY = 'cpu-arena-reclaim-v1'
+
+// Drive the production handshake and stdin/stdout handlers. Keep transport
+// settlement and replies separate so tests can park either side of the pipe.
+function createArenaReclaimHarness(t, {
+  capability = ARENA_RECLAIM_CAPABILITY,
+  idleTimeoutMs = 0,
+  holdWrite = () => false,
+  isArenaReclaimAllowed = () => true
+} = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const service = new OcrService({
+    sidecarPath: 'sidecar.exe',
+    modelDir: 'models',
+    tempDir: path.join(os.tmpdir(), 'highlighter-ocr-idle-tests'),
+    idleTimeoutMs,
+    arenaReclaimDelayMs: ARENA_RECLAIM_DELAY_MS,
+    arenaReclaimTimeoutMs: ARENA_RECLAIM_TIMEOUT_MS,
+    isArenaReclaimAllowed
+  })
+  const children = []
+  const writes = []
+  const turn = () => new Promise((resolve) => setImmediate(resolve))
+  service.validateFiles = () => {}
+  service.spawnSidecar = () => {
+    const child = createFakeGenerationChild()
+    children.push(child)
+    child.stdin.writableLength = 0
+    child.stdin.write = (chunk, callback) => {
+      let request
+      let image
+      if (Buffer.isBuffer(chunk)) {
+        const end = IMAGE_FRAME.fixedBytes + chunk.readUInt32LE(8)
+        request = JSON.parse(chunk.subarray(IMAGE_FRAME.fixedBytes, end).toString('utf8'))
+        image = chunk.subarray(end).toString('utf8')
+      } else {
+        request = JSON.parse(chunk)
+      }
+      child.stdin.writableLength += Buffer.byteLength(chunk)
+      const write = {
+        child,
+        request,
+        image,
+        flush(error) {
+          child.stdin.writableLength -= Buffer.byteLength(chunk)
+          callback?.(error)
+        },
+        reply(payload) {
+          child.stdout.emit('data', Buffer.from(`${JSON.stringify({ id: request.id, ...payload })}\n`))
+        }
+      }
+      writes.push(write)
+      if (holdWrite(write)) return false
+      write.flush()
+      return true
+    }
+    const protocol = { imageTransfer: IMAGE_FRAME.imageTransfer }
+    if (capability) protocol.arenaReclaim = capability
+    const ready = { type: 'ready', protocol }
+    queueMicrotask(() => child.stdout.emit('data', Buffer.from(`${JSON.stringify(ready)}\n`)))
+    return child
+  }
+  t.after(() => service.stop())
+
+  function recognize(image, options) {
+    const task = service.recognize(Buffer.from(image), options)
+    task.catch(() => {})
+    return task
+  }
+
+  function complete(image, largeDetection = false) {
+    const write = writes.find((entry) => entry.image === image)
+    assert.ok(write, `expected a recognition frame for ${image}`)
+    assert.equal(write.request.action, 'recognize')
+    write.reply({ ok: true, largeDetection, result: { text: image, durationMs: 1 } })
+  }
+
+  async function recognizeAndReply(image, largeDetection = false) {
+    const task = recognize(image)
+    await turn()
+    complete(image, largeDetection)
+    const result = await task
+    await turn()
+    return result
+  }
+
+  return {
+    service, children, writes, turn, recognize, complete, recognizeAndReply,
+    async advance(ms) {
+      t.mock.timers.tick(ms)
+      await turn()
+    },
+    reclaims: () => writes.filter(({ request }) => request.action === 'reclaimArena')
+  }
+}
+
+test('OCR reclaims once for a batch of large detections and keeps business cache entries clean', async (t) => {
+  const h = createArenaReclaimHarness(t)
+  const first = h.recognize('large-first')
+  const second = h.recognize('large-second')
+  await h.turn()
+  h.complete('large-first', true)
+  assert.deepEqual(await first, { text: 'large-first', durationMs: 1 })
+  await h.advance(3 * ARENA_RECLAIM_DELAY_MS)
+  assert.equal(h.reclaims().length, 0, 'unfinished recognition keeps the batch open')
+
+  h.complete('large-second', true)
+  await second
+  await h.advance(ARENA_RECLAIM_DELAY_MS)
+  assert.equal(h.reclaims().length, 1)
+  const [reclaim] = h.reclaims()
+  assert.deepEqual(Object.keys(reclaim.request).sort(), ['action', 'id'])
+  assert.equal(typeof reclaim.request.id, 'string')
+  reclaim.reply({ ok: true })
+  await h.advance(3 * ARENA_RECLAIM_DELAY_MS)
+  assert.equal(h.reclaims().length, 1)
+  assert.equal(h.service.process, h.children[0])
+  assert.equal(h.service.resultCache.size, 2)
+
+  assert.deepEqual(await h.recognize('large-first'), { text: 'large-first', cached: true, durationMs: 0 })
+  await h.recognizeAndReply('small-only')
+  await h.advance(3 * ARENA_RECLAIM_DELAY_MS)
+  assert.equal(h.reclaims().length, 1, 'small-only work does not create a new reclaim')
+})
+
+test('foreground OCR cancels the unsent reclaim and a new quiet window covers the batch', async (t) => {
+  const h = createArenaReclaimHarness(t)
+  await h.recognizeAndReply('large', true)
+  await h.advance(ARENA_RECLAIM_DELAY_MS - 1)
+  const priority = h.recognize('foreground-small')
+  await h.turn()
+  assert.equal(h.writes.at(-1).image, 'foreground-small')
+  await h.advance(3 * ARENA_RECLAIM_DELAY_MS)
+  assert.equal(h.reclaims().length, 0, 'the cancelled deadline cannot write ahead of foreground work')
+
+  h.complete('foreground-small')
+  assert.equal((await priority).text, 'foreground-small')
+  await h.advance(ARENA_RECLAIM_DELAY_MS)
+  assert.equal(h.reclaims().length, 1, 'the first large detection still needs to be reclaimed')
+  h.reclaims()[0].reply({ ok: true })
+})
+
+test('OCR waits for frame bytes to drain before sending internal reclaim', async (t) => {
+  const h = createArenaReclaimHarness(t, { holdWrite: ({ image }) => image === 'large-draining' })
+  await h.recognizeAndReply('large-draining', true)
+  await h.advance(3 * ARENA_RECLAIM_DELAY_MS)
+  assert.equal(h.reclaims().length, 0, 'a result may arrive before the transport write callback')
+  h.writes[0].flush()
+  await h.turn()
+  await h.advance(ARENA_RECLAIM_DELAY_MS)
+  assert.equal(h.reclaims().length, 1, 'draining the final frame makes reclaim eligible')
+  h.reclaims()[0].reply({ ok: true })
+})
+
+test('OCR defers reclaim while the history queue prepares the next image', async (t) => {
+  const h = createArenaReclaimHarness(t)
+  const preparationStarted = deferred()
+  const prepared = deferred()
+  const indexer = createHistoryOcrIndexer({
+    getSettings: () => ({ plugins: { ocr: true } }),
+    getHistoryService: () => ({ updateOcrText: () => true }),
+    getOcrService: () => ({
+      recognize: (image, options) => h.service.recognize(image, { ...options, background: true })
+    }),
+    onBusyChange: (busy) => h.service.setHistoryOcrBusy(busy),
+    async prepareImage(image) {
+      if (image === 'history-second') {
+        preparationStarted.resolve()
+        await prepared.promise
+      }
+      return Buffer.from(image)
+    }
+  })
+  t.after(() => {
+    indexer.dispose()
+    prepared.resolve()
+  })
+  indexer.enqueue({ id: '1', filePath: 'history-first' })
+  indexer.enqueue({ id: '2', filePath: 'history-second' })
+  await h.turn()
+  h.complete('history-first', true)
+  await preparationStarted.promise
+  await h.advance(3 * ARENA_RECLAIM_DELAY_MS)
+  assert.equal(h.reclaims().length, 0, 'an empty OCR service queue alone is insufficient')
+
+  prepared.resolve()
+  await h.turn()
+  h.complete('history-second', true)
+  assert.equal((await indexer.idle()).processedCount, 2)
+  await h.advance(ARENA_RECLAIM_DELAY_MS)
+  assert.equal(h.reclaims().length, 1)
+  h.reclaims()[0].reply({ ok: true })
+})
+
+test('foreground OCR arriving during reclaim runs ahead of waiting history after acknowledgement', async (t) => {
+  const h = createArenaReclaimHarness(t)
+  await h.recognizeAndReply('large', true)
+  await h.advance(ARENA_RECLAIM_DELAY_MS)
+  const [reclaim] = h.reclaims()
+  assert.ok(reclaim)
+
+  const history = h.recognize('history-during-reclaim', { background: true })
+  await h.turn()
+  const priority = h.recognize('foreground-during-reclaim')
+  await h.turn()
+  assert.equal(h.writes.at(-1), reclaim, 'no recognition bytes are sent during reclaim')
+  reclaim.reply({ ok: true })
+  await h.turn()
+  assert.deepEqual(h.writes.slice(2).map(({ image }) => image), ['foreground-during-reclaim'])
+  h.complete('foreground-during-reclaim')
+  assert.equal((await priority).text, 'foreground-during-reclaim')
+  await h.turn()
+  h.complete('history-during-reclaim')
+  assert.equal((await history).text, 'history-during-reclaim')
+  assert.equal(h.children.length, 1)
+  assert.equal(h.service.process, reclaim.child)
+})
+
+test('cancelling history admission during reclaim drops it without interfering with the sidecar', async (t) => {
+  const h = createArenaReclaimHarness(t)
+  await h.recognizeAndReply('large', true)
+  await h.advance(ARENA_RECLAIM_DELAY_MS)
+  const [reclaim] = h.reclaims()
+  assert.ok(reclaim)
+
+  const controller = new AbortController()
+  const history = h.recognize('history-cancelled', { background: true, signal: controller.signal })
+  const rejected = assert.rejects(history, { name: 'AbortError' })
+  await h.turn()
+  controller.abort()
+  await rejected
+  assert.equal(h.writes.at(-1), reclaim)
+  reclaim.reply({ ok: true })
+  await h.recognizeAndReply('foreground-after-cancel')
+  assert.equal(h.children.length, 1)
+  assert.deepEqual(h.writes.map(({ image }) => image), ['large', undefined, 'foreground-after-cancel'])
+})
+
+test('OCR reclaim preserves the original idle-stop deadline even when acknowledgement is absent', async (t) => {
+  const idleTimeoutMs = 60
+  const h = createArenaReclaimHarness(t, { idleTimeoutMs })
+  await h.recognizeAndReply('large', true)
+  await h.advance(ARENA_RECLAIM_DELAY_MS)
+  assert.equal(h.reclaims().length, 1)
+  await h.advance(idleTimeoutMs - ARENA_RECLAIM_DELAY_MS - 1)
+  assert.equal(h.service.process, h.children[0])
+  await h.advance(1)
+  assert.equal(h.service.process, null)
+  assert.equal(h.writes.at(-1).request.action, 'shutdown')
+  await h.advance(ARENA_RECLAIM_TIMEOUT_MS)
+  assert.equal(h.children.length, 1, 'the internal command cannot restart a stopped sidecar')
+})
+
+test('migration quiesces a scheduled OCR reclaim and waits for the original sidecar to exit', async (t) => {
+  let migrationInProgress = false
+  const h = createArenaReclaimHarness(t, { isArenaReclaimAllowed: () => !migrationInProgress })
+  await h.recognizeAndReply('large', true)
+  const original = h.children[0]
+  original.pid = 2000
+  let active = h.service
+  const clipboardStopped = deferred()
+  const domain = createDataRootDomain({
+    ocrServiceRef: { get: () => active, set: (value) => { active = value } },
+    getClipboardDomain: () => ({ quiesce: () => clipboardStopped.promise }),
+    recordDomain: { shutdown: async () => {} },
+    recordingServiceRef: { set: () => {} },
+    longCaptureDomain: { shutdown: async () => {} }
+  })
+  migrationInProgress = true
+  const stopped = domain.stopManagedDataWriters()
+  try {
+    await h.advance(ARENA_RECLAIM_DELAY_MS)
+    assert.equal(h.service.process, original, 'OCR has not stopped while another writer is quiescing')
+    assert.equal(h.reclaims().length, 0, 'a migration suppresses reclaim before reaching OCR shutdown')
+    clipboardStopped.resolve()
+    await h.turn()
+    assert.equal(h.writes.at(-1).request.action, 'shutdown')
+    assert.equal(active, h.service, 'migration retains the service until child exit is confirmed')
+  } finally {
+    clipboardStopped.resolve()
+    await h.turn()
+    original.emit('exit', 0)
+  }
+  await stopped
+  assert.equal(active, null)
+})
+
+test('stopping OCR during reclaim rejects work waiting for control and ignores late acknowledgements', async (t) => {
+  const h = createArenaReclaimHarness(t)
+  await h.recognizeAndReply('large', true)
+  await h.advance(ARENA_RECLAIM_DELAY_MS)
+  const [reclaim] = h.reclaims()
+  assert.ok(reclaim)
+  const waiting = h.recognize('foreground-before-quit')
+  const rejected = assert.rejects(waiting, { code: 'OCR_STOPPED' })
+  await h.turn()
+  await h.service.stop()
+  await rejected
+  reclaim.reply({ ok: true })
+  await h.advance(ARENA_RECLAIM_TIMEOUT_MS)
+  assert.equal(h.writes.at(-1).request.action, 'shutdown')
+  assert.equal(h.children.length, 1, 'aborted recognition must not create a sidecar after stop')
+  assert.equal(h.service.process, null)
+})
+
+for (const failure of ['timeout', 'exit', 'pipe error', 'write callback failure']) {
+  test(`OCR recovers waiting foreground work after a reclaim ${failure}`, async (t) => {
+    const h = createArenaReclaimHarness(t, {
+      holdWrite: ({ request }) => failure === 'write callback failure' && request.action === 'reclaimArena'
+    })
+    await h.recognizeAndReply('large', true)
+    await h.advance(ARENA_RECLAIM_DELAY_MS)
+    const [reclaim] = h.reclaims()
+    assert.ok(reclaim)
+
+    const waiting = h.recognize('foreground-after-failure')
+    await h.turn()
+    if (failure === 'timeout') {
+      reclaim.reply({ ok: 'true' })
+      await h.turn()
+      assert.equal(h.writes.at(-1), reclaim, 'a malformed acknowledgement cannot release the waiter')
+      await h.advance(ARENA_RECLAIM_TIMEOUT_MS)
+    } else if (failure === 'exit') {
+      reclaim.child.emit('exit', 7)
+    } else if (failure === 'pipe error') {
+      reclaim.child.stdin.emit('error', new Error('reclaim pipe closed'))
+    } else {
+      reclaim.flush(new Error('reclaim write failed'))
+    }
+    await h.turn()
+    reclaim.reply({ ok: true })
+    assert.equal(h.children.length, 2)
+    assert.equal(h.service.process, h.children[1])
+    assert.equal(h.writes.at(-1).child, h.children[1])
+    h.complete('foreground-after-failure')
+    assert.equal((await waiting).text, 'foreground-after-failure')
+    assert.equal((await h.recognize('large')).cached, true, 'replacing the helper preserves business result cache')
+  })
+}
+
+test('OCR accepts older and unrecognized arena capabilities without issuing reclaim', async (t) => {
+  for (const capability of [null, 'cpu-arena-reclaim-v2']) {
+    await t.test(String(capability), async (childTest) => {
+      const h = createArenaReclaimHarness(childTest, { capability })
+      await h.recognizeAndReply('large-legacy', true)
+      await h.advance(3 * ARENA_RECLAIM_DELAY_MS)
+      assert.equal(h.reclaims().length, 0)
+      assert.equal((await h.recognizeAndReply('after-legacy')).text, 'after-legacy')
+      assert.equal(h.children.length, 1)
+    })
+  }
+})
+
+test('a negative OCR reclaim reply disables the optional command for that warm sidecar', async (t) => {
+  const h = createArenaReclaimHarness(t)
+  await h.recognizeAndReply('large', true)
+  await h.advance(ARENA_RECLAIM_DELAY_MS)
+  const [reclaim] = h.reclaims()
+  assert.ok(reclaim)
+  reclaim.reply({ ok: false, error: 'unsupported action' })
+  await h.turn()
+  assert.equal((await h.recognizeAndReply('another-large', true)).text, 'another-large')
+  await h.advance(3 * ARENA_RECLAIM_DELAY_MS)
+  assert.equal(h.reclaims().length, 1)
+  assert.equal(h.children.length, 1)
 })

@@ -11,7 +11,7 @@ if (-not (Test-Path -LiteralPath $onnxRuntime)) {
 }
 
 $env:CARGO_TARGET_DIR = $targetDir
-& cargo build --release --manifest-path $manifest
+& cargo build --locked --release --manifest-path $manifest
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Copy-Item -LiteralPath (Join-Path $targetDir 'release\highlighter-ocr-sidecar.exe') -Destination $output -Force
