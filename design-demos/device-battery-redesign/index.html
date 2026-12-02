@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Highlighter · 设备电量页「外设」列表改版设计稿</title>
+  <!--
+    DEV-ONLY design draft (not shipped; design-demos/ is outside the build.files).
+    Loads the real shared/tokens.css and config/config.css inside a static copy of
+    the settings-window shell, so the draft uses the app's actual palette, type,
+    radii, glass material and icons instead of an approximation.
+
+    URL switches (used by capture.js):
+      ?theme=dark|light      body.dark
+      ?layout=old|new        old = the shipped layout (for the before shot)
+      ?set=user|dense|states|loading
+      ?cached=1              renders the in-memory-cache entry state
+  -->
+  <link rel="stylesheet" href="../../shared/tokens.css">
+  <link rel="stylesheet" href="../../config/config.css">
+  <link id="proposedStyles" rel="stylesheet" href="proposed.css" media="not all">
+  <style>
+    /* Capture mode: let the document grow to the full content height and pin the
+       shell to the viewport width. Horizontal metrics match the real window. */
+    html,body{height:auto;min-height:100%;overflow:visible}
+    .window-shell{height:auto;min-height:100vh}
+    .sidebar{min-height:100vh}
+    .workspace{min-height:100vh}
+    #view{overflow:visible;flex:0 0 auto}
+    /* Deterministic screenshots: no transitions, no caret, no animation phase. */
+    *{transition:none!important;animation:none!important;caret-color:transparent!important}
+  </style>
+</head>
+<body>
+  <div class="window-shell">
+    <aside class="sidebar">
+      <div class="brand"><span>High</span>lighter</div>
+      <div class="sidebar-search" role="search">
+        <span class="svg-icon sidebar-search-icon" style="--icon:url('../../config/icons/search.svg')" aria-hidden="true"></span>
+        <input id="settingsSearchInput" type="search" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" autocomplete="off" spellcheck="false" aria-controls="settingsSearchResults" aria-expanded="false" placeholder="搜索设置…" aria-label="搜索设置">
+        <kbd class="sidebar-search-kbd">Ctrl K</kbd>
+        <div id="settingsSearchResults" class="search-results" role="listbox" aria-label="搜索结果" hidden></div>
+      </div>
+      <nav>
+        <button class="nav-item" data-route="home"><i class="svg-icon nav-icon" style="--icon:url('../../config/icons/lightning.svg')" aria-hidden="true"></i><span>快捷功能</span></button>
+        <div class="nav-group"><b>工具箱</b></div>
+        <button class="nav-item" data-route="translation"><i class="svg-icon nav-icon" style="--icon:url('../../capture/icons/translate.svg')" aria-hidden="true"></i><span>翻译</span></button>
+        <button class="nav-item" data-route="chat"><i class="svg-icon nav-icon" style="--icon:url('../../config/icons/robot.svg')" aria-hidden="true"></i><span>AI 对话</span></button>
+        <button class="nav-item" data-route="history"><i class="svg-icon nav-icon" style="--icon:url('../../config/icons/history.svg')" aria-hidden="true"></i><span>截图历史</span></button>
+        <button class="nav-item" data-route="recording"><i class="svg-icon nav-icon" style="--icon:url('../../capture/icons/record.svg')" aria-hidden="true"></i><span>录屏</span></button>
+        <button class="nav-item active" type="button" data-route="device-battery"><i class="svg-icon nav-icon" style="--icon:url('../../config/icons/battery.svg')" aria-hidden="true"></i><span>设备电量</span></button>
+        <div class="nav-group"><b>工具设置</b></div>
+        <button class="nav-item" data-route="selection-toolbar"><i class="svg-icon nav-icon" style="--icon:url('../../config/icons/text-style.svg')" aria-hidden="true"></i><span>划词工具</span></button>
+        <button class="nav-item" data-route="local-search"><i class="svg-icon nav-icon" style="--icon:url('../../config/icons/search.svg')" aria-hidden="true"></i><span>本地搜索</span></button>
+        <button class="nav-item" data-route="clipboard-history"><i class="svg-icon nav-icon" style="--icon:url('../../config/icons/history.svg')" aria-hidden="true"></i><span>剪贴板历史</span></button>
+        <button class="nav-item" data-route="usage"><i class="svg-icon nav-icon" style="--icon:url('../../config/icons/usage.svg')" aria-hidden="true"></i><span>用量</span></button>
+        <div class="nav-group"><b>设置</b></div>
+        <button class="nav-item" data-route="settings-general"><i class="svg-icon nav-icon" style="--icon:url('../../config/icons/layout.svg')" aria-hidden="true"></i><span>通用</span></button>
+        <button class="nav-item" data-route="settings-function"><i class="svg-icon nav-icon" style="--icon:url('../../config/icons/settings.svg')" aria-hidden="true"></i><span>截图与录制</span></button>
+        <button class="nav-item" data-route="models"><i class="svg-icon nav-icon" style="--icon:url('../../config/icons/model.svg')" aria-hidden="true"></i><span>AI 与模型</span></button>
+        <button class="nav-item" data-route="settings-system"><i class="svg-icon nav-icon" style="--icon:url('../../config/icons/system.svg')" aria-hidden="true"></i><span>系统与数据</span></button>
+        <button class="nav-item about-item" data-route="about"><i class="svg-icon nav-icon" style="--icon:url('../../config/icons/info.svg')" aria-hidden="true"></i><span>关于</span></button>
+      </nav>
+    </aside>
+    <section class="workspace">
+      <header class="titlebar">
+        <div id="pageTitle">设备电量</div>
+        <div class="window-actions"><button id="minimize" title="最小化" aria-label="最小化"><span class="svg-icon" style="--icon:url('../../capture/icons/line.svg')" aria-hidden="true"></span></button><button id="close" title="关闭" aria-label="关闭"><span class="svg-icon" style="--icon:url('../../capture/icons/close.svg')" aria-hidden="true"></span></button></div>
+      </header>
+      <main id="view"></main>
+    </section>
+  </div>
+  <script>
+  (() => {
+    const params = new URLSearchParams(location.search)
+    const theme = params.get('theme') === 'dark' ? 'dark' : 'light'
+    const layout = params.get('layout') === 'old' ? 'old' : 'new'
+    const setName = params.get('set') || 'user'
+    const cached = params.get('cached') === '1'
+    const floating = params.get('floating') === '1'
+    if (theme === 'dark') document.body.classList.add('dark')
+    if (floating) document.body.classList.add('floating')
+    if (layout === 'new') document.getElementById('proposedStyles').media = 'all'
+
+    const SOURCE = {
+      bluetooth: { label: 'Windows 蓝牙', icon: 'bluetooth' },
+      gatt: { label: '低功耗蓝牙（BLE）', icon: 'bluetooth' },
+      logitech: { label: '罗技', icon: 'wireless' },
+      razer: { label: '雷蛇', icon: 'wireless' },
+      steelseries: { label: '赛睿', icon: 'wireless' },
+      hyperx: { label: 'HyperX', icon: 'wireless' },
+      sony: { label: '索尼', icon: 'bluetooth' },
+      apple: { label: 'Apple 蓝牙广播', icon: 'bluetooth' },
+      gaming: { label: 'Windows 游戏控制器', icon: 'wireless' },
+      hid: { label: 'HID', icon: 'usb' },
+      'phone-link': { label: '手机连接', icon: 'phone' }
+    }
+    const PART_LABEL = { left: '左耳', right: '右耳', case: '充电盒' }
+
+    // The user's real two devices from the screenshot supplied with the request.
+    const user = {
+      checked: '2026/12/2 21:50:10',
+      system: { state: 'no-battery', acOnline: true },
+      devices: [
+        { kind: 'mouse', name: 'MCHOSE A7 V2 Ultra+', source: 'hid', percent: 79, charging: false },
+        { kind: 'keyboard', name: 'MCHOSE K87S 2.4G', source: 'hid', percent: 58, charging: false }
+      ]
+    }
+    // Typical dense roster: varied kinds, sources, levels and the earbuds parts row.
+    const dense = {
+      checked: '2026/12/2 22:14:07',
+      system: { state: 'ready', percent: 74, charging: true, acOnline: true },
+      devices: [
+        { kind: 'mouse', name: 'MX Master 3S', source: 'bluetooth', percent: 82, charging: false },
+        { kind: 'keyboard', name: 'MX Keys S', source: 'bluetooth', percent: 64, charging: true },
+        { kind: 'headphones', name: 'WH-1000XM5', source: 'sony', percent: 47, charging: false },
+        { kind: 'earbuds', name: 'AirPods Pro', source: 'apple', percent: 71, parts: [
+          { part: 'left', percent: 78, charging: false },
+          { part: 'right', percent: 69, charging: false },
+          { part: 'case', percent: 45, charging: true }
+        ] },
+        { kind: 'controller', name: 'Xbox 无线控制器', source: 'gaming', percent: 88, charging: false },
+        { kind: 'mouse', name: 'G Pro X Superlight', source: 'logitech', percent: 22, charging: false },
+        { kind: 'keyboard', name: 'RK87', source: 'hid', percent: null, charging: null }
+      ]
+    }
+    // One card per visual state, for the states shot.
+    const states = {
+      checked: '2026/12/2 22:20:36',
+      system: { state: 'ready', percent: 74, charging: false, acOnline: true },
+      devices: [
+        { kind: 'mouse', name: 'MX Master 3S', source: 'bluetooth', percent: 82, charging: false },
+        { kind: 'keyboard', name: 'MX Keys S', source: 'bluetooth', percent: 44, charging: true },
+        { kind: 'mouse', name: 'G Pro X Superlight', source: 'logitech', percent: 12, charging: false },
+        { kind: 'keyboard', name: 'RK87', source: 'hid', percent: null, charging: null },
+        { kind: 'earbuds', name: 'AirPods Pro', source: 'apple', percent: 71, parts: [
+          { part: 'left', percent: 78, charging: false },
+          { part: 'right', percent: 69, charging: false },
+          { part: 'case', percent: 45, charging: true }
+        ] },
+        { kind: 'headphones', name: 'WH-1000XM5', source: 'sony', percent: 47, charging: false, stale: true }
+      ]
+    }
+    const loading = { checked: null, system: { state: 'unavailable' }, devices: [] }
+    const SETS = { user, dense, states, loading }
+    const data = SETS[setName] || user
+
+    const esc = (value) => String(value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))
+    const levelOf = (device) => Number.isInteger(device.percent) && !device.charging
+      ? (device.percent <= 15 ? 'low' : device.percent <= 25 ? 'warning' : '') : ''
+
+    function statusOf(device) {
+      if (device.stale) return '上次读数，可能已过期'
+      if (device.percent === null) return '未报告电量'
+      if (device.charging) return '充电中'
+      if (device.percent <= 15) return '电量低'
+      if (device.percent <= 25) return '电量偏低'
+      if (device.estimated) return '估算'
+      return ''
+    }
+
+    function percentMarkup(device, percent) {
+      if (!Number.isInteger(percent)) return '<span class="device-battery-unknown">—</span>'
+      return `<span class="device-battery-percent">${percent}<span class="device-battery-percent-sign">%</span></span>`
+    }
+
+    function ringMarkup(device) {
+      const percent = Number.isInteger(device.percent) ? device.percent : 0
+      const filled = percent > 0
+      const badge = device.charging
+        ? '<span class="device-battery-charge-badge"><span class="svg-icon" aria-hidden="true"></span></span>'
+        : ''
+      return `<div class="device-battery-ring" aria-hidden="true">`
+        + `<span class="device-battery-arc"${filled ? ` data-filled style="--battery-angle:${percent / 100}turn"` : ''}></span>`
+        + `<span class="svg-icon device-battery-icon" data-kind="${esc(device.kind)}"></span>`
+        + badge
+        + '</div>'
+    }
+
+    function partsMarkup(parts) {
+      if (!parts || !parts.length) return ''
+      const items = parts.map((part) => `<li${part.charging ? ' data-charging="true"' : ''}>`
+        + `<span class="device-battery-part-label">${PART_LABEL[part.part]}</span>`
+        + percentMarkup(part, part.percent)
+        + '</li>').join('')
+      return `<ul class="device-battery-parts">${items}</ul>`
+    }
+
+    function sourceOf(device) {
+      return SOURCE[device.source] || SOURCE.hid
+    }
+
+    // ---- new compact card --------------------------------------------------
+    function compactCard (rawDevice) {
+      // Entering the page from the in-memory cache marks every replayed reading
+      // stale until the fresh snapshot lands; the status row says so.
+      const device = cached && !rawDevice.stale ? { ...rawDevice, stale: true } : rawDevice
+      const level = levelOf(device)
+      const source = sourceOf(device)
+      const charging = device.charging === true ? ' data-charging="true"' : ''
+      const levelAttr = level ? ` data-level="${level}"` : ''
+      const status = statusOf(device)
+      return `<li class="device-battery-tile"${levelAttr}${charging}>`
+        + ringMarkup(device)
+        + `<b class="device-battery-name" title="${esc(device.name)}"><bdi>${esc(device.name)}</bdi></b>`
+        + `<span class="device-battery-meta">`
+        + `<span class="device-battery-level"><span class="svg-icon device-battery-battery-icon" aria-hidden="true"></span>${percentMarkup(device, device.percent)}</span>`
+        + `<span class="device-battery-source" title="数据来源：${esc(source.label)}"><span class="svg-icon device-battery-connection-icon" data-source="${source.icon}" aria-hidden="true"></span><span class="device-battery-source-label">${esc(source.label)}</span></span>`
+        + '</span>'
+        + `<small class="device-battery-status">${status}</small>`
+        + partsMarkup(device.parts)
+        + '</li>'
+    }
+
+    // ---- shipped layout (before) ------------------------------------------
+    function legacyPercent(device) {
+      return Number.isInteger(device.percent)
+        ? `<span class="device-battery-percent">${device.percent}<span class="device-battery-percent-sign">%</span></span>`
+        : '<span class="device-battery-unknown">未报告电量</span>'
+    }
+    function legacyRing(device) {
+      const percent = Number.isInteger(device.percent) ? device.percent : 0
+      const filled = percent > 0
+      const badge = device.charging
+        ? '<span class="device-battery-charge-badge"><span class="svg-icon"></span></span>'
+        : ''
+      return `<div class="device-battery-ring" aria-hidden="true">`
+        + `<span class="device-battery-arc"${filled ? ` data-filled style="--battery-angle:${percent / 100}turn"` : ''}></span>`
+        + `<span class="svg-icon device-battery-icon" data-kind="${esc(device.kind)}"></span>`
+        + badge + '</div>'
+    }
+    function legacyCard(device) {
+      const level = levelOf(device)
+      const source = sourceOf(device)
+      const charging = device.charging === true ? ' data-charging="true"' : ''
+      const levelAttr = level ? ` data-level="${level}"` : ''
+      const meta = device.stale ? '上次读数，可能已过期' : source.label
+      return `<li class="device-battery-tile">`
+        + `<div class="device-battery-reading"${levelAttr}${charging}>`
+        + legacyRing(device)
+        + legacyPercent(device)
+        + `<b class="device-battery-name"><bdi>${esc(device.name)}</bdi></b>`
+        + `<small class="device-battery-meta">${meta}</small>`
+        + '</div>'
+        + partsMarkup(device.parts)
+        + '</li>'
+    }
+
+    function updatedMarkup() {
+      if (cached) {
+        return `上次检查：${esc(data.checked)} · <span class="device-battery-live">正在更新读数…</span>`
+      }
+      return data.checked ? `上次检查：${esc(data.checked)}` : '尚无检查时间'
+    }
+
+    function systemMarkup() {
+      const system = data.system
+      if (system.state === 'ready') {
+        const level = system.percent <= 15 && !system.charging ? ' data-level="low"' : system.percent <= 25 && !system.charging ? ' data-level="warning"' : ''
+        const states = []
+        if (system.charging) states.push('充电中')
+        if (system.acOnline) states.push('已接通电源')
+        return `<div class="device-battery-reading"${level}>`
+          + `<span class="device-battery-percent">${system.percent}<span class="device-battery-percent-sign">%</span></span>`
+          + `<small class="device-battery-meta device-battery-status">${states.join(' · ')}</small>`
+          + '</div>'
+      }
+      if (system.state === 'no-battery') {
+        return '<p class="device-battery-note">本机无电池</p><p class="device-battery-note">已接通电源</p>'
+      }
+      return '<p class="device-battery-note">暂时无法读取本机电池。</p>'
+    }
+
+    function emptyMarkup() {
+      if (setName === 'loading') {
+        return '<p class="device-battery-note device-battery-loading"><span class="device-battery-spinner" aria-hidden="true"></span>正在读取电量…</p>'
+      }
+      if (!data.devices.length) return '<p class="device-battery-note">未检测到可读取的外设。</p>'
+      return ''
+    }
+
+    function deviceSectionMarkup() {
+      const cards = data.devices.map(layout === 'old' ? legacyCard : compactCard).join('')
+      const empty = emptyMarkup()
+      if (layout === 'old') {
+        return `<section class="section"><h2 class="section-title">外设</h2><div class="card device-battery-panel">`
+          + `<p class="device-battery-note" id="deviceBatteryEmpty">${empty}</p>`
+          + `<ul class="device-battery-grid" id="deviceBatteryDevices"${empty ? ' hidden' : ''}>${cards}</ul>`
+          + '</div></section>'
+      }
+      return `<section class="section" id="deviceBatteryDevicesSection"><h2 class="section-title">外设</h2>`
+        + `<div class="card device-battery-panel">${empty || `<ul class="device-battery-grid" id="deviceBatteryDevices">${cards}</ul>`}</div>`
+        + '</section>'
+    }
+
+    document.getElementById('view').innerHTML = `<div class="page device-battery-page">`
+      + `<div class="page-head"><div><h1>设备电量</h1><p>查看本机与兼容外设的电量。</p></div>`
+      + `<button class="button" type="button" id="deviceBatteryRefresh"><span class="svg-icon" aria-hidden="true" style="--icon:url('../../config/icons/refresh.svg')"></span><span>刷新</span></button></div>`
+      + `<p class="device-battery-meta" id="deviceBatteryUpdated">${updatedMarkup()}</p>`
+      + '<p class="device-battery-feedback" id="deviceBatteryFeedback" role="status"></p>'
+      + deviceSectionMarkup()
+      + `<section class="section"><h2 class="section-title">本机电池</h2><div class="card device-battery-system" id="deviceBatterySystem">${systemMarkup()}</div></section>`
+      + `<section class="section"><h2 class="section-title">支持说明</h2><p class="device-battery-note">读数来自 Windows、蓝牙设备及部分兼容的 USB 设备、2.4 GHz 接收器、游戏手柄和 Apple 耳机。手机读数也可能来自「手机连接」的本机缓存。实际可读性取决于型号、驱动、连接方式和设备状态；并非所有设备都会报告电量、充电状态或耳机分项。</p></section>`
+      + '</div>'
+  })()
+  </script>
+</body>
+</html>

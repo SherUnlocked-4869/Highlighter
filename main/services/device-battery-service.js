@@ -44,14 +44,30 @@ function createDeviceBatteryService({
   const decode = createSnapshotDecoder()
   const empty = (status) => ({ status, system: normalizeSystem(), devices: [] })
   let snapshot = { ...empty('paused'), updatedAt: null, revision }
+  // Last real reading, replayed on page re-entry so the panel never flashes empty.
+  let lastReading = null
 
-  function publish(next) {
-    snapshot = {
-      ...next,
-      updatedAt: next.status === 'ready' || next.status === 'partial' ? now() : null,
-      revision: ++revision
+  function publish(next, { updatedAt } = {}) {
+    const at = updatedAt !== undefined
+      ? updatedAt
+      : next.status === 'ready' || next.status === 'partial' ? now() : null
+    if (next.status === 'ready' || next.status === 'partial') {
+      lastReading = { system: next.system, devices: next.devices, updatedAt: at }
     }
+    snapshot = { ...next, updatedAt: at, revision: ++revision }
     onSnapshot(snapshot)
+  }
+
+  // Republish the last real reading, flagged so the renderer can mark it cached.
+  function replay(status) {
+    if (!lastReading) {
+      publish(empty(status))
+      return
+    }
+    publish(
+      { status, system: lastReading.system, devices: lastReading.devices, cached: true },
+      { updatedAt: lastReading.updatedAt }
+    )
   }
 
   function finishRefresh(status) {
@@ -80,13 +96,13 @@ function createDeviceBatteryService({
     if (run && (processRun !== run || run.stopping)) return
     log('device-battery-helper', { reason })
     stop(run, 'failed')
-    if (active) publish(empty('unavailable'))
+    if (active) replay('unavailable')
     finishRefresh('unavailable')
   }
 
   function start() {
     if (!active || disposed || processRun) return
-    if (!supported) { publish(empty('unavailable')); return }
+    if (!supported) { replay('unavailable'); return }
     lastStart = monotonicNow()
     let child
     try {
@@ -118,7 +134,9 @@ function createDeviceBatteryService({
       } else if (run.sawResult) {
         throw new Error('battery-loading-after-result')
       }
-      publish(next)
+      // A cold sidecar reports loading first; keep showing the cached reading.
+      if (next.status === 'loading' && lastReading) replay('loading')
+      else publish(next)
       if (receipt && pendingRefresh?.run === run && pendingRefresh.id === receipt.id) {
         finishRefresh(next.status === 'partial' ? 'partial' : receipt.status)
       }
@@ -151,12 +169,12 @@ function createDeviceBatteryService({
     if (disposed || active === Boolean(value)) return
     active = Boolean(value)
     if (active) {
-      publish(empty('loading'))
+      replay('loading')
       if (processRun?.stopping) processRun.restartOnClose = true
       else start()
     } else {
       stop(processRun)
-      publish(empty('paused'))
+      replay('paused')
       finishRefresh('paused')
     }
   }
@@ -174,7 +192,7 @@ function createDeviceBatteryService({
       return
     }
     if (!processRun) {
-      publish(empty('loading'))
+      replay('loading')
       start()
     }
     const run = processRun

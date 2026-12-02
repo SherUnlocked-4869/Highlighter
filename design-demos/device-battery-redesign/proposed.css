@@ -1,0 +1,234 @@
+/*
+ * DEV-ONLY design draft: the proposed "external devices" layout for the
+ * Device Battery page (工具箱 → 设备电量). Not shipped — design-demos/ is not
+ * part of the electron-builder build files.
+ *
+ * This file is the draft contract for the production change:
+ *   - every colour, radius and shadow comes from shared/tokens.css; nothing here
+ *     introduces a new palette value, so light/dark/system themes keep working;
+ *   - the section keeps its container (the original page's card) and only the
+ *     tiles inside are rebuilt: compact width, icon on top, one bottom row with
+ *     「电量 | 数据来源/连接」, exactly the reference layout, drawn with the app's
+ *     own icons and type scale;
+ *   - two variants are rendered for review: the default "tray" (tiles are inset
+ *     wells inside the card) and ?floating=1 (tiles are their own glass cards).
+ */
+
+/* ---------------------------------------------------------------- grid ---
+ * auto-fill + 1fr: the row always fills the card exactly (no dead strip on the
+ * right), while the track count still comes from a 160 px minimum — four
+ * comfortable ~196 px cards at the default 1120 px window, three at the
+ * minimum window width. The old layout stretched two tiles to ~402 px each. */
+.device-battery-grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(160px,1fr));
+  gap:12px;
+  margin:0;
+  padding:0;
+  list-style:none;
+}
+
+/* The section container: same glass card the page already used for this list,
+ * height now hugs the tiles instead of a fixed 300 px block. */
+.device-battery-panel{padding:12px}
+
+.device-battery-loading{margin:0;padding:6px 2px 2px}
+
+/* ---------------------------------------------------------------- tile ---
+ * Default: an inset well on the card's surface ladder (bench < card < tile), so
+ * the device group reads as one panel with compartments rather than a grid of
+ * floating cards. --floating swaps this for a raised glass card (see below). */
+.device-battery-tile{
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  min-block-size:144px;
+  padding:12px 12px 10px;
+  border:1px solid var(--line);
+  border-radius:var(--radius-sm);
+  background:var(--surface);
+}
+
+body.floating .device-battery-tile{
+  border-color:var(--glass-line);
+  border-radius:var(--radius);
+  background:var(--glass-2);
+  -webkit-backdrop-filter:blur(var(--glass-blur-2)) saturate(var(--glass-sat-2));
+  backdrop-filter:blur(var(--glass-blur-2)) saturate(var(--glass-sat-2));
+  box-shadow:var(--shadow-1),var(--glass-hi);
+}
+body.floating .device-battery-panel{border:0;background:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}
+
+/* ---------------------------------------------------------------- ring ---
+ * Same conic-gradient ring as today, scaled from 84 px / 5.5 px stroke to
+ * 56 px / 4.5 px stroke; the kind icon keeps the card identity. */
+.device-battery-ring{
+  --battery-stroke:4.5px;
+  --battery-track:color-mix(in srgb,var(--text) 20%,var(--surface));
+  --battery-ring-color:var(--battery-level-color,var(--text));
+  position:relative;
+  display:grid;
+  place-items:center;
+  inline-size:56px;
+  aspect-ratio:1;
+  margin-block-end:6px;
+  color:var(--text);
+  flex:0 0 auto;
+}
+.device-battery-arc{
+  position:absolute;
+  inset:0;
+  border-radius:50%;
+  background:conic-gradient(var(--battery-ring-color) var(--battery-angle,0turn),var(--battery-track) 0);
+  mask-image:radial-gradient(farthest-side,transparent calc(100% - var(--battery-stroke) - .5px),
+    #000 calc(100% - var(--battery-stroke) + .5px),#000 calc(100% - .5px),transparent);
+}
+.device-battery-arc[data-filled]::before,.device-battery-arc[data-filled]::after{
+  content:"";position:absolute;top:0;left:calc(50% - var(--battery-stroke) / 2);
+  inline-size:var(--battery-stroke);block-size:50%;transform-origin:center bottom;
+  background:radial-gradient(circle closest-side,var(--battery-ring-color) calc(100% - .5px),transparent)
+    center top/var(--battery-stroke) var(--battery-stroke) no-repeat;
+}
+.device-battery-arc[data-filled]::after{rotate:var(--battery-angle)}
+.device-battery-icon{
+  --icon:url("icons/laptop.svg");
+  inline-size:19px;
+  block-size:19px;
+  pointer-events:none;
+}
+.device-battery-icon[data-kind=mouse]{--icon:url("icons/mouse.svg")}
+.device-battery-icon[data-kind=keyboard]{--icon:url("icons/keyboard.svg")}
+.device-battery-icon[data-kind=headphones]{--icon:url("icons/headphones.svg")}
+.device-battery-icon[data-kind=earbuds]{--icon:url("icons/earbuds.svg")}
+.device-battery-icon[data-kind=controller]{--icon:url("icons/controller.svg")}
+.device-battery-charge-badge{
+  position:absolute;
+  inset-inline-end:-1px;
+  inset-block-end:-1px;
+  display:grid;
+  place-items:center;
+  inline-size:17px;
+  aspect-ratio:1;
+  border:2px solid var(--surface);
+  border-radius:50%;
+  color:var(--surface);
+  background:var(--battery-ring-color);
+}
+body.floating .device-battery-charge-badge{border-color:var(--bg)}
+.device-battery-charge-badge .svg-icon{--icon:url("icons/lightning.svg");inline-size:9px;block-size:9px}
+.device-battery-tile[data-charging=true] .device-battery-ring{--battery-ring-color:var(--ok)}
+
+/* ---------------------------------------------------------------- text ---
+ * Name keeps the 13 px/600 role it had; the big 24 px percentage moves into the
+ * bottom row, as in the reference, so the card reads icon → name → reading. */
+.device-battery-name{
+  display:block;
+  max-inline-size:100%;
+  color:var(--text);
+  font-size:13px;
+  font-weight:600;
+  line-height:1.4;
+  text-align:center;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+
+/* Bottom row: battery glyph + percent on the left, the connection/source badge
+ * on the right — the reference's 「电量 | 连接」 pair, in the app's type. */
+.device-battery-tile .device-battery-meta{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  inline-size:100%;
+  margin-block-start:0;
+  padding-block-start:8px;
+  color:var(--muted);
+  font-size:12px;
+  line-height:1.3;
+}
+.device-battery-level{display:inline-flex;align-items:center;gap:4px;min-inline-size:0;white-space:nowrap}
+.device-battery-battery-icon{--icon:url("icons/battery.svg");inline-size:14px;block-size:14px;opacity:.8}
+.device-battery-percent{
+  color:var(--battery-level-color,var(--text));
+  font-size:13.5px;
+  font-weight:600;
+  font-variant-numeric:tabular-nums;
+  line-height:1.2;
+  white-space:nowrap;
+}
+.device-battery-percent-sign{margin-inline-start:1px;font-size:.72em;font-weight:500}
+.device-battery-unknown{color:var(--muted);font-size:12px;white-space:nowrap}
+.device-battery-source{display:inline-flex;align-items:center;gap:4px;min-inline-size:0}
+.device-battery-connection-icon{inline-size:14px;block-size:14px;opacity:.8}
+.device-battery-connection-icon[data-source=bluetooth]{--icon:url("icons/bluetooth.svg")}
+.device-battery-connection-icon[data-source=wireless]{--icon:url("icons/wireless.svg")}
+.device-battery-connection-icon[data-source=usb]{--icon:url("icons/usb.svg")}
+.device-battery-connection-icon[data-source=phone]{--icon:url("icons/phone.svg")}
+.device-battery-source-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+
+/* Reserved status line: charging / low / warning / estimated / stale / unknown.
+ * Reserving the row keeps every card the same height and keeps the bottom rows
+ * of a card row on one baseline (no card jumps when a state appears). */
+.device-battery-tile .device-battery-status{
+  display:block;
+  min-block-size:16px;
+  margin-block-start:2px;
+  font-size:12px;
+  line-height:16px;
+  text-align:center;
+  color:var(--muted);
+}
+.device-battery-tile[data-charging=true] .device-battery-status{color:var(--ok)}
+.device-battery-tile[data-level=warning] .device-battery-status{color:var(--warn)}
+.device-battery-tile[data-level=low] .device-battery-status{color:var(--danger)}
+.device-battery-tile[data-level=warning]{--battery-level-color:var(--warn)}
+.device-battery-tile[data-level=low]{--battery-level-color:var(--danger)}
+
+/* Earbuds parts: one compact line under a hairline — label + value per part,
+ * spread across the card. The card only grows by ~28 px instead of becoming a
+ * table, and the three readings stay on one baseline with the card's own row. */
+.device-battery-parts{
+  display:flex;
+  justify-content:space-between;
+  gap:4px;
+  inline-size:100%;
+  margin:6px 0 0;
+  padding:6px 0 0;
+  border-block-start:1px solid var(--line);
+  list-style:none;
+}
+.device-battery-parts>li{display:flex;align-items:baseline;justify-content:center;gap:3px;min-inline-size:0}
+.device-battery-part-label{color:var(--muted);font-size:11px;line-height:1.5;white-space:nowrap}
+.device-battery-parts .device-battery-percent{font-size:12px;line-height:1.5}
+.device-battery-parts .device-battery-percent-sign{font-size:.72em}
+.device-battery-parts .device-battery-unknown{font-size:11.5px;line-height:1.5}
+.device-battery-parts>li[data-charging=true] .device-battery-percent{color:var(--ok)}
+
+/* -------------------------------------------------- entry update status ---
+ * When the page opens from the in-memory cache, the readout renders immediately
+ * and this pulsing dot + label explains why the numbers may be a few seconds old.
+ * (Cached readings also carry the existing 「上次读数，可能已过期」 wording in
+ * the card status row; this is the page-level half.) */
+.device-battery-live{display:inline-flex;align-items:center;gap:5px;margin-inline-start:2px;color:var(--text-dim)}
+.device-battery-live::before{content:"";inline-size:6px;block-size:6px;border-radius:50%;background:var(--primary-text);animation:device-battery-pulse 1.6s ease-in-out infinite}
+@keyframes device-battery-pulse{0%,100%{opacity:.3}50%{opacity:1}}
+
+/* First visit has nothing cached, so the section shows a compact spinner row
+ * instead of an empty panel. */
+.device-battery-loading{display:flex;align-items:center;gap:8px;padding-block:10px;color:var(--muted);font-size:12.5px}
+.device-battery-spinner{inline-size:14px;block-size:14px;border:2px solid var(--line-2);border-top-color:var(--text-dim);border-radius:50%;animation:device-battery-spin .9s linear infinite}
+@keyframes device-battery-spin{to{rotate:1turn}}
+
+@media(prefers-reduced-motion:reduce){
+  .device-battery-live::before,.device-battery-spinner{animation:none}
+}
+
+@media(forced-colors:active){
+  .device-battery-ring{--battery-ring-color:CanvasText;--battery-track:GrayText}
+  .device-battery-tile[data-charging=true] .device-battery-ring{--battery-ring-color:Highlight}
+  .device-battery-arc{forced-color-adjust:none}
+  .device-battery-charge-badge{forced-color-adjust:none;color:HighlightText;border-color:Canvas}
+  .device-battery-icon,.device-battery-battery-icon,.device-battery-connection-icon{forced-color-adjust:none;color:CanvasText}
+}

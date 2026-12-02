@@ -4,6 +4,22 @@ const DEVICE_BATTERY_STATUS = new Set(['loading', 'ready', 'partial', 'unavailab
 const DEVICE_BATTERY_KINDS = new Set(['mouse', 'keyboard', 'headphones', 'earbuds', 'controller', 'pen', 'speaker', 'other', 'phone'])
 const DEVICE_BATTERY_SOURCES = new Set(['bluetooth', 'gatt', 'logitech', 'razer', 'steelseries', 'hyperx', 'sony', 'apple', 'gaming', 'hid', 'phone-link'])
 const DEVICE_BATTERY_PARTS = ['left', 'right', 'case']
+// The connection badge only classifies where the reading comes from; the label
+// next to it stays the existing, localized source text (the protocol has no
+// transport field, so the source is the closest truthful signal).
+const DEVICE_BATTERY_SOURCE_ICONS = {
+  bluetooth: 'bluetooth',
+  gatt: 'bluetooth',
+  apple: 'bluetooth',
+  sony: 'bluetooth',
+  logitech: 'wireless',
+  razer: 'wireless',
+  steelseries: 'wireless',
+  hyperx: 'wireless',
+  gaming: 'wireless',
+  hid: 'usb',
+  'phone-link': 'phone'
+}
 
 let deviceBatteryPage = null
 
@@ -27,6 +43,10 @@ function deviceBatteryAcText(acOnline) {
   return typeof acOnline === 'boolean' ? deviceBatteryText(acOnline ? 'ac-online' : 'ac-offline') : ''
 }
 
+function deviceBatteryKnown(percent) {
+  return Number.isInteger(percent) && percent >= 0 && percent <= 100
+}
+
 function deviceBatteryRing(kind, percent, charging) {
   const ring = deviceBatteryElement('div', 'device-battery-ring')
   ring.setAttribute('aria-hidden', 'true')
@@ -47,25 +67,29 @@ function deviceBatteryRing(kind, percent, charging) {
   return ring
 }
 
-function deviceBatteryReading(reading, number, { stale = false, estimated = false, kind, name } = {}) {
+// Compact percentage for the card's bottom row: the sign keeps its small style,
+// unknown readings collapse to a dash instead of a sentence.
+function deviceBatteryPercent(number, percent) {
+  if (!deviceBatteryKnown(percent)) return deviceBatteryElement('span', 'device-battery-unknown', '—')
+  const label = deviceBatteryElement('span', 'device-battery-percent')
+  for (const part of number.formatToParts(percent / 100)) {
+    label.append(deviceBatteryElement('span', part.type === 'percentSign' ? 'device-battery-percent-sign' : '', part.value))
+  }
+  return label
+}
+
+// The system card keeps the original single-row reading: percentage plus the
+// text states, no ring and no source badge.
+function deviceBatteryReading(reading, number, stale = false) {
   const { percent, charging, acOnline } = reading
-  const known = Number.isInteger(percent) && percent >= 0 && percent <= 100
+  const known = deviceBatteryKnown(percent)
   const group = deviceBatteryElement('div', 'device-battery-reading')
   if (charging === true && !stale) group.dataset.charging = 'true'
-  if (kind) group.append(deviceBatteryRing(kind, known ? percent : null, group.dataset.charging === 'true'))
   const label = deviceBatteryElement('span', known ? 'device-battery-percent' : 'device-battery-unknown')
-  if (known && kind) {
-    for (const part of number.formatToParts(percent / 100)) {
-      label.append(deviceBatteryElement('span', part.type === 'percentSign' ? 'device-battery-percent-sign' : '', part.value))
-    }
-  } else {
-    label.textContent = known ? number.format(percent / 100) : deviceBatteryText('not-reported')
-  }
+  label.textContent = known ? number.format(percent / 100) : deviceBatteryText('not-reported')
   group.append(label)
-  if (name) group.append(name)
   const states = []
   if (known) {
-    if (estimated) states.push(deviceBatteryText('estimated'))
     if (!stale && percent <= 25) {
       group.dataset.level = percent <= 15 ? 'low' : 'warning'
       states.push(deviceBatteryText(group.dataset.level))
@@ -79,28 +103,91 @@ function deviceBatteryReading(reading, number, { stale = false, estimated = fals
   return group
 }
 
-function deviceBatteryTileContent(device, number, stale) {
-  const kind = DEVICE_BATTERY_KINDS.has(device.kind) ? device.kind : 'other'
-  const meta = [deviceBatteryText(DEVICE_BATTERY_SOURCES.has(device.source) ? `source.${device.source}` : `kind.${kind}`)]
-  if (stale) meta.push(deviceBatteryText('last-reading'))
-  const name = deviceBatteryElement('b', 'device-battery-name')
-  // Device names come from the OS. Never interpolate them into HTML or selectors.
-  name.append(deviceBatteryElement('bdi', '', device.name || deviceBatteryText('unnamed')))
-  const reading = deviceBatteryReading(device, number, { stale, estimated: device.estimated, kind, name })
-  reading.append(deviceBatteryElement('small', 'device-battery-meta', meta.join(' · ')))
+// One line under the reading: charging / low / warning / estimated, or a single
+// stale marker when the value was replayed from the in-memory cache.
+function deviceBatteryStatus(device, stale) {
+  const { percent, charging } = device
+  const known = deviceBatteryKnown(percent)
+  const level = known && !stale ? (percent <= 15 ? 'low' : percent <= 25 ? 'warning' : '') : ''
+  const states = []
+  if (stale) states.push(deviceBatteryText('last-reading'))
+  else if (!known) states.push(deviceBatteryText('not-reported'))
+  else {
+    if (device.estimated) states.push(deviceBatteryText('estimated'))
+    if (level) states.push(deviceBatteryText(level))
+    if (charging === true) states.push(deviceBatteryText('charging'))
+  }
+  return { level, text: states.join(' · ') }
+}
 
-  const parts = DEVICE_BATTERY_PARTS.map((part) => device.parts?.find((item) => item.part === part)).filter(Boolean)
-  if (!parts.length) return [reading]
+function deviceBatteryParts(parts, number, stale) {
   const list = deviceBatteryElement('ul', 'device-battery-parts')
   for (const part of parts) {
     const item = deviceBatteryElement('li')
+    if (!stale && deviceBatteryKnown(part.percent)) {
+      if (part.percent <= 15) item.dataset.level = 'low'
+      else if (part.percent <= 25) item.dataset.level = 'warning'
+    }
     item.append(
-      deviceBatteryElement('span', 'device-battery-meta', deviceBatteryText(`part.${part.part}`)),
-      deviceBatteryReading(part, number, { stale, estimated: device.estimated && device.percent === null })
+      deviceBatteryElement('span', 'device-battery-part-label', deviceBatteryText(`part.${part.part}`)),
+      deviceBatteryPercent(number, part.percent)
     )
+    // Charging is a colour in the compact row; keep it in the text layer for AT.
+    if (!stale && part.charging === true) {
+      item.dataset.charging = 'true'
+      item.append(deviceBatteryElement('span', 'device-battery-sr', deviceBatteryText('charging')))
+    }
     list.append(item)
   }
-  return [reading, list]
+  return list
+}
+
+function deviceBatterySource(device, kind) {
+  const known = DEVICE_BATTERY_SOURCES.has(device.source)
+  return {
+    label: deviceBatteryText(known ? `source.${device.source}` : `kind.${kind}`),
+    icon: known ? DEVICE_BATTERY_SOURCE_ICONS[device.source] : 'usb'
+  }
+}
+
+function deviceBatteryTile(device, number, stale) {
+  const kind = DEVICE_BATTERY_KINDS.has(device.kind) ? device.kind : 'other'
+  const source = deviceBatterySource(device, kind)
+  const status = deviceBatteryStatus(device, stale)
+  const tile = deviceBatteryElement('li', 'device-battery-tile')
+  if (status.level) tile.dataset.level = status.level
+  if (!stale && device.charging === true) tile.dataset.charging = 'true'
+  tile.append(deviceBatteryRing(kind, deviceBatteryKnown(device.percent) ? device.percent : null, !stale && device.charging === true))
+
+  const name = deviceBatteryElement('b', 'device-battery-name')
+  // Device names come from the OS. Never interpolate them into HTML or selectors.
+  name.append(deviceBatteryElement('bdi', '', device.name || deviceBatteryText('unnamed')))
+  name.title = device.name || deviceBatteryText('unnamed')
+  tile.append(name)
+
+  const meta = deviceBatteryElement('span', 'device-battery-meta')
+  const level = deviceBatteryElement('span', 'device-battery-level')
+  const batteryIcon = deviceBatteryElement('span', 'svg-icon device-battery-battery-icon')
+  batteryIcon.setAttribute('aria-hidden', 'true')
+  level.append(batteryIcon, deviceBatteryPercent(number, device.percent))
+  meta.append(level)
+
+  const sourceNode = deviceBatteryElement('span', 'device-battery-source')
+  const connectionIcon = deviceBatteryElement('span', 'svg-icon device-battery-connection-icon')
+  connectionIcon.dataset.source = source.icon
+  connectionIcon.setAttribute('aria-hidden', 'true')
+  sourceNode.append(connectionIcon, deviceBatteryElement('span', 'device-battery-source-label', source.label))
+  sourceNode.title = source.label
+  meta.append(sourceNode)
+  tile.append(meta)
+
+  // Reserved status line: every card keeps the same height, so a state appearing
+  // on one card cannot make its row jump.
+  tile.append(deviceBatteryElement('small', 'device-battery-status', status.text))
+
+  const parts = DEVICE_BATTERY_PARTS.map((part) => device.parts?.find((item) => item.part === part)).filter(Boolean)
+  if (parts.length) tile.append(deviceBatteryParts(parts, number, stale))
+  return tile
 }
 
 function renderDeviceBattery() {
@@ -143,24 +230,51 @@ function renderDeviceBattery() {
   let systemKey
   let session = null
 
-  function renderSnapshot(snapshot, status = snapshot?.status || 'loading') {
-    const timestamp = Number.isFinite(snapshot?.updatedAt) && new Date(snapshot.updatedAt)
+  function renderUpdated(snapshot, status) {
     const paused = status === 'paused'
+    const timestamp = Number.isFinite(snapshot?.updatedAt) && new Date(snapshot.updatedAt)
     const checked = timestamp && Number.isFinite(timestamp.getTime())
       ? deviceBatteryText('updated-at', { time: dateTime.format(timestamp) })
       : deviceBatteryText('not-checked')
-    updated.textContent = paused ? `${checked} · ${deviceBatteryText('paused')}` : checked
+    const nodes = [deviceBatteryElement('span', '', paused ? `${checked} · ${deviceBatteryText('paused')}` : checked)]
+    // A replayed cache explains why the readout may be a few seconds old; the
+    // fresh snapshot replaces this line without an announcement.
+    if (!paused && status === 'loading' && snapshot?.cached === true) {
+      nodes.push(deviceBatteryElement('span', '', ' · '))
+      nodes.push(deviceBatteryElement('span', 'device-battery-live', deviceBatteryText('updating')))
+    }
+    updated.replaceChildren(...nodes)
+  }
+
+  function renderEmpty(status) {
+    empty.hidden = !list.hidden
+    empty.classList.toggle('device-battery-loading', status === 'loading')
+    if (empty.hidden) {
+      empty.replaceChildren()
+      return
+    }
+    const text = deviceBatteryText(status === 'ready' ? 'empty' : status)
+    empty.replaceChildren(...(status === 'loading'
+      ? [deviceBatteryElement('span', 'device-battery-spinner'), deviceBatteryElement('span', '', text)]
+      : [deviceBatteryElement('span', '', text)]))
+  }
+
+  function renderSnapshot(snapshot, status = snapshot?.status || 'loading') {
+    const paused = status === 'paused'
+    const cached = snapshot?.cached === true
+    const stale = paused || cached
+    renderUpdated(snapshot, status)
     const systemState = snapshot?.system?.state
     const displaySystem = systemState === 'ready' || systemState === 'no-battery'
       ? systemState
       : status === 'loading' || paused ? status : 'system-unavailable'
-    const nextSystemKey = JSON.stringify([displaySystem, paused, snapshot?.system])
+    const nextSystemKey = JSON.stringify([displaySystem, paused, cached, snapshot?.system])
     if (systemKey !== nextSystemKey) {
       systemKey = nextSystemKey
       system.replaceChildren(displaySystem === 'ready'
-        ? deviceBatteryReading(snapshot.system, number, { stale: paused })
+        ? deviceBatteryReading(snapshot.system, number, stale)
         : deviceBatteryElement('p', 'device-battery-note', deviceBatteryText(displaySystem)))
-      const note = displaySystem === 'ready' && paused ? deviceBatteryText('last-reading')
+      const note = displaySystem === 'ready' && stale ? deviceBatteryText('last-reading')
         : displaySystem === 'no-battery' ? deviceBatteryAcText(snapshot.system.acOnline) : ''
       if (note) system.append(deviceBatteryElement('p', 'device-battery-note', note))
     }
@@ -176,23 +290,30 @@ function renderDeviceBattery() {
     const sorted = devices.slice().sort((a, b) => byName.compare(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     let before = list.firstElementChild
     for (const device of sorted) {
-      const stale = paused || device.stale
-      const key = JSON.stringify([device, stale])
+      const deviceStale = stale || device.stale === true
+      const key = JSON.stringify([device, deviceStale])
       let tile = tiles.get(device.id)
       if (!tile) {
         tile = { node: deviceBatteryElement('li', 'device-battery-tile') }
         tiles.set(device.id, tile)
       }
       if (key !== tile.key) {
-        tile.node.replaceChildren(...deviceBatteryTileContent(device, number, stale))
+        const content = deviceBatteryTile(device, number, deviceStale)
+        const node = tile.node
+        node.className = content.className
+        node.replaceChildren(...content.children)
+        if (content.title) node.title = content.title
+        for (const name of ['level', 'charging']) {
+          if (content.dataset[name] === undefined) delete node.dataset[name]
+          else node.dataset[name] = content.dataset[name]
+        }
         tile.key = key
       }
       if (tile.node !== before) list.insertBefore(tile.node, before)
       before = tile.node.nextElementSibling
     }
     list.hidden = devices.length === 0
-    empty.hidden = !list.hidden
-    empty.textContent = list.hidden ? deviceBatteryText(status === 'ready' ? 'empty' : status) : ''
+    renderEmpty(status)
   }
 
   function isActive(active) {
@@ -212,6 +333,7 @@ function renderDeviceBattery() {
   function accept(active, snapshot, announceChange = true) {
     if (!isActive(active)) return false
     if (!Number.isSafeInteger(snapshot?.revision) || !DEVICE_BATTERY_STATUS.has(snapshot.status) || !Array.isArray(snapshot.devices)) return false
+    if (snapshot.cached !== undefined && typeof snapshot.cached !== 'boolean') return false
     if (active.snapshot && snapshot.revision <= active.snapshot.revision) return true
     const status = snapshot.status
     const issue = status === 'partial' || status === 'unavailable' ? `feedback-${status}`

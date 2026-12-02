@@ -9,6 +9,8 @@ const { createDeviceBatteryService, resolveDeviceBatteryExecutable } = require('
 
 const wire = (status = 'ready') => ({ schemaVersion: 1, status, system: { state: 'no-battery', percent: 15, acOnline: true }, devices: [] })
 const asBuffer = (value) => Buffer.from(JSON.stringify(value))
+const mouse = { id: 'mouse-1', name: 'Mouse', kind: 'mouse', source: 'hid', percent: 17 }
+const keyboard = { id: 'keyboard-1', name: 'Keyboard', kind: 'keyboard', source: 'bluetooth', percent: 63 }
 
 function harness(options = {}) {
   const calls = []
@@ -241,5 +243,116 @@ test('startup timeout, stalled heartbeat and invalid output fail closed without 
     assert.equal(calls.length, 2)
     service.dispose()
     calls[1].close()
+  }
+})
+
+test('leaving the page keeps the last reading with its original timestamp', () => {
+  const { service, calls, states, tickTo } = harness()
+  service.setActive(true)
+  const [run] = calls
+  run.report({ ...wire(), devices: [mouse] })
+  const ready = service.getSnapshot()
+  assert.equal(ready.status, 'ready')
+  assert.equal(ready.cached, undefined, 'a live sidecar snapshot is never flagged cached')
+  assert.equal(ready.updatedAt, 10_000)
+  tickTo(300)
+  service.setActive(false)
+  const paused = service.getSnapshot()
+  assert.equal(paused.status, 'paused')
+  assert.equal(paused.cached, true)
+  assert.equal(paused.updatedAt, 10_000, 'the replay keeps the time of the last real reading')
+  assert.equal(paused.devices.length, 1)
+  assert.equal(paused.devices[0].percent, 17)
+  assert.deepEqual(paused.system, ready.system)
+  assert.ok(paused.revision > ready.revision)
+  assert.deepEqual(
+    states.map((entry) => entry.revision),
+    states.map((_entry, index) => index + 1),
+    'every replay also advances the revision'
+  )
+  service.dispose()
+  run.close()
+})
+
+test('reopening the page replays the cached reading until a new result arrives', () => {
+  const { service, calls, tickTo } = harness()
+  service.setActive(true)
+  const [first] = calls
+  first.report({ ...wire(), devices: [mouse] })
+  const ready = service.getSnapshot()
+  tickTo(300)
+  service.setActive(false)
+  const paused = service.getSnapshot()
+  service.setActive(true)
+  const reopened = service.getSnapshot()
+  assert.equal(reopened.status, 'loading')
+  assert.equal(reopened.cached, true)
+  assert.equal(reopened.updatedAt, ready.updatedAt)
+  assert.deepEqual(reopened.devices, paused.devices)
+  assert.ok(reopened.revision > paused.revision && paused.revision > ready.revision)
+  assert.equal(calls.length, 1, 'the old helper has not exited yet')
+  first.close()
+  assert.equal(calls.length, 2, 'a fresh helper starts once the old one exits')
+  const second = calls[1]
+  second.report(wire('loading'))
+  const stillCached = service.getSnapshot()
+  assert.equal(stillCached.status, 'loading')
+  assert.equal(stillCached.cached, true, 'the cold-start loading snapshot does not drop the cache')
+  assert.equal(stillCached.updatedAt, ready.updatedAt)
+  assert.equal(stillCached.devices.length, 1)
+  assert.equal(stillCached.devices[0].percent, 17)
+  assert.ok(stillCached.revision > reopened.revision)
+  second.report({ ...wire(), devices: [keyboard] })
+  const fresh = service.getSnapshot()
+  assert.equal(fresh.status, 'ready')
+  assert.equal(fresh.cached, undefined)
+  assert.equal(fresh.devices.length, 1)
+  assert.equal(fresh.devices[0].name, 'Keyboard')
+  assert.equal(fresh.updatedAt, 10_300, 'a real result uses the current clock again')
+  assert.ok(fresh.revision > stillCached.revision)
+  service.dispose()
+  second.close()
+})
+
+test('a first visit without a cached reading still starts empty and uncached', () => {
+  const { service, calls } = harness()
+  service.setActive(true)
+  const loading = service.getSnapshot()
+  assert.equal(loading.status, 'loading')
+  assert.equal(loading.cached, undefined)
+  assert.deepEqual(loading.devices, [])
+  service.setActive(false)
+  const paused = service.getSnapshot()
+  assert.equal(paused.status, 'paused')
+  assert.equal(paused.cached, undefined)
+  assert.deepEqual(paused.devices, [])
+  assert.equal(paused.updatedAt, null)
+  calls[0].close()
+})
+
+test('a failed helper keeps the cached reading and flags it as cached', () => {
+  for (const cause of ['startup', 'invalid']) {
+    const { service, calls, tickTo } = harness()
+    service.setActive(true)
+    const [first] = calls
+    first.report({ ...wire(), devices: [mouse] })
+    const ready = service.getSnapshot()
+    assert.equal(ready.cached, undefined)
+    service.setActive(false)
+    service.setActive(true)
+    first.close()
+    const second = calls[1]
+    assert.ok(second, `${cause}: a fresh helper starts after the hide/reopen`)
+    if (cause === 'startup') tickTo(500)
+    else second.child.stdout.emit('data', Buffer.from('garbage\n'))
+    const failed = service.getSnapshot()
+    assert.equal(failed.status, 'unavailable')
+    assert.equal(failed.cached, true)
+    assert.equal(failed.updatedAt, ready.updatedAt, `${cause}: the cached timestamp survives the failure`)
+    assert.equal(failed.devices.length, 1)
+    assert.equal(failed.devices[0].percent, 17)
+    assert.equal(second.commands.at(-1), 'stop\n')
+    service.dispose()
+    second.close()
   }
 })

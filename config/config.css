@@ -1261,35 +1261,28 @@ body.compact .rec-card{padding:11px 12px}
 #deviceBatteryRefresh .svg-icon{inline-size:16px;block-size:16px}
 #deviceBatteryRefresh[aria-disabled=true]{opacity:.68;cursor:default}
 .device-battery-system{padding:12px 18px}
-.device-battery-panel{padding:10px 14px}
 .device-battery-system .device-battery-reading{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
 .device-battery-system .device-battery-percent{font-size:18px}
 .device-battery-system .device-battery-note:not(:first-child){margin-block-start:6px}
-#deviceBatteryEmpty{padding-block:6px}
-.device-battery-grid,.device-battery-parts{margin:0;padding:0;list-style:none}
-.device-battery-grid{
-  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,7rem),1fr));
-  gap:18px 14px;padding-block:8px 10px;
-}
-.device-battery-tile{min-inline-size:0;text-align:center;overflow-wrap:anywhere}
-.device-battery-reading{display:grid;justify-items:center;gap:3px}
-.device-battery-name{font-size:13px;font-weight:600;line-height:1.4}
-.device-battery-percent{
-  color:var(--battery-level-color,var(--text));font-size:14px;font-weight:600;
-  font-variant-numeric:tabular-nums;line-height:1.2;
-}
-.device-battery-tile>.device-battery-reading>.device-battery-percent{font-size:24px}
-.device-battery-percent-sign{margin-inline-start:2px;font-size:.48em;font-weight:500}
-.device-battery-unknown{color:var(--muted);font-size:12px}
-.device-battery-tile>.device-battery-reading>.device-battery-unknown{
-  display:grid;place-items:center;min-block-size:29px;
-}
+#deviceBatteryEmpty{padding-block:4px}
+
+/* The section keeps the page's glass card and only its content is rebuilt: a
+   compact grid of device cards, icon on top, one bottom row with the reading and
+   the connection/source badge, and a reserved status line so a state appearing
+   on one card cannot make its row jump. The card is an inset well on the panel
+   (bench < panel < well) rather than a second glass layer. */
+.device-battery-panel{padding:12px}
+.device-battery-grid{margin:0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+.device-battery-tile{display:flex;flex-direction:column;align-items:center;min-inline-size:0;min-block-size:144px;padding:12px 12px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface)}
+
+/* Same conic-gradient ring as before, compacted from 84px / 5.5px to 56px / 4.5px.
+   Low / warning / charging keep their existing colour roles. */
 .device-battery-ring{
-  --battery-stroke:5.5px;
+  --battery-stroke:4.5px;
   --battery-track:color-mix(in srgb,var(--text) 20%,var(--surface));
   --battery-ring-color:var(--battery-level-color,var(--text));
-  position:relative;display:grid;place-items:center;inline-size:min(100%,84px);
-  aspect-ratio:1;margin-block-end:5px;color:var(--text);
+  position:relative;display:grid;place-items:center;inline-size:56px;aspect-ratio:1;
+  margin-block-end:6px;color:var(--text);flex:0 0 auto;
 }
 .device-battery-arc{
   position:absolute;inset:0;border-radius:50%;
@@ -1304,38 +1297,94 @@ body.compact .rec-card{padding:11px 12px}
     center top/var(--battery-stroke) var(--battery-stroke) no-repeat;
 }
 .device-battery-arc[data-filled]::after{rotate:var(--battery-angle)}
-.device-battery-icon{
-  --icon:url("icons/laptop.svg");inline-size:34%;block-size:34%;pointer-events:none;
-}
+.device-battery-icon{--icon:url("icons/laptop.svg");inline-size:19px;block-size:19px;pointer-events:none}
 .device-battery-icon[data-kind=mouse]{--icon:url("icons/mouse.svg")}
 .device-battery-icon[data-kind=keyboard]{--icon:url("icons/keyboard.svg")}
 .device-battery-icon[data-kind=headphones]{--icon:url("icons/headphones.svg")}
 .device-battery-icon[data-kind=earbuds]{--icon:url("icons/earbuds.svg")}
 .device-battery-icon[data-kind=controller]{--icon:url("icons/controller.svg")}
-.device-battery-reading[data-level=warning]{--battery-level-color:var(--warn)}
-.device-battery-reading[data-level=low]{--battery-level-color:var(--danger)}
-.device-battery-reading[data-charging=true] .device-battery-ring{--battery-ring-color:var(--ok)}
-.device-battery-reading[data-charging=true]:not([data-level])>.device-battery-status{color:var(--ok)}
-.device-battery-reading[data-level]>.device-battery-status{color:var(--battery-level-color)}
 .device-battery-charge-badge{
-  position:absolute;inset-inline-end:3%;inset-block-end:3%;display:grid;place-items:center;
-  inline-size:23px;aspect-ratio:1;border:2px solid var(--surface);
+  position:absolute;inset-inline-end:-1px;inset-block-end:-1px;display:grid;place-items:center;
+  inline-size:17px;aspect-ratio:1;border:2px solid var(--surface);
   border-radius:50%;color:var(--surface);background:var(--battery-ring-color);
 }
-.device-battery-charge-badge .svg-icon{--icon:url("icons/lightning.svg");inline-size:13px;block-size:13px}
-.device-battery-parts{
-  display:flex;flex-wrap:wrap;justify-content:center;gap:6px;
-  margin-block-start:8px;padding-block-start:8px;border-block-start:1px solid var(--line);
+.device-battery-charge-badge .svg-icon{--icon:url("icons/lightning.svg");inline-size:9px;block-size:9px}
+.device-battery-tile[data-charging=true] .device-battery-ring{--battery-ring-color:var(--ok)}
+
+.device-battery-name{
+  display:block;max-inline-size:100%;color:var(--text);font-size:13px;font-weight:600;line-height:1.4;
+  text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
-.device-battery-parts>li{flex:1 1 36px;min-inline-size:0;max-inline-size:90px}
-.device-battery-parts .device-battery-meta{font-size:11px}
-.device-battery-parts .device-battery-reading{gap:1px}
+.device-battery-tile .device-battery-meta{
+  display:flex;align-items:center;justify-content:space-between;gap:6px;inline-size:100%;
+  margin-block-start:0;padding-block-start:8px;color:var(--muted);font-size:12px;line-height:1.3;
+}
+.device-battery-level{display:inline-flex;align-items:center;gap:4px;min-inline-size:0;white-space:nowrap}
+.device-battery-battery-icon{--icon:url("icons/battery.svg");inline-size:14px;block-size:14px;opacity:.8}
+.device-battery-percent{
+  color:var(--battery-level-color,var(--text));font-size:13.5px;font-weight:600;
+  font-variant-numeric:tabular-nums;line-height:1.2;white-space:nowrap;
+}
+.device-battery-percent-sign{margin-inline-start:2px;font-size:.72em;font-weight:500}
+.device-battery-unknown{color:var(--muted);font-size:12px;white-space:nowrap}
+.device-battery-source{display:inline-flex;align-items:center;gap:4px;min-inline-size:0}
+.device-battery-connection-icon{inline-size:14px;block-size:14px;opacity:.8}
+.device-battery-connection-icon[data-source=bluetooth]{--icon:url("icons/bluetooth.svg")}
+.device-battery-connection-icon[data-source=wireless]{--icon:url("icons/wireless.svg")}
+.device-battery-connection-icon[data-source=usb]{--icon:url("icons/usb.svg")}
+.device-battery-connection-icon[data-source=phone]{--icon:url("icons/phone.svg")}
+.device-battery-source-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.device-battery-tile .device-battery-status{
+  display:block;min-block-size:16px;margin-block-start:2px;font-size:12px;line-height:16px;
+  text-align:center;color:var(--muted);
+}
+.device-battery-tile[data-charging=true] .device-battery-status{color:var(--ok)}
+.device-battery-tile[data-level=warning]{--battery-level-color:var(--warn)}
+.device-battery-tile[data-level=low]{--battery-level-color:var(--danger)}
+.device-battery-tile[data-level=warning] .device-battery-status{color:var(--warn)}
+.device-battery-tile[data-level=low] .device-battery-status{color:var(--danger)}
+
+/* Earbuds parts: one compact line under a hairline; label and reading share the
+   baseline so three parts fit a card without turning it into a table. Charging
+   and low states stay textual/colour-coded and the text layer keeps a hidden
+   state for assistive technology. */
+.device-battery-parts{
+  display:flex;justify-content:space-between;gap:4px;inline-size:100%;margin:6px 0 0;
+  padding:6px 0 0;border-block-start:1px solid var(--line);list-style:none;
+}
+.device-battery-parts>li{display:flex;align-items:baseline;justify-content:center;gap:3px;min-inline-size:0}
+.device-battery-part-label{color:var(--muted);font-size:11px;line-height:1.5;white-space:nowrap}
+.device-battery-parts .device-battery-percent{font-size:12px;line-height:1.5}
+.device-battery-parts .device-battery-percent-sign{font-size:.72em}
+.device-battery-parts .device-battery-unknown{font-size:11.5px;line-height:1.5}
+.device-battery-parts>li[data-level=warning] .device-battery-percent{color:var(--warn)}
+.device-battery-parts>li[data-level=low] .device-battery-percent{color:var(--danger)}
+.device-battery-parts>li[data-charging=true] .device-battery-percent{color:var(--ok)}
+.device-battery-sr{position:absolute;inline-size:1px;block-size:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+
+/* Entry from the in-memory cache: the readout renders immediately and this dot
+   explains why it may be a few seconds old until the fresh snapshot replaces it. */
+.device-battery-live{display:inline-flex;align-items:center;gap:5px;color:var(--text-dim)}
+.device-battery-live::before{
+  content:"";inline-size:6px;block-size:6px;border-radius:50%;
+  background:var(--primary-text);animation:device-battery-pulse 1.6s ease-in-out infinite;
+}
+@keyframes device-battery-pulse{0%,100%{opacity:.3}50%{opacity:1}}
+.device-battery-loading{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12.5px}
+.device-battery-spinner{
+  inline-size:14px;block-size:14px;border:2px solid var(--line-2);border-top-color:var(--text-dim);
+  border-radius:50%;animation:device-battery-spin .9s linear infinite;flex:0 0 auto;
+}
+@keyframes device-battery-spin{to{rotate:1turn}}
+@media(prefers-reduced-motion:reduce){
+  .device-battery-live::before,.device-battery-spinner{animation:none}
+}
 @media(forced-colors:active){
   .device-battery-ring{--battery-ring-color:CanvasText;--battery-track:GrayText}
-  .device-battery-reading[data-charging=true] .device-battery-ring{--battery-ring-color:Highlight}
+  .device-battery-tile[data-charging=true] .device-battery-ring{--battery-ring-color:Highlight}
   .device-battery-arc{forced-color-adjust:none}
   .device-battery-charge-badge{forced-color-adjust:none;color:HighlightText;border-color:Canvas}
-  .device-battery-icon{forced-color-adjust:none;color:CanvasText}
+  .device-battery-icon,.device-battery-battery-icon,.device-battery-connection-icon{forced-color-adjust:none;color:CanvasText}
   #deviceBatteryRefresh .svg-icon{forced-color-adjust:none;color:ButtonText}
 }
 

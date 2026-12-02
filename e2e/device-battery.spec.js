@@ -31,16 +31,24 @@ test('the device battery route shows native-style readings only while the main w
 
   const rowCount = () => devices.locator(':scope > li').evaluateAll((tiles) => new Set(tiles.map((tile) => tile.offsetTop)).size)
   const gridFits = () => devices.evaluate((grid) => grid.scrollWidth <= grid.clientWidth)
+  const cardWidth = () => devices.locator(':scope > li').first().evaluate((tile) => Math.round(tile.getBoundingClientRect().width))
   const resizeWindow = (width) => electronApp.evaluate(({ BrowserWindow }, width) => {
     const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.getURL().endsWith('/config/config.html'))
     win.setSize(width, 760)
   }, width)
   expect(await gridFits()).toBe(true)
   await resizeWindow(1120)
+  await expect.poll(rowCount).toBe(2)
+  const compactWidth = await cardWidth()
+  expect(compactWidth).toBeGreaterThan(160)
+  expect(compactWidth).toBeLessThan(220)
+  await resizeWindow(1400)
   await expect.poll(rowCount).toBe(1)
   await resizeWindow(880)
   await expect.poll(rowCount).toBe(2)
   expect(await gridFits()).toBe(true)
+  await resizeWindow(1120)
+  await expect.poll(rowCount).toBe(2)
 
   const refresh = page.locator('#deviceBatteryRefresh')
   const refreshIcon = refresh.locator('.svg-icon')
@@ -70,5 +78,17 @@ test('the device battery route shows native-style readings only while the main w
   await page.locator('.nav-item[data-route="home"]').click()
   await expect(devices).toHaveCount(0)
   await expect.poll(() => page.evaluate(async () => (await window.electronAPI.getDeviceBatterySnapshot()).status)).toBe('paused')
+  // Leaving the route keeps the last reading in the main process instead of
+  // discarding it, so the next visit can paint the list before the helper is up.
+  const pausedCache = () => page.evaluate(async () => {
+    const snapshot = await window.electronAPI.getDeviceBatterySnapshot()
+    return { cached: snapshot.cached === true, devices: snapshot.devices.length, updatedAt: snapshot.updatedAt }
+  })
+  await expect.poll(pausedCache).toMatchObject({ cached: true, devices: 5 })
+  expect((await pausedCache()).updatedAt).toEqual(expect.any(Number))
+  await battery.click()
+  await expect(devices.locator(':scope > li')).toHaveCount(5)
+  await expect(page.locator('#deviceBatteryUpdated')).not.toContainText('正在更新读数')
+  await expect(devices.getByText('上次读数，可能已过期')).toHaveCount(0)
   expect(await highlighter.getUnexpectedErrors()).toEqual([])
 })

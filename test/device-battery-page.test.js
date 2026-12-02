@@ -247,22 +247,51 @@ test('renders 0%, unknown, power vs charging, estimated and stale values, and Ap
   assert.match(named.textContent, /4%.*Windows Bluetooth.*Last reading, may be out of date/)
   assert.equal(nodeWithClass(named, 'device-battery-arc').style['--battery-angle'], '0.04turn')
   assert.equal(nodeWithClass(buds, 'device-battery-arc').dataset.filled, undefined)
-  assert.doesNotMatch(named.textContent, /[Cc]harging|Low battery/)
+  assert.doesNotMatch(named.textContent, /Charging|Low battery/)
   assert.doesNotMatch(h.view.innerHTML, /<img/)
+  // Bottom row: reading on the left, connection/source badge on the right.
+  const namedMeta = nodeWithClass(named, 'device-battery-meta')
+  assert.equal(namedMeta.children[1].className, 'device-battery-source')
+  assert.equal(nodeWithClass(namedMeta, 'device-battery-source-label').textContent, 'Windows Bluetooth')
+  assert.equal(nodeWithClass(namedMeta, 'device-battery-connection-icon').dataset.source, 'bluetooth')
+  assert.equal(named.dataset.level, undefined, 'stale readings keep the card uncoloured')
   const parts = nodeWithClass(buds, 'device-battery-parts')
   assert.equal(parts.tagName, 'ul')
   assert.deepEqual(parts.children.map((item) => item.firstElementChild.textContent), ['Left earbud', 'Right earbud', 'Charging case'])
-  assert.equal(parts.children[0].children[1].dataset.level, 'low')
-  assert.equal(parts.children[1].children[1].dataset.level, 'warning')
-  assert.match(parts.children[1].textContent, /20%Battery getting low · Charging/)
-  assert.match(parts.children[2].textContent, /Battery level not reported/)
-  assert.match(pad.textContent, /88%XInput PadEstimated/)
+  assert.equal(parts.children[0].dataset.level, 'low')
+  assert.equal(parts.children[1].dataset.level, 'warning')
+  assert.match(parts.children[1].textContent, /20%.*Charging/)
+  assert.match(parts.children[2].textContent, /Charging case—/)
+  assert.match(pad.textContent, /XInput Pad.*88%.*Estimated/)
   // Updates keep the device order and unaffected tile contents.
   const oldLabel = named.firstElementChild
   h.push(snapshot(2, { devices: [devices[2], devices[1], { ...devices[0], percent: 1 }] }))
   assert.deepEqual(h.list.children, [named, buds, pad])
   assert.equal(named.firstElementChild, oldLabel)
   assert.equal(h.feedback.textContent, '', 'routine changes are silent')
+})
+
+test('a cached snapshot renders the last reading immediately and marks it until the fresh snapshot lands', async () => {
+  const h = makeHarness()
+  h.render()
+  const devices = [device({ id: 'm', name: 'Mouse', percent: 37 })]
+  const cachedAt = now - 60_000
+  h.push({ status: 'loading', cached: true, updatedAt: cachedAt, revision: 4, system: system(), devices })
+  assert.match(h.updated.textContent, /^Last checked: /)
+  assert.match(h.updated.textContent, /Updating readings…/)
+  assert.equal(h.list.hidden, false)
+  assert.match(h.list.textContent, /37%/)
+  assert.match(h.list.textContent, /Last reading, may be out of date/)
+  assert.equal(h.list.firstElementChild.dataset.level, undefined, 'a replayed value is never styled as a live low reading')
+  assert.equal(h.feedback.textContent, '', 'entering from the cache does not announce')
+  h.push({ status: 'ready', updatedAt: now, revision: 5, system: system(), devices })
+  assert.doesNotMatch(h.updated.textContent, /Updating readings/)
+  assert.match(h.updated.textContent, /^Last checked: /)
+  assert.doesNotMatch(h.list.textContent, /Last reading, may be out of date/)
+  assert.equal(h.feedback.textContent, '')
+  // A malformed cached flag is rejected like every other invalid snapshot field.
+  h.push({ status: 'ready', cached: 'yes', updatedAt: now, revision: 6, system: system(), devices })
+  assert.match(h.updated.textContent, /^Last checked: /)
 })
 
 test('snapshot revisions order both initial and manual replies against pushes', async () => {
