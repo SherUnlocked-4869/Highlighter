@@ -1,0 +1,230 @@
+diff --git a/main.js b/main.js
+--- a/main.js
++++ b/main.js
+@@ -173,7 +173,7 @@
+   historyService = new HistoryService({
+     store,
+     nativeImage,
+-    sharp: (...args) => require('sharp')(...args),
++    sharp: require('./main/services/sharp-runtime').sharpImage,
+     getSettings,
+     assertWritable: assertManagedDataWritable,
+     defaultHistoryDirectory,
+diff --git a/main/ipc/index.js b/main/ipc/index.js
+--- a/main/ipc/index.js
++++ b/main/ipc/index.js
+@@ -17,6 +17,7 @@
+ const regionPresets = require('../../shared/region-presets')
+ const { registerSettingsIpc } = require('./settings-ipc')
+ const { createHistoryOcrIndexer } = require('../services/history-ocr-indexer')
++const { sharpImage } = require('../services/sharp-runtime')
+ const { createCodingPlanIpcController, registerCodingPlanIpc } = require('./coding-plan-ipc')
+ const { registerHistoryIpc } = require('./history-ipc')
+ const { registerShortcutIpc } = require('./shortcut-ipc')
+@@ -340,7 +341,7 @@
+     recognitionDomain.attachDocumentRecognizer(createDocumentRecognitionService({
+       convertImage: aiClient.convertImage,
+       resolveProvider: (settings) => resolveVisionAiProvider(settings),
+-      sharp: (input) => require('sharp')(input),
++      sharp: sharpImage,
+       fs,
+       path,
+       log
+@@ -367,7 +368,7 @@
+     registerImageSplitIpc({
+       ipcMain,
+       imageSplitDomain: longCaptureDomain,
+-      service: createImageSplitService({ sharp: (...args) => require('sharp')(...args), fs, path }),
++      service: createImageSplitService({ fs, path }),
+       ocrController,
+       dialog,
+       path,
+diff --git a/main/domains/pin/index.js b/main/domains/pin/index.js
+--- a/main/domains/pin/index.js
++++ b/main/domains/pin/index.js
+@@ -29,6 +29,7 @@
+ // flows from drifting (test/capture-floating-placement.test.js pins the contract).
+ const { resolveEditorLayout, scaleFactorFor } = require('../../../shared/editor-layout')
+ const { imageDataToBuffer } = require('../../services/image-buffer')
++const { sharpImage } = require('../../services/sharp-runtime')
+ const { readPngSize } = require('../../services/capture-geometry')
+ const { createPinImageStore } = require('../../services/pin-image-store')
+ const { createHash } = require('node:crypto')
+@@ -2299,7 +2300,7 @@
+       const crop = { left: x0, top: y0, width: x1 - x0, height: y1 - y0 }
+       const { bytes } = await pinImages.read(pin.imageId)
+       if (!current()) return
+-      const imageBuffer = await require('sharp')(bytes).extract(crop).png().toBuffer()
++      const imageBuffer = await sharpImage(bytes).extract(crop).png().toBuffer()
+       if (!current()) return
+       // The region augments the visible OCR layer and keeps the current translation review.
+       const reply = await recognizePin('ocr', { imageBuffer, scaleFactor: 1 }, { signal })
+diff --git a/main/domains/recognition/index.js b/main/domains/recognition/index.js
+--- a/main/domains/recognition/index.js
++++ b/main/domains/recognition/index.js
+@@ -8,6 +8,7 @@
+ const { t } = require('../../services/i18n-bootstrap')
+ const { resolveVisionAiProvider } = require('../../services/ai-providers')
+ const { bufferToDataUrl } = require('../../services/image-buffer')
++const { sharpImage } = require('../../services/sharp-runtime')
+ const documentRecognition = require('../../../shared/document-recognition')
+ 
+ async function prepareDocumentRegions(sources, selections, dataUrlToBuffer) {
+@@ -28,7 +29,7 @@
+     } else {
+       if (!Array.isArray(crop) || crop.length !== 4 || crop.some((edge) => !Number.isFinite(edge) || edge < 0 || edge > 1) ||
+           crop[2] <= crop[0] || crop[3] <= crop[1]) return null
+-      const image = require('sharp')(dataUrlToBuffer(source.dataUrl), { limitInputPixels: 32_000_000 })
++      const image = sharpImage(dataUrlToBuffer(source.dataUrl), { limitInputPixels: 32_000_000 })
+       const { width, height } = await image.metadata()
+       const left = Math.floor(crop[0] * width)
+       const top = Math.floor(crop[1] * height)
+diff --git a/main/services/history-ocr-indexer.js b/main/services/history-ocr-indexer.js
+--- a/main/services/history-ocr-indexer.js
++++ b/main/services/history-ocr-indexer.js
+@@ -28,6 +28,7 @@
+ const fs = require('node:fs')
+ const { readPngSize } = require('./capture-geometry')
+ const { IMAGE_FRAME } = require('./ocr-service')
++const { sharpImage } = require('./sharp-runtime')
+ 
+ const DEFAULT_MAX_QUEUE_SIZE = 40
+ const MAX_IMAGE_SIDE = 2048
+@@ -50,7 +51,7 @@
+       bytes.length <= IMAGE_FRAME.bodyLimit) return bytes
+   // Keep the history file closed while Sharp works so it can be deleted on Windows.
+   // Legacy formats also use this path to normalize the bytes for older OCR sidecars.
+-  return require('sharp')(bytes)
++  return sharpImage(bytes)
+     .resize({ width: MAX_IMAGE_SIDE, height: MAX_IMAGE_SIDE, fit: 'inside', withoutEnlargement: true, kernel: 'cubic' })
+     .png({ compressionLevel: 1 })
+     .toBuffer()
+diff --git a/main/services/image-split-service.js b/main/services/image-split-service.js
+--- a/main/services/image-split-service.js
++++ b/main/services/image-split-service.js
+@@ -12,6 +12,7 @@
+ const fsDefault = require('node:fs')
+ const fspDefault = require('node:fs/promises')
+ const pathDefault = require('node:path')
++const { sharpImage } = require('./sharp-runtime')
+ 
+ const HEADER_BYTES = 32
+ const MAX_STRIPS = 64
+@@ -77,7 +78,7 @@
+ }
+ 
+ function createImageSplitService(options = {}) {
+-  const sharp = options.sharp || require('sharp')
++  const sharp = options.sharp || sharpImage
+   const fs = options.fs || fsDefault
+   const fileSystem = fs.promises || fspDefault
+   const path = options.path || pathDefault
+diff --git a/main/services/long-capture-session.js b/main/services/long-capture-session.js
+--- a/main/services/long-capture-session.js
++++ b/main/services/long-capture-session.js
+@@ -1,5 +1,6 @@
+ const fs = require('fs')
+ const path = require('path')
++const { getSharp } = require('./sharp-runtime')
+ 
+ const MAX_LONG_EDGE = 200000
+ const MAX_PIXELS = 200000000
+@@ -82,7 +83,7 @@
+   async render() {
+     if (!this.strips.length) throw new Error('没有可导出的长截图内容')
+     if (this.outputPath && fs.existsSync(this.outputPath)) return this.outputPath
+-    const sharp = require('sharp')
++    const sharp = getSharp()
+     const size = this.getSize()
+     const vertical = this.axis === 'vertical'
+     // P1 §6.3 (2026-11-26 review): compose once, straight to result.png. The old code always
+diff --git a/main/services/recording-export-service.js b/main/services/recording-export-service.js
+--- a/main/services/recording-export-service.js
++++ b/main/services/recording-export-service.js
+@@ -33,6 +33,7 @@
+ // plain node, including a fake ffmpeg that fails, hangs or is cancelled mid-encode.
+ 
+ const { spawn } = require('node:child_process')
++const { getSharp } = require('./sharp-runtime')
+ const defaultFs = require('node:fs/promises')
+ const defaultPath = require('node:path')
+ const crypto = require('node:crypto')
+@@ -854,7 +855,7 @@
+   async loadSharp() {
+     if (this.sharp) return this.sharp
+     try {
+-      const sharp = require('sharp')
++      const sharp = getSharp()
+       this.sharp = sharp
+       return sharp
+     } catch (error) {
+diff --git a/main/services/sharp-runtime.js b/main/services/sharp-runtime.js
+new file mode 100644
+--- /dev/null
++++ b/main/services/sharp-runtime.js
+@@ -0,0 +1,22 @@
++'use strict'
++
++const WINDOWS_IMAGE_THREAD_LIMIT = 2
++let runtime
++
++function getSharp() {
++  if (runtime) return runtime
++  const sharp = require('sharp')
++  // libvips shares this limit across image pipelines in the process. Apply it
++  // before submitting the first job and keep any lower configured limit.
++  if (process.platform === 'win32' && sharp.concurrency() > WINDOWS_IMAGE_THREAD_LIMIT) {
++    sharp.concurrency(WINDOWS_IMAGE_THREAD_LIMIT)
++  }
++  runtime = sharp
++  return runtime
++}
++
++function sharpImage(...args) {
++  return getSharp()(...args)
++}
++
++module.exports = { getSharp, sharpImage }
+diff --git a/test/sharp-runtime.test.js b/test/sharp-runtime.test.js
+new file mode 100644
+--- /dev/null
++++ b/test/sharp-runtime.test.js
+@@ -0,0 +1,38 @@
++'use strict'
++
++const assert = require('node:assert/strict')
++const { execFileSync } = require('node:child_process')
++const path = require('node:path')
++const test = require('node:test')
++
++const runtimePath = path.resolve(__dirname, '..', 'main', 'services', 'sharp-runtime.js')
++
++function isolatedSharp(script) {
++  execFileSync(process.execPath, ['-e', `
++    const assert = require('node:assert/strict')
++    const runtimePath = ${JSON.stringify(runtimePath)}
++    const fromRuntime = require('node:module').createRequire(runtimePath)
++    ${script}
++  `], { cwd: path.dirname(runtimePath), windowsHide: true })
++}
++
++test('Sharp is loaded only for image work and the limit is shared by all callers', () => {
++  const sharpPath = require.resolve('sharp')
++  assert.equal(require.cache[sharpPath], undefined)
++  const { sharpImage, getSharp } = require(runtimePath)
++  assert.equal(require.cache[sharpPath], undefined)
++  const image = sharpImage({ create: { width: 2, height: 3, channels: 3, background: 'white' } })
++  const sharp = require('sharp')
++  assert.equal(getSharp(), sharp)
++  assert.ok(image instanceof sharp)
++  if (process.platform === 'win32') assert.ok(sharp.concurrency() <= 2)
++})
++
++test('Sharp initialization respects a lower thread limit', () => {
++  isolatedSharp(`
++    const sharp = fromRuntime('sharp')
++    sharp.concurrency(1)
++    assert.equal(require(runtimePath).getSharp(), sharp)
++    assert.equal(sharp.concurrency(), 1)
++  `)
++})
