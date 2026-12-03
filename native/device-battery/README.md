@@ -1,42 +1,127 @@
 # Highlighter device battery sidecar
 
-This is a headless Windows x64 .NET 10 executable, built from the device suite in [BrimDeck `f1510d09677492a13a31d26bc37c3509da1b818f`](https://github.com/MoFeng2223/BrimDeck/tree/f1510d09677492a13a31d26bc37c3509da1b818f). `Vendor/BrimDeck.Core` holds the device model, merger, battery decoders, HID families and read policy. `Vendor/BrimDeck.Native` holds SetupAPI/HID, Bluetooth cache and BLE GATT, passive Apple advertisements, Windows Gaming Input and XInput, Phone Link, and their workers. `Vendor/Tests` holds upstream pure fixtures from `tests/BrimDeck.Tests`. No upstream app shell, user interface, assets, or installer is used.
+Headless Windows x64 executable that reports the host battery and wireless peripheral
+battery levels for the 「工具箱 → 设备电量」 page. It replaces the previous .NET 10/WPF
+BrimDeck self-contained helper with a **single native C11 binary (~0.4 MiB)** built from
+the vendored [Octans](https://github.com/s0ng1v/Octans) v1.2.30 backend.
 
-The C# host retains WPF's Dispatcher/DispatcherTimer to run the upstream sources, but does not create a WPF `Application` or `Window`. Electron controls suspend/resume and session lifetime. The adapted files are marked at the top. The protocol byte layouts and device-family tables were not reimplemented. See [BrimDeck's license](../../docs/third-party/LICENSE-BrimDeck.txt) and the [device notices](../../docs/third-party/NOTICE-BrimDeck-device-battery.txt). The upstream comments also identify some GPL/AGPL or unlicensed projects as references for protocol facts, recorded bytes, or model IDs only; those projects are not vendored or linked here.
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `host/` | Highlighter glue: CLI, JSON Lines wire protocol, stdin command pump, stdout queue, `GetSystemPowerStatus`, refresh watchdog, self tests |
+| `vendor/octans/` | Pinned Octans core+engine copy (patched for `--state-dir`; provenance, patches and build notes in [`vendor/octans/UPSTREAM.md`](vendor/octans/UPSTREAM.md)) |
+| `build.ps1` | MSVC 2022 build, staging, atomic `bin/` publish and `-Verify` gate |
+| `bin/` | Build output (`HighlighterDeviceBattery.exe` only); packaged as a whole directory |
+
+Electron's `main/services/device-battery-service.js` and the renderer page are unchanged:
+the executable keeps the same filename, spawn arguments, stdin commands and JSON schema.
 
 ## Build and verify
 
-With the Windows x64 **.NET SDK 10.0.404** available, run from the repository root:
+Requirements: Windows 10 2004+ x64 and **Visual Studio 2022 Build Tools with the
+"Desktop development with C++" workload** (MSVC v143 + Windows SDK). `vcvars64.bat` is
+located through `vswhere`; set `VCVARS64` to a full path to override.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File native/device-battery/build.ps1 -Verify
+# Build only (publishes native/device-battery/bin/HighlighterDeviceBattery.exe)
+pwsh -NoProfile -File native/device-battery/build.ps1
+
+# Build + verify: vendored Octans unit suite, --version, --smoke and synthetic pipe modes
+pwsh -NoProfile -File native/device-battery/build.ps1 -Verify
+
+# Debugging aid: keep the staging directory and print its path
+pwsh -NoProfile -File native/device-battery/build.ps1 -Verify -KeepStaging
 ```
 
-For a locally unpacked SDK, set `$env:DOTNET_EXE` to its absolute `dotnet.exe` path; the script otherwise checks `.tmp-sdk/dotnet.exe` and then `PATH`. `global.json` selects the exact SDK (no roll-forward). Restore uses NuGet.org and the checked-in lockfile; the SDK selects the .NET 10.0.15 runtime packs and the Windows SDK projection. The build uses deterministic C# output with normalized source paths, stages the publishing files outside `bin`, and replaces `bin` only after a successful build (and verification if requested). Do not run two builds in the same checkout concurrently.
+`-Verify` compiles and runs the upstream `tests/test_engine.c` against the vendored
+engine (1796 pure assertions) and exercises the real pthread-free watch plumbing with
+synthetic snapshots only — no HID, Bluetooth or controller hardware is touched.
 
-The output is **`bin/HighlighterDeviceBattery.exe` plus the rest of `bin/`** (runtime, WinRT projection, system ports package, and licenses; ~158 MiB uncompressed). Copy or package the whole directory together. It is self-contained and does not extract files at runtime. The apphost is a console PE; spawn it with redirected stdio and `windowsHide: true` (or `CreateNoWindow` for PowerShell verification). It runs as the current user without elevation.
-
-The API baseline and `--watch` guard are Windows 10 2004, build 19041, or later. This is not a promise of runtime support on every later Windows 10 release: see the [.NET 10 OS support matrix](https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md). Local automated verification on Windows 11 x64 build 26300 did not probe hardware. Windows 10 and actual Bluetooth/HID/controller/Phone Link capture still need separate device validation.
+Build output is deterministic enough for packaging but not reproducible bit-for-bit
+(MSVC build id). The EXE is a console PE; spawn it with redirected stdio and
+`windowsHide: true`. It runs as the current user without elevation.
 
 ## Stdio contract
 
 | Invocation | Behavior |
-| --- | --- |
-| `--version` | Prints exactly `HighlighterDeviceBattery 1` plus newline. Runs no device source. |
-| `--smoke` | Runs pure recorded/synthetic protocol, model and command checks. `--smoke --scratch-dir <absolute path>` adds safety storage checks in a new test subdirectory; neither mode runs device I/O. |
-| `--smoke-pipe` | Exercises the real Dispatcher, pipe and shutdown path with synthetic snapshots only. Accepts the same commands as watch. Normal application launch never selects this mode. |
-| `--watch --state-dir <absolute path>` | Opens the Win32/WinRT readers; intended only for the primary application's fixed launch path. Requires stdin from a live parent pipe and redirected stdout. |
+|---|---|
+| `--version` | Prints exactly `HighlighterDeviceBattery 1` + newline. No device I/O. |
+| `--smoke` | Pure self tests (SHA-256 ids, system power decode, enum/source mapping, refresh parser, JSON encoding/escaping/limits, state-dir validation). Prints `HighlighterDeviceBattery smoke OK (N checks)`; hardware is never opened. |
+| `--smoke-pipe` | Exercises the real stdin/stdout threads and shutdown path with synthetic snapshots. Accepts the same commands as watch. |
+| `--watch --state-dir <absolute local path>` | Production mode used by Electron. Requires a live stdin pipe and redirected stdout. |
 
-Watch stdout is newline-delimited UTF-8 JSON, with no BOM, logs or device-identifying raw keys. Each line has `schemaVersion: 1`, `status`, `system`, and `devices`. `status` starts `loading`, then is `ready` after successful enumeration or `partial` if a required source is not ready after ten seconds, a source reports failure, safety state is unavailable, or the roster was truncated. Partial snapshots still carry available results. An empty partial roster does not mean no devices. `system.state` is independent: `ready`, `no-battery`, or `unavailable`. Unknown percent or charge values are `null`, not zero or false. Upstream coarse/asleep values map to `estimated`/`stale`. Row IDs are digests of the native merge keys and should still be re-keyed by the parent before renderer IPC. Changed snapshots are sent promptly; an unchanged snapshot is repeated roughly every 15 seconds as a heartbeat without performing an extra query. Only fixed diagnostic codes go to stderr.
+Watch stdout is newline-delimited UTF-8 JSON (no BOM, no logs). Each line is
+`schemaVersion: 1`, `status` (`loading` → `ready`/`partial`), `system`
+(`state`/`percent`/`acOnline`/`charging`, unknowns `null`), and `devices[]` with
+`id` (SHA-256 of the raw Octans merge key, so MAC addresses/serials/paths never leave
+the process), `name`, `kind`, `source`, `percent`, `charging`, `estimated`, `stale`,
+`parts: []`. A `refresh` receipt is attached only to the reply for `refresh <id>`.
 
-Send `refresh <id>\n`, where the ID is a positive decimal int32 (for example, `refresh 1\n`). The parent sends one request at a time. The reply is a `ready` or `partial` snapshot carrying an additional top-level `refresh: { "id": 1, "status": "complete" }` (or `"partial"`). `complete` means the available query paths finished their attempts and applied any results, not that each device supplied a new value. Ordinary changes and heartbeats continue during the attempt, and never carry a refresh ID.
+- Status: `loading` until the first poll completes; then `ready`, or `partial` if the
+  engine poll failed. There is no `loading` line after the first result.
+- Heartbeat: every poll (≥15 s apart) emits a snapshot even when unchanged; Electron's
+  watchdog is 45 s. A manual refresh forces an immediate poll.
+- Refresh budget: Octans polls are synchronous and cannot be cancelled. The worker
+  replies `complete` when the forced poll finishes within the **8 s** budget; otherwise
+  a watchdog replies `partial` from the last snapshot and the fresh reading arrives as
+  an ordinary update. Electron's own dispatch cooldown and 17 s timeout still apply.
+- Stop: `stop\n` or stdin EOF ends the watch. The stdin reader stops before the main
+  thread; a poll that is already running is bounded by the parent's 2.8 s kill, and the
+  sidecar exits 4 (`drain-timeout`) after its own 2 s drain window instead of leaking a
+  half-shut process.
+- Exit codes: 0 success, 2 arguments/stdio contract, 3 watch failure, 4 drain timeout.
+  Fixed diagnostic codes go to stderr (`invalid-arguments`, `invalid-state-dir`,
+  `stdin-pipe-required`, `stdout-pipe-required`, `watch-failed`, `drain-timeout`, …).
 
-Refresh reads system power, Phone Link and gaming reports; asks HID for a full pass and includes the independent Corsair reader; rereads Windows Bluetooth endpoint/node cache and any readable BLE battery level/status characteristics. Already-running BLE operations are reused rather than duplicated. Manual BLE reads may reach `Read`-capable fields even when subscribed, but not notify-only fields; automatic polling still follows the notification and interval policy, and Windows' cached percentage still takes precedence. HID retains vendor contention, protocol spacing, slow-device backoff and guarded discovery rules. Passive advertisement/report readers do not wait for new traffic. A source failure or the eight-second refresh budget can return a `partial` receipt with the usable snapshot; late readings may still arrive as ordinary updates. Refresh while still loading settles to a `ready` or `partial` reply, without restarting the process.
+## State directory
 
-Send `stop\n` or close stdin to stop. Input is checked before activating sources and a closed input pipe does not start collection. On stop/EOF, the outstanding refresh wait is cancelled, new guarded HID requests are inhibited, and the Dispatcher keeps pumping asynchronous cleanup. It allows up to two seconds for workers before returning `drain-timeout` (exit 4), with a 2.5-second exit watchdog if the Dispatcher itself blocks. The parent should still enforce its own hard cutoff. A stuck call never has its marker cleared merely because the Dispatcher exited.
+`--state-dir` must be an absolute path on a fixed local drive (no UNC, device,
+`C:relative`, `..`, empty components or components ending in a dot/space) and must not
+be the real `%APPDATA%\Octans` directory. The sidecar creates it if needed and keeps
+Octans' `config.ini` (pinned-device/aliases) and auto-discovered `devices.ini` rules
+there, so a separately installed Octans profile is never read or modified.
 
-## Device safety and private state
+## Device mapping and coverage
 
-Use a private local fixed-drive directory dedicated to this helper. The helper never reads or writes BrimDeck's installed state. It uses an exclusive lease, validates bounded state files and flushes an active probe mark to disk **before** trying an unverified adaptive HID read. The completed read alone may clear its mark. A surviving mark is durably added to the blocked reads on the next start before it is cleared; corrupt, unreadable, redirected, or locked state disables HID in that process rather than forgetting prior blocks. If a later mark cannot be persisted, further adaptive reads stop. The other source families remain available. Device read successes and blocked reads persist across watch processes. Upstream silent-retry rounds, spacing and seen-device bookkeeping are in-memory and restart when a watch process is recreated.
+Octans reports far more 2.4G/Bluetooth/vendor protocols than the previous BrimDeck
+helper (84 named brands + generic HID battery / Bluetooth property / XInput fallbacks).
+The host translates its enums into Highlighter's wire vocabulary:
 
-As in BrimDeck, some device-specific battery queries send HID/serial reports; BLE may perform uncached reads and subscribe via the CCCD; Logitech receiver notices may enable the wireless notification bit. These are not purely passive enumeration. Phone Link only reads the existing local Start card; the helper never launches Phone Link or writes to its data directory. AirPods/Beats proximity advertising still uses upstream's signal/name-family heuristic and cannot prove identity of a nearby advertisement. Hardware models, reliability and fallbacks are inherited from the pinned upstream, not blanket Highlighter compatibility claims.
+| Octans | Highlighter |
+|---|---|
+| `MOUSE/KEYBOARD/HEADSET/EARBUDS/GAMEPAD/STYLUS/SPEAKER/OTHER` | `mouse/keyboard/headphones/earbuds/controller/pen/speaker/other` |
+| brand `Logitech/Razer/SteelSeries/HyperX/Sony`, `Xbox / XInput`, otherwise `conn == bluetooth` | source `logitech/razer/steelseries/hyperx/sony`, `gaming`, `bluetooth`; everything else `hid` |
+| `power_state CHARGING` / `DISCHARGING`,`FULL` / `SLEEPING`,`OFFLINE` | `charging` `true` / `false` / `null` + `stale: true` for the last two |
+| `is_estimated` | `estimated` |
+| `battery_percent -1` or out of range | `percent: null` |
+
+Known coverage trade-offs versus the removed BrimDeck sidecar:
+
+- Bluetooth batteries come from the Windows `DEVPKEY_Bluetooth_Battery` cache; there is
+  no BLE GATT read, so earbud/headset **left/right/case parts** are not produced
+  (`parts: []` always) and Apple proximity-advert parsing is absent.
+- Phone Link cards (`source: phone-link`) are not produced. The renderer keeps the
+  corresponding i18n keys; they simply stay unused.
+- Identical 2.4G models that share a receiver interface group merge into one card
+  because Octans keys the merged identity by `VID:PID` + product name (Logitech HID++
+  and Bluetooth devices keep per-unit ids).
+- Octans polls are slower and less bounded than BrimDeck's: the first poll routinely
+  takes ~10 s with a 2.4G receiver and can exceed 15 s on unresponsive hardware, which
+  is why Electron's start timeout is 30 s. The page shows its loading state meanwhile.
+
+Everything else — engine poll cadence, hotplug diff, protocol retry/timeout policy,
+merge rules — is upstream Octans behavior.
+
+## Diagnostics
+
+Set `HIGHLIGHTER_DEVICE_BATTERY_DEBUG=1` to get thread/lifecycle traces on stderr
+(stderr is otherwise silent in production, matching the previous helper).
+
+## Licence and attribution
+
+Octans declares GPL-3.0 in its About dialog. The exact vendored files, patches and
+re-vendoring steps are in [`vendor/octans/UPSTREAM.md`](vendor/octans/UPSTREAM.md);
+the attribution notice and the full GPL-3.0 text are in
+[`docs/third-party/NOTICE-Octans-device-battery.md`](../../docs/third-party/NOTICE-Octans-device-battery.md)
+and [`docs/third-party/LICENSE-Octans-GPL-3.0.txt`](../../docs/third-party/LICENSE-Octans-GPL-3.0.txt).

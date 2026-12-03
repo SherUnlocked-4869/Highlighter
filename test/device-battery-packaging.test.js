@@ -15,11 +15,13 @@ function workflow(file) {
 }
 
 function checkBuildOrder(steps, buildCommand) {
-  const sdkIndex = steps.findIndex(step => step.uses?.startsWith('actions/setup-dotnet@'))
   const buildIndex = steps.findIndex(step => step.run === buildCommand)
-  assert.ok(sdkIndex >= 0 && buildIndex > sdkIndex, `${buildCommand} must follow .NET SDK setup`)
-  assert.equal(steps[sdkIndex].with['dotnet-version'], '10.0.404')
-  return [steps[sdkIndex], steps[buildIndex]]
+  assert.ok(buildIndex >= 0, `${buildCommand} step is missing`)
+  // The helper compiled from the vendored C11 engine uses the runner's Visual Studio
+  // C++ toolchain; no .NET SDK or extra provisioning step is required.
+  assert.ok(!steps.some(step => step.uses?.startsWith('actions/setup-dotnet@')),
+    `${buildCommand} must not require a .NET SDK setup step`)
+  return steps[buildIndex]
 }
 
 test('native build and both x64 release targets use the complete battery publish directory', () => {
@@ -42,9 +44,8 @@ test('native build and both x64 release targets use the complete battery publish
 test('PR builds and smokes only the battery helper; package and releases build through native scripts', () => {
   const ci = workflow('windows-ci.yml')
   assert.ok(ci.on.pull_request)
-  const [prSdk, prBuild] = checkBuildOrder(ci.jobs.quality.steps, 'npm run build:device-battery -- -Verify')
-  assert.equal(prSdk.if, "github.event_name == 'pull_request'")
-  assert.equal(prBuild.if, prSdk.if)
+  const prBuild = checkBuildOrder(ci.jobs.quality.steps, 'npm run build:device-battery -- -Verify')
+  assert.equal(prBuild.if, "github.event_name == 'pull_request'")
   assert.ok(!ci.jobs.quality.steps.some(step => step.run === 'npm run build:native'))
   assert.equal(ci.jobs.package.if, "github.event_name != 'pull_request'")
   for (const [job, verification] of [
@@ -52,14 +53,13 @@ test('PR builds and smokes only the battery helper; package and releases build t
     [workflow('release.yml').jobs.release, 'npm run verify:release'],
     [workflow('unsigned-release.yml').jobs.release, 'npm run verify:package']
   ]) {
-    const [sdk, nativeBuild] = checkBuildOrder(job.steps, 'npm run build:native')
-    assert.equal(sdk.if, undefined)
+    const nativeBuild = checkBuildOrder(job.steps, 'npm run build:native')
     const verifyIndex = job.steps.findIndex(step => step.run === verification)
     assert.ok(verifyIndex > job.steps.indexOf(nativeBuild), `${verification} must follow native build`)
   }
 })
 
-function runStaticVerifier(t, { missingFile, machine = 0x8664 }) {
+function runStaticVerifier(t, { missingExe = false, staleRuntimeFile = '', machine = 0x8664 } = {}) {
   const dist = fs.mkdtempSync(path.join(root, '.tmp-device-battery-package-'))
   t.after(() => fs.rmSync(dist, { recursive: true, force: true }))
   const unpacked = path.join(dist, 'win-unpacked')
@@ -83,14 +83,8 @@ function runStaticVerifier(t, { missingFile, machine = 0x8664 }) {
   pe.writeInt32LE(0x40, 0x3c)
   pe.writeUInt32LE(0x4550, 0x40)
   pe.writeUInt16LE(machine, 0x44)
-  fs.writeFileSync(path.join(battery, helperName), pe)
-  for (const file of [
-    'HighlighterDeviceBattery.dll', 'HighlighterDeviceBattery.deps.json',
-    'HighlighterDeviceBattery.runtimeconfig.json', 'hostfxr.dll', 'hostpolicy.dll',
-    'coreclr.dll', 'WindowsBase.dll', 'Microsoft.Windows.SDK.NET.dll', 'WinRT.Runtime.dll'
-  ]) {
-    if (file !== missingFile) fs.writeFileSync(path.join(battery, file), 'fixture')
-  }
+  if (!missingExe) fs.writeFileSync(path.join(battery, helperName), pe)
+  if (staleRuntimeFile) fs.writeFileSync(path.join(battery, staleRuntimeFile), 'fixture')
 
   const result = spawnSync('powershell.exe', [
     '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'verify-release.ps1'),
@@ -100,10 +94,16 @@ function runStaticVerifier(t, { missingFile, machine = 0x8664 }) {
   return { status: result.status, output: `${result.stdout}\n${result.stderr}`.replace(/\s+/g, ' ') }
 }
 
-test('release verifier rejects a missing battery runtime even without execution probes', { skip: process.platform !== 'win32' }, t => {
-  const result = runStaticVerifier(t, { missingFile: 'coreclr.dll' })
+test('release verifier rejects a missing battery sidecar', { skip: process.platform !== 'win32' }, t => {
+  const result = runStaticVerifier(t, { missingExe: true })
   assert.notEqual(result.status, 0)
-  assert.match(result.output, /Device battery self-contained runtime file is missing or empty: .*coreclr\.dll/)
+  assert.match(result.output, /Device battery sidecar is missing or empty/)
+})
+
+test('release verifier rejects a stale .NET runtime beside the battery sidecar', { skip: process.platform !== 'win32' }, t => {
+  const result = runStaticVerifier(t, { staleRuntimeFile: 'coreclr.dll' })
+  assert.notEqual(result.status, 0)
+  assert.match(result.output, /Device battery payload contains a stale \.NET runtime file/)
 })
 
 test('release verifier rejects an x86 battery app host', { skip: process.platform !== 'win32' }, t => {

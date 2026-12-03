@@ -5,9 +5,11 @@ const path = require('node:path')
 const { createLineReader, createSnapshotDecoder, normalizeSystem } = require('./device-battery-protocol')
 
 const EXE = 'HighlighterDeviceBattery.exe'
-const START_TIMEOUT = 15_000 // BrimDeck settles all sources, or reports partial after 10s.
-const HEARTBEAT_TIMEOUT = 45_000 // The native Dispatcher sends a snapshot at least every 15s.
-const STOP_TIMEOUT = 2_800 // Give the native worker time to release handles / finish its probe marker.
+// The Octans cold poll enumerates HID and queries every matched vendor protocol once;
+// on slow 2.4G receivers it can exceed 15s before the first ready snapshot.
+const START_TIMEOUT = 30_000
+const HEARTBEAT_TIMEOUT = 45_000 // The native worker polls every 15s and publishes an unchanged snapshot too.
+const STOP_TIMEOUT = 2_800 // A hardware poll cannot be cancelled; the helper exits after a 2s drain window.
 const REFRESH_INTERVAL = 5_000
 const REFRESH_TIMEOUT = 17_000 // Includes the cooldown and the helper's bounded read round.
 

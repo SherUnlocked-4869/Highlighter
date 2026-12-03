@@ -122,18 +122,24 @@ $null = Require-File (Join-Path $distPath 'win-unpacked/resources/native/clipboa
 $batteryDir = Join-Path $distPath 'win-unpacked/resources/native/device-battery'
 $batteryExecutable = Require-File (Join-Path $batteryDir 'HighlighterDeviceBattery.exe') 'Device battery sidecar'
 Assert-DeviceBatteryX64 $batteryExecutable
+# The helper is now a single native C11 executable (Octans engine). Reject a stale
+# .NET/WPF publish directory left over from the previous sidecar implementation.
 foreach ($file in @(
   'HighlighterDeviceBattery.dll',
   'HighlighterDeviceBattery.deps.json',
   'HighlighterDeviceBattery.runtimeconfig.json',
   'hostfxr.dll',
   'hostpolicy.dll',
-  'coreclr.dll',
-  'WindowsBase.dll',
-  'Microsoft.Windows.SDK.NET.dll',
-  'WinRT.Runtime.dll'
+  'coreclr.dll'
 )) {
-  $null = Require-File (Join-Path $batteryDir $file) 'Device battery self-contained runtime file'
+  $stale = Join-Path $batteryDir $file
+  if (Test-Path -LiteralPath $stale) {
+    throw "Device battery payload contains a stale .NET runtime file: $stale"
+  }
+}
+$batteryExtra = @(Get-ChildItem -LiteralPath $batteryDir -File | Where-Object { $_.Name -ne 'HighlighterDeviceBattery.exe' })
+if ($batteryExtra.Count -ne 0) {
+  throw "Device battery payload contains unexpected files: $($batteryExtra.Name -join ', ')"
 }
 
 $manifests = @()
@@ -171,8 +177,8 @@ if ($RequireSignature) {
     throw 'Expected publisher is required when signature verification is enabled'
   }
 
-  # electron-builder signs extra-resource EXEs by default. Keep the .NET/WPF
-  # DLLs as published; do not opt the whole app into re-signing vendor DLLs.
+  # electron-builder signs extra-resource EXEs by default. The device battery helper is
+  # a single native PE now, so there are no unsigned vendor runtime DLLs beside it.
   foreach ($artifact in @($setup, $portable, $mainExecutable, $batteryExecutable)) {
     $signature = Get-AuthenticodeSignature -LiteralPath $artifact.FullName
     if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) {

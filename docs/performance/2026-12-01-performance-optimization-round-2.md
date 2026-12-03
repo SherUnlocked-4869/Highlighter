@@ -1,5 +1,7 @@
 # Highlighter 5.1.5 下一轮性能优化实施记录
 
+> **历史数据（设备电量部分已被取代）**：设备电量 sidecar 已于 2026-12-03 从 .NET/WPF BrimDeck 迁移为 Octans C11 单个原生程序（157.7 MiB → 约 386 KiB），本文中该组件的体积、内存与 `.csproj` 链接只反映当时的基线。见 [迁移记录](../plans/2026-12-03-device-battery-octans-migration.md)。
+
 2026-12-01 · Windows x64 · 基线 `a5c45fe`。本轮落地历史 OCR 异步预处理、启动配置去重和包体统计。电量助手以独立打包候选验证。实验顺序和采用条件沿用复盘。[性能复盘](2026-12-01-performance-opportunity-reassessment.md)
 
 本地补丁、原始样本和安装包以工作区相对路径标注。三份补丁均通过对基线的独立应用检查。历史 OCR `.tmp-perf/round-2-patches/history-ocr.patch` · 启动配置 `.tmp-perf/round-2-patches/startup-settings.patch` · 包体统计 `.tmp-perf/round-2-patches/release-size.patch`

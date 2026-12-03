@@ -1,5 +1,7 @@
 # Highlighter 设备电量监控：BrimDeck 调研与开发方案
 
+> **历史文档（已被取代）**：本文记录的 BrimDeck .NET/WPF sidecar 已于 2026-12-03 迁移为 Octans C11 引擎实现，代码、构建、许可与验证结论以 [2026-12-03 设备电量实现迁移](2026-12-03-device-battery-octans-migration.md) 为准。下文保留当时的调研与验收依据，供对照历史决策。
+
 - 日期：2026-11-20。Highlighter 调研基线：`f7710da`（5.0.1）；BrimDeck 调研基线：[main @ `f1510d0`](https://github.com/MoFeng2223/BrimDeck/tree/f1510d09677492a13a31d26bc37c3509da1b818f)。
 - 状态：已按用户反馈实现直接移植。用户在自己的机器确认 BrimDeck 能读到外设电量；Highlighter 的自动化验证与实物覆盖分开记录。
 - **实现：主窗口「工具箱 → 设备电量」保留 Highlighter 的界面，直接复用固定版本的 BrimDeck 外设采集器，不再做独立的 Rust / 蓝牙缓存子集。**

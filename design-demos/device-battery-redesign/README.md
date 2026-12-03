@@ -20,10 +20,10 @@
 1. 离开路由（或窗口隐藏）时 `device-battery-feature.js` 的 `synchronize()` 调
    `service.setActive(false)`；
 2. `device-battery-service.js` 的 `setActive(false)` 里 `publish(empty('paused'))`，
-   `devices: []` 覆盖最后一份 `ready/partial` 快照；同时 sidecar（.NET 采集进程）按
-   「只在页面可见时采集」的既定约束被 `stop` 掉；
+   `devices: []` 覆盖最后一份 `ready/partial` 快照；同时 sidecar（原生采集进程，现为
+   Octans C11 实现）按「只在页面可见时采集」的既定约束被 `stop` 掉；
 3. 再次进入时 `setActive(true)` → `publish(empty('loading'))`，并重新 spawn sidecar；
-   BrimDeck 各路来源收敛前只发 `loading`（首次枚举约 1–10s），所以列表先空一段时间。
+   采集器各路来源收敛前只发 `loading`（Octans 冷 poll 实测约 12s），所以列表先空一段时间。
 
 渲染层没有缓存也不奇怪：页面 DOM 每次导航都会重建（`view.replaceChildren()`），revision 规则
 只保证「旧回复不覆盖新推送」，没有任何一层保存「最后一次有效读数」。

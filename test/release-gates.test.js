@@ -35,9 +35,6 @@ function createFakeRelease(version = '2.1.0-beta.0') {
   pe.writeUInt32LE(0x4550, 0x40)
   pe.writeUInt16LE(0x8664, 0x44)
   fs.writeFileSync(path.join(batteryDir, 'HighlighterDeviceBattery.exe'), pe)
-  for (const name of ['HighlighterDeviceBattery.dll', 'HighlighterDeviceBattery.deps.json', 'HighlighterDeviceBattery.runtimeconfig.json', 'hostfxr.dll', 'hostpolicy.dll', 'coreclr.dll', 'WindowsBase.dll', 'Microsoft.Windows.SDK.NET.dll', 'WinRT.Runtime.dll']) {
-    fs.writeFileSync(path.join(batteryDir, name), 'stub')
-  }
   fs.writeFileSync(path.join(dist, `Highlighter-Setup-${version}.exe`), 'setup')
   fs.writeFileSync(path.join(dist, `Highlighter-${version}-portable.exe`), 'portable')
   fs.writeFileSync(path.join(dist, `Highlighter-Setup-${version}.exe.blockmap`), 'blockmap')

@@ -1,0 +1,268 @@
+#ifndef OCTANS_FAMILY_REQUEST_H
+#define OCTANS_FAMILY_REQUEST_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "frame.h"
+#include "prototable.h"
+#include "../core/hid_dev.h"
+#include "../core/hid_enum.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- Pure frame builders & parsers (unit-testable without hardware) ---- */
+
+void octans_proto_build_razer90(uint8_t tx_id, uint8_t cmd_id, uint8_t out91[91]);
+int octans_proto_parse_razer90(const uint8_t *buf,
+                               size_t len,
+                               uint8_t expected_cmd,
+                               uint8_t *out_status,
+                               uint8_t *out_val);
+void octans_proto_build_razer_pa(uint8_t cmd_id, uint8_t cmd_type, uint8_t out64[64]);
+int octans_proto_parse_razer_pa(const uint8_t *buf, size_t len, uint8_t cmd_id, uint8_t *out_val);
+int octans_proto_parse_razer_bsv2_2020(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+void octans_proto_build_sinowealth(uint8_t page, uint8_t cmd, uint8_t out65[65]);
+int octans_proto_parse_sinowealth(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+void octans_proto_build_compx(uint8_t cmd, uint8_t out17[17]);
+int octans_proto_parse_compx(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_compx_link(const uint8_t *buf, size_t len, int *out_online);
+
+void octans_proto_build_atk_54l15(uint8_t out64[64]);
+int octans_proto_parse_atk_54l15(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_atk_52840(uint8_t out17[17]);
+int octans_proto_parse_atk_52840(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_atk_mouseinfo(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_atk_holtek(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+void octans_proto_build_rog_1207(uint8_t report_id, uint8_t out_buf[65], size_t *out_len);
+void octans_proto_build_rog_kb(uint8_t report_id, uint8_t *out_buf, size_t len);
+int octans_proto_parse_rog(const uint8_t *buf, size_t len, octans_proto_variant_t var, octans_proto_reading_t *out);
+int octans_proto_parse_rog_kb(const uint8_t *buf, size_t len, uint16_t pid, octans_proto_reading_t *out);
+size_t octans_proto_parse_rog_omni_pairs(const uint8_t *buf, size_t len, uint16_t *out_pids, size_t max_pids);
+const wchar_t *octans_rog_omni_device_name(uint16_t pid, octans_device_kind_t kind);
+int octans_rog_omni_resolve_name(const octans_hid_info_t *info,
+                                 const octans_hid_info_t *all,
+                                 size_t count,
+                                 octans_device_kind_t kind,
+                                 wchar_t out_name[64]);
+octans_device_kind_t octans_infer_kind_from_group(const octans_hid_info_t *info,
+                                                  const octans_hid_info_t *all,
+                                                  size_t count);
+
+void octans_proto_build_corsair_bragi(uint8_t target, uint8_t prop, uint8_t out64[64]);
+int octans_proto_parse_corsair_bragi(const uint8_t *buf, size_t len, uint16_t *out_raw);
+int octans_proto_parse_corsair_void_elite(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_corsair_legacy_nxp(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+int octans_proto_parse_steelseries(const uint8_t *buf,
+                                   size_t len,
+                                   octans_proto_variant_t var,
+                                   octans_proto_reading_t *out);
+
+int octans_proto_parse_hyperx(const uint8_t *buf,
+                              size_t len,
+                              octans_proto_variant_t var,
+                              octans_proto_reading_t *out);
+
+void octans_proto_build_rapoo_vision(uint8_t out64[64]);
+uint8_t octans_proto_rapoo_gen1_target(uint16_t pid);
+void octans_proto_build_rapoo_gen1_ba(uint8_t out33[33]);
+int octans_proto_parse_rapoo(const uint8_t *buf,
+                             size_t len,
+                             octans_proto_variant_t var,
+                             octans_proto_reading_t *out);
+
+void octans_proto_build_eweadn(uint8_t cmd, uint8_t out33[33]);
+int octans_proto_parse_eweadn(const uint8_t *buf, size_t len, octans_proto_reading_t *out, char out_dev_id[8]);
+int octans_proto_parse_ajazz_0x10(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_ajazz_0x05(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_ajazz_mkbms(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+void octans_proto_build_jieli_query(uint8_t seq, uint8_t target, uint8_t tlv_type, uint8_t out65[65]);
+int octans_proto_parse_jieli_tlv(const uint8_t *buf, size_t len, uint8_t expected_seq, uint8_t *out_pct);
+
+void octans_proto_build_via_battery(uint8_t out33[33]);
+void octans_proto_build_semico_aa55(uint8_t cmd, int with_report_id, uint8_t *out_buf, size_t len);
+int octans_proto_parse_semico_aa55(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_keyboard(const uint8_t *buf,
+                                size_t len,
+                                octans_proto_variant_t var,
+                                uint32_t expected_req_id,
+                                octans_proto_reading_t *out);
+
+void octans_proto_build_mchose_hid4d(uint8_t report_id, uint16_t cmd, uint8_t *out_buf, size_t len);
+int octans_proto_parse_mchose_hid4d(const uint8_t *buf, size_t len, uint16_t expected_vid, octans_proto_reading_t *out);
+int octans_proto_parse_mchose_hid4d_batt(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_mchose_qhw(uint16_t cmd, uint8_t seq, uint8_t *out_buf, size_t len);
+int octans_proto_parse_mchose_qhw(const uint8_t *buf,
+                                  size_t len,
+                                  uint16_t expected_cmd,
+                                  uint8_t expected_seq,
+                                  octans_proto_reading_t *out);
+void octans_proto_build_mchose_glw(uint8_t cmd, uint16_t offset, uint8_t count, int with_rid0, uint8_t *out_buf, size_t len);
+int octans_proto_parse_mchose_glw_slot(const uint8_t *buf, size_t len, uint8_t *out_slot);
+int octans_proto_parse_mchose_glw(const uint8_t *buf, size_t len, uint16_t expected_offset, octans_proto_reading_t *out);
+void octans_proto_build_flydigi_v1(uint8_t *out_buf, size_t len);
+int octans_proto_parse_flydigi_v1(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_flydigi_v2(uint8_t report_id, uint8_t cmd, uint8_t arg, uint8_t *out_buf, size_t len);
+int octans_proto_parse_flydigi_v2(const uint8_t *buf,
+                                  size_t len,
+                                  uint16_t pid,
+                                  int is_new_arch,
+                                  octans_proto_reading_t *out);
+void octans_proto_build_mchose_m7(uint8_t report_id, uint8_t cmd, uint8_t *out_buf, size_t len);
+int octans_proto_parse_mchose_m7(const uint8_t *buf, size_t len, uint8_t expected_cmd, octans_proto_reading_t *out);
+void octans_proto_build_mchose_g7max(uint8_t report_id, uint8_t out64[64]);
+int octans_proto_parse_mchose_g7max(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_mchose_by_wireless(uint8_t out20[20]);
+int octans_proto_parse_mchose_by(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
+void octans_proto_build_leobog_20b(uint8_t out20[20]);
+int octans_proto_parse_leobog_20b(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_leobog_bytech(uint8_t report_id, uint8_t out64[64]);
+int octans_proto_parse_leobog_bytech(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_bytech_w8k_frame(uint8_t report_id,
+                                         uint8_t total,
+                                         uint8_t current,
+                                         uint8_t sync_flag,
+                                         const uint8_t *chunk,
+                                         size_t chunk_len,
+                                         uint8_t out20[20]);
+void octans_proto_build_bytech_w8k_ack(uint8_t report_id, const uint8_t hdr4[4], uint8_t out20[20]);
+int octans_proto_parse_bytech_w8k_frame(const uint8_t *buf,
+                                        size_t len,
+                                        uint8_t *out_total,
+                                        uint8_t *out_current,
+                                        uint8_t *out_sync,
+                                        const uint8_t **out_hdr4,
+                                        const uint8_t **out_data,
+                                        size_t *out_dlen);
+void octans_proto_build_darmoshark_nordic(int wireless, uint8_t out64[64]);
+int octans_proto_parse_darmoshark_nordic(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_darmoshark_telink(uint8_t opcode, uint8_t out21[21]);
+int octans_proto_parse_darmoshark_telink(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_mchose_audio_mc(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_dareu_tg(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_iqunix_texthex(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+int octans_proto_parse_wob_rainy75v2(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_wob_zen65(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_rongyuan_f7(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_machenike_iton(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_incott(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_aula_sc900(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_poll_aula_sc900(const proto_entry_t *e, const octans_hid_info_t *info,
+                                 octans_hid_dev_t *dev, octans_proto_reading_t *latest);
+size_t octans_proto_rawm_append_chunk(const uint8_t *frame, size_t len, int wireless_ch,
+                                      uint8_t *accum, size_t accum_len, size_t accum_cap);
+int octans_proto_parse_rawm_json(const uint8_t *stream, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_beken_push(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_bloody_8k(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_lenovo_voip(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_lenovo_m6x(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_sony_inzone_buds(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_sony_pulse3d(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_epos_h3pro(int is_wired, uint8_t out107[107]);
+int octans_proto_parse_epos_h3pro(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
+
+void octans_proto_build_hecate_headset(uint8_t report_id, uint8_t cmd, uint8_t out64[64]);
+int octans_proto_parse_hecate_headset(const uint8_t *buf, size_t len, uint8_t expected_rid, octans_proto_reading_t *out);
+int octans_proto_parse_hecate_tws(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_hecate_mouse04(uint8_t out64[64]);
+int octans_proto_parse_hecate_mouse04(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_edifier_ec(uint8_t cmd, uint8_t out64[64]);
+int octans_proto_parse_edifier_ec_enc(const uint8_t *buf, size_t len, uint8_t *out_enc);
+int octans_proto_parse_edifier_ec(const uint8_t *buf, size_t len, uint8_t enc_mode, octans_proto_reading_t *out);
+void octans_proto_build_edifier_kbm(uint8_t out64[64]);
+int octans_proto_parse_edifier_kbm(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+int octans_proto_parse_beitong_kp40(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_finalmouse(uint8_t cmd, uint8_t *out_buf, size_t len);
+int octans_proto_parse_finalmouse(const uint8_t *buf, size_t len, uint8_t expected_cmd, octans_proto_reading_t *out);
+void octans_proto_build_jabra(uint8_t seq, uint8_t cls, uint8_t op, uint8_t out64[64]);
+int octans_proto_parse_jabra(const uint8_t *buf,
+                             size_t len,
+                             uint8_t seq,
+                             uint8_t cls,
+                             uint8_t op,
+                             octans_proto_reading_t *out,
+                             int *out_nak);
+int octans_proto_parse_skullcandy(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_turtlebeach_stream(const uint8_t *blob,
+                                          size_t len,
+                                          int allow_charging,
+                                          octans_proto_reading_t *out);
+void octans_proto_build_poly_bt600(uint8_t op, uint8_t grp, uint8_t item, uint8_t addr, uint8_t out64[64]);
+int octans_proto_parse_poly_bt600(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_nvidia_shield(const uint8_t *buf, size_t len, uint8_t cmd, octans_proto_reading_t *out);
+
+int octans_proto_parse_rog_avnera(const uint8_t *buf, size_t len, uint16_t pid, octans_proto_reading_t *out);
+int octans_proto_parse_moondrop_gm01(const uint8_t *buf, size_t len, uint8_t cmd, octans_proto_reading_t *out);
+int octans_proto_parse_gamesir_c2(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_gamesir_n2l(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_gamesir_sn(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_msi_versa(const uint8_t *buf, size_t len, uint16_t pid, octans_proto_reading_t *out);
+int octans_proto_parse_cm_mm712(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_delux_m800(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_delux_m618(uint8_t out64[64]);
+int octans_proto_parse_delux_m618(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_bycombo_g5ms(uint8_t cmd, uint8_t sub, uint8_t *out_buf, size_t len);
+int octans_proto_parse_bycombo_g5ms(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
+int octans_proto_parse_ganss_gs3075t(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_redsquare(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_crociris_x7(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_darkrim_shadow(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_ikf_battery(uint8_t out64[64]);
+int octans_proto_parse_ikf_linkcodec(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_valkyrie_par(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+void octans_proto_build_eweadn_freq(int scheme_c, uint8_t out65[65]);
+int octans_proto_parse_eweadn_freq(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_eweadn_ydx(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_vgn_zhou(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_vgn_siren_v2(const uint8_t *buf, size_t len, int is_wired, octans_proto_reading_t *out);
+int octans_proto_parse_vgn_king(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_vgn_ldms(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+int octans_proto_parse_aula_sc580(const uint8_t *buf, size_t len, octans_proto_reading_t *out);
+
+int octans_proto_parse_indep(const uint8_t *buf,
+                             size_t len,
+                             octans_proto_variant_t var,
+                             octans_proto_reading_t *out);
+
+/* ---- Live HID transport runner ---- */
+
+/** Check whether a proto_entry_t matches an enumerated HID interface. */
+int octans_proto_matches_iface(const proto_entry_t *e, const octans_hid_info_t *info);
+
+/**
+ * Execute one protocol table entry against an enumerated HID interface.
+ * Returns 1 if a reading (valid, asleep, or offline) was produced, 0 otherwise.
+ */
+int octans_proto_query_iface(const proto_entry_t *e,
+                             const octans_hid_info_t *info,
+                             uint32_t listen_ms,
+                             int debug_log,
+                             octans_proto_reading_t *out);
+
+/**
+ * Same as octans_proto_query_iface(), but lets cross-collection protocols (e.g. the EWEADN X23 Pro
+ * receiver, whose trigger and reply live on different HID collections) locate their sibling interface
+ * in the current enumeration snapshot instead of re-enumerating.
+ */
+int octans_proto_query_iface_ex(const proto_entry_t *e,
+                                const octans_hid_info_t *info,
+                                const octans_hid_info_t *ifaces,
+                                size_t iface_count,
+                                uint32_t listen_ms,
+                                int debug_log,
+                                octans_proto_reading_t *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OCTANS_FAMILY_REQUEST_H */

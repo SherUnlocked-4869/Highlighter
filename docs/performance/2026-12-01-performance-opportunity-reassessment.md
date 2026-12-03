@@ -1,5 +1,7 @@
 # Highlighter 5.1.5 性能复盘与下一轮优化
 
+> **历史数据（设备电量部分已被取代）**：设备电量 sidecar 已于 2026-12-03 从 .NET/WPF BrimDeck 迁移为 Octans C11 单个原生程序（157.7 MiB → 约 386 KiB），本文中该组件的体积、内存与 `.csproj` 链接只反映当时的基线。见 [迁移记录](../plans/2026-12-03-device-battery-octans-migration.md)。
+
 2026-12-01，Windows x64，源码 `a5c45fe`。首批建议做两项可独立验收的改动：把历史 OCR 准备图片的同步工作移出主进程，以及跳过启动时内容相同的配置写入。前者影响连续截图时的响应，后者随用户积累的历史正文增长。包体积另开一项设备电量助手实验。F1、划词和流畅贴图各有更具体的体验问题可以验证。[上轮交付](2026-12-01-repository-performance-delivery.md) · [上轮逐次数据和脚本](2026-12-01-repository-performance-evidence.zip)
 
 ## 一、两项已经量到的主进程开销

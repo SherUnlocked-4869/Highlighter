@@ -13,7 +13,7 @@ Highlighter 是一款 Windows 桌面效率工具。按 `F1` 即可截图、标�
 | `Highlighter-Setup-<版本号>.exe` | 运行安装向导，可选择安装目录。覆盖升级前先退出正在运行的 Highlighter。 |
 | `Highlighter-<版本号>-portable.exe` | 直接运行，首次启动时选择软件数据目录。 |
 
-安装包和便携版都附带 Electron、OCR 模型和原生组件。设备电量组件的系统 API 基线为 Windows 10 2004（内部版本 19041），外设可提供的读数取决于型号、驱动和连接方式。[设备电量组件说明](native/device-battery/README.md)
+安装包和便携版都附带 Electron、OCR 模型和原生组件。设备电量组件由 Octans C11 协议引擎采集，系统 API 基线为 Windows 10 2004（内部版本 19041），外设可提供的读数取决于型号、驱动和连接方式。[设备电量组件说明](native/device-battery/README.md)
 
 ## 快速开始
 
@@ -153,7 +153,7 @@ Highlighter 是一款 Windows 桌面效率工具。按 `F1` 即可截图、标�
 
 ![设备电量页，以圆环显示外设读数，下方显示本机电池](docs/images/device-battery.png)
 
-在「工具箱 → 设备电量」可查看兼容的蓝牙、USB 或 2.4 GHz 接收器外设，以及本机电池。设备提供相应数据时，页面会显示充电状态、低电量提示，或分别列出左耳、右耳和充电盒的电量。图中使用演示读数。
+在「工具箱 → 设备电量」可查看兼容的蓝牙、USB 或 2.4 GHz 接收器外设，以及本机电池。设备提供相应数据时，页面会显示充电状态和低电量提示。读数来自 Windows 蓝牙属性、标准 HID 电池和 84 家品牌的 2.4G/有线私有协议，由随包的 Octans C11 协议引擎采集；BLE 分项、Apple 广播、手机连接与耳机左右耳/充电盒分项已不在本轮迁移的覆盖范围内。图中使用演示读数。
 
 打开页面后自动读取，也可点「刷新」重新检查。切换到其他页面、隐藏或最小化主窗口会暂停采集。设备未报告、读数为估算值或仅有上次读数时，界面会标明状态。
 
@@ -189,10 +189,9 @@ Highlighter 是一款 Windows 桌面效率工具。按 `F1` 即可截图、标�
 | 工具 | 用途 |
 | --- | --- |
 | Windows x64、Node.js 24 和 npm | 与仓库的 Windows CI 使用相同的 Node.js 主版本。 |
-| Python、Visual Studio C++ 桌面开发工具和 Windows SDK | 供 `node-gyp` 从源码编译 `selection-hook` 原生模块。 |
+| Python、Visual Studio C++ 桌面开发工具和 Windows SDK | 供 `node-gyp` 从源码编译 `selection-hook` 原生模块，并用 MSVC（`/std:c11`）构建设备电量组件。 |
 | Rust stable（MSVC x64）、Cargo | 构建 OCR、Everything 搜索、剪贴板和快门音组件。 |
 | Windows 64 位 .NET Framework C# 编译器 | 构建智能选区和焦点窗口辅助程序。 |
-| .NET SDK **10.0.404**（x64） | 构建设备电量组件。项目锁定此 SDK，可通过 `DOTNET_EXE` 指定本地 `dotnet.exe`。[构建说明](native/device-battery/README.md) |
 
 ### 从源码启动
 
@@ -289,7 +288,7 @@ Highlighter/
 
 - 截图工具栏与划词工具栏的图标来自 [Bootstrap Icons](https://icons.getbootstrap.com/) v1.13.1（MIT），
   仅归一化了 SVG 外层属性，路径数据未改动。许可全文见 `capture/icons/LICENSE` 与 `toolbar/icons/LICENSE`。
-- 设备电量组件采用 BrimDeck 的设备探测与电量解析代码。[来源与修改说明](docs/third-party/NOTICE-BrimDeck-device-battery.txt) · [Apache 2.0 许可证](docs/third-party/LICENSE-BrimDeck.txt)
+- 设备电量组件采用 [Octans](https://github.com/s0ng1v/Octans) v1.2.30 的外设探测与电量解析引擎（GPL-3.0）。[来源与修改说明](docs/third-party/NOTICE-Octans-device-battery.md) · [GPL-3.0 许可证](docs/third-party/LICENSE-Octans-GPL-3.0.txt)
 - OCR 模型、用量日志解析器与翻译代理的来源见 [OCR 模型说明](ocr/models/README.md)和[第三方声明](docs/third-party/README.md)。
 
 ## 更新日志

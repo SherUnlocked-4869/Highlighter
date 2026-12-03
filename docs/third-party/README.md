@@ -1,5 +1,18 @@
 # Third-party notices
 
+## Octans (device battery)
+
+`native/device-battery` embeds the headless core+engine of
+[Octans v1.2.30](https://github.com/s0ng1v/Octans) (GPL-3.0, declared by the upstream
+application; the local source snapshot did not ship a license file). The vendored files,
+the two Highlighter patches (`--state-dir` sandboxing) and re-vendoring steps are in
+`native/device-battery/vendor/octans/UPSTREAM.md`; the attribution notice is
+`NOTICE-Octans-device-battery.md` and the standard GPL-3.0 text is
+`LICENSE-Octans-GPL-3.0.txt`.
+
+The previous BrimDeck-based C# helper and its Apache-2.0 notices were removed in the
+same migration on 2026-12-03.
+
 ## paddle-ocr-rs
 
 The native OCR helper includes [paddle-ocr-rs 0.6.1](https://crates.io/crates/paddle-ocr-rs/0.6.1),

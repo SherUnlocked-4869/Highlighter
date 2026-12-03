@@ -2,6 +2,10 @@
 
 Highlighter 的版本变更记录，按版本倒序排列。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)；当前记录从 `4.2.0` 开始维护，更早的版本见文末摘要或 [GitHub Tags](https://github.com/SherUnlocked-4869/Highlighter/tags)。
 
+## 未发布
+
+- **设备电量改用 Octans C11 引擎**：替换原先 .NET 10/WPF 的 BrimDeck 自包含 sidecar，组件由 157.7 MiB / 276 文件降为单个约 386 KiB 原生程序，页面协议、生命周期、IPC 与测试契约不变。安装包内该组件预计减少约 48.8 MiB；BLE 分项、Apple 广播、手机连接与耳机左右耳/充电盒分项不再上报。迁移记录见 [设备电量实现迁移](docs/plans/2026-12-03-device-battery-octans-migration.md)。
+
 ## 5.1.1 — 2026-11-27
 
 本版修复截图历史 OCR 检索与标签在真实设备上的交互问题，并加固后台识别状态与筛选链路。
