@@ -691,6 +691,11 @@ function createRecordDomain(deps) {
   // duplicate notifications and to ignore a late one from an older take.
   let recordingGeneration = 0
   let lastNotifiedRecordingGeneration = 0
+  // T-002 revision 2 (PR #6 review, B->A release order): a notification that arrives while another
+  // take is still draining is parked here (highest generation wins) and replayed once the LAST
+  // cleanup ends. Without it, a newer take that finishes first would be deferred by the reclaimer
+  // (still busy) and its consumed generation would suppress the older take forever.
+  let pendingRecordingEnded = null
   // T-002 revision (PR #6 review): a managed or unexpected close clears `recordWindow` BEFORE its
   // async cleanup finishes, so `isTaskActive()` is already false while a bar still holds a session.
   // This counter keeps the main-window reclaimer busy for that window without changing
@@ -803,6 +808,7 @@ function createRecordDomain(deps) {
 
   function endRecordingCleanup() {
     if (recordingCleanupCount > 0) recordingCleanupCount -= 1
+    if (recordingCleanupCount === 0) flushPendingRecordingEnded()
     return recordingCleanupCount
   }
 
@@ -819,6 +825,23 @@ function createRecordDomain(deps) {
   function notifyRecordingEnded(win, reason) {
     if (recordingShutdownStarted) return false
     const generation = recordingGenerationOf(win)
+    if (!generation) return false
+    // Another take is still cleaning up: the reclaimer would see a busy signal and defer this, and
+    // that deferral would consume the generation. Park the newest one instead; the last drain end
+    // replays it (see flushPendingRecordingEnded).
+    if (recordingCleanupCount > 0) {
+      if (!pendingRecordingEnded || generation > pendingRecordingEnded.generation) {
+        pendingRecordingEnded = { win, generation, reason }
+        log('Recording ended notification deferred:', { generation, draining: recordingCleanupCount })
+      }
+      return false
+    }
+    return sendRecordingEnded({ win, generation, reason })
+  }
+
+  // The actual one-shot send. `latestGeneration` is read HERE, so a flush after another take was
+  // published reports the current newest take instead of the value captured when it queued.
+  function sendRecordingEnded({ win, generation, reason }) {
     if (!generation || generation <= lastNotifiedRecordingGeneration) return false
     // Claim the generation BEFORE calling out, so a re-entrant cleanup cannot notify twice.
     lastNotifiedRecordingGeneration = generation
@@ -836,6 +859,18 @@ function createRecordDomain(deps) {
       log('Recording ended notification failed:', error?.message || error)
       return false
     }
+  }
+
+  function flushPendingRecordingEnded() {
+    const pending = pendingRecordingEnded
+    pendingRecordingEnded = null
+    if (!pending) return false
+    // Quitting must never schedule a reclaim, even if a cleanup finished as the exit path started.
+    if (recordingShutdownStarted) {
+      log('Recording ended notification dropped on shutdown:', { generation: pending.generation })
+      return false
+    }
+    return sendRecordingEnded(pending)
   }
 
   // Resolves the waiting workbenchStart() for one region request. created=true is sent by
@@ -4267,8 +4302,10 @@ function createRecordDomain(deps) {
 
   async function disposeRecordingResources() {
     // T-002: quitting must never schedule a main-window reclaim, no matter what the close path of
-    // an active take reports. Set before the first await so a concurrent unexpected close is silent.
+    // an active take reports. Set before the first await so a concurrent unexpected close is silent;
+    // a queued notification is dropped for the same reason.
     recordingShutdownStarted = true
+    pendingRecordingEnded = null
     // D03: abort an in-flight salvage first. Its child holds a temp copy and would otherwise keep
     // writing after the app begins shutting the recording service down.
     for (const job of salvageJobs.values()) {
