@@ -682,7 +682,7 @@ recordDomain = createRecordDomain({
   getRecordingWorkbench: () => ({
     shell,
     updateSettings: (patch) => settingsService.updateSettings(patch),
-    createMainWindow: (route) => createMainWindow(route),
+    createMainWindow: (route) => createMainWindow(route), notifyRecordingEnded: (...args) => mainWindowReclaim.notifyRecordingEnded(...args),
     backdropColor: () => windowBackdropColor(getSettings(), nativeTheme),
     createRegionSelection: (...args) => captureDomain.createCaptureWindow(...args),
     positionAutomationWindow,

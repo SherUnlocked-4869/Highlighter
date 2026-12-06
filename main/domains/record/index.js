@@ -685,6 +685,14 @@ function createRecordDomain(deps) {
   // it and only its close path unregisters it: a losing/aborted creation must never overwrite, or
   // later null, the winner's handler.
   let displayMediaHandlerOwner = null
+  // T-002 (roadmap §4.1): every PUBLISHED take gets a positive, monotonically increasing
+  // generation. A take that never published (staged/aborted/failed load) has none and therefore
+  // can never notify the main-window reclaimer. The reclaimer uses the generation to merge
+  // duplicate notifications and to ignore a late one from an older take.
+  let recordingGeneration = 0
+  let lastNotifiedRecordingGeneration = 0
+  // Set before the exit-path teardown starts: quitting must never schedule a reclaim.
+  let recordingShutdownStarted = false
   // The ready IPC that normally asks for `record:init` is only authorized once the take is
   // published, so the publish path pushes init itself. This guard keeps exactly one init push.
   function sendRecordInitOnce(win) {
@@ -769,7 +777,41 @@ function createRecordDomain(deps) {
     stagedCreations.delete(control)
     recordFrameWindow = frame
     recordWindow = control
+    // T-002: the take is observable from here on, so it owns the only generation that may notify
+    // the main-window reclaimer when its cleanup finishes.
+    recordingGeneration += 1
+    control._recordGeneration = recordingGeneration
     return true
+  }
+
+  function recordingGenerationOf(win) {
+    const generation = Number(win?._recordGeneration)
+    return Number.isInteger(generation) && generation > 0 ? generation : 0
+  }
+
+  // T-002 (roadmap §4.1): tell the hidden main window that this take really ended. The notification
+  // is best-effort and one-shot per take: a duplicate close/cleanup of the same window, a
+  // notification from an older take, an unpublished take and the exit path are all silent. Any
+  // failure is logged and never propagates, because it runs at the tail of recording cleanup.
+  function notifyRecordingEnded(win, reason) {
+    if (recordingShutdownStarted) return false
+    const generation = recordingGenerationOf(win)
+    if (!generation || generation <= lastNotifiedRecordingGeneration) return false
+    // Claim the generation BEFORE calling out, so a re-entrant cleanup cannot notify twice.
+    lastNotifiedRecordingGeneration = generation
+    const notify = workbench && typeof workbench.notifyRecordingEnded === 'function'
+      ? workbench.notifyRecordingEnded
+      : null
+    if (!notify) return false
+    const label = String(reason || 'closed')
+    try {
+      notify({ generation, reason: label })
+      log('Recording ended notification sent:', { generation, reason: label })
+      return true
+    } catch (error) {
+      log('Recording ended notification failed:', error?.message || error)
+      return false
+    }
   }
 
   // Resolves the waiting workbenchStart() for one region request. created=true is sent by
@@ -1522,7 +1564,7 @@ function createRecordDomain(deps) {
     }
   }
 
-  async function closeRecordFlow(service = null, allowBlockedCleanup = false) {
+  async function closeRecordFlow(service = null, allowBlockedCleanup = false, reason = 'closed') {
     const control = recordWindow
     const frame = recordFrameWindow
     if (recordWindow === control) recordWindow = null
@@ -1538,6 +1580,10 @@ function createRecordDomain(deps) {
     restoreRecordFramePassthrough(frame)
     if (control && !control.isDestroyed()) control.close()
     if (frame && !frame.isDestroyed()) frame.close()
+    // T-002: the managed close is the ONE place a normal finish/cancel notifies. It runs after the
+    // three cleanup steps settled and the bar closed; the unexpected-close handler stays silent
+    // here because recordWindow was already cleared above.
+    notifyRecordingEnded(control, reason)
   }
 
   // ---------------------------------------------------------------- capture target/config
@@ -2579,15 +2625,24 @@ function createRecordDomain(deps) {
         try { recordSession.setDisplayMediaRequestHandler(null) } catch (error) { log('Display media handler cleanup failed:', error.message) }
       }
       stopWindowSourceWatch(controlWindow)
+      // T-002: remember whether THIS window was the active take before its cleanup below clears
+      // the ownership. `closeRecordFlow()` clears recordWindow first, so a managed close stays
+      // silent here and is notified by closeRecordFlow itself.
+      const closedActiveTake = recordWindow === controlWindow
       // R5 §2.2: a closed control bar can never finish, so its event track host must not outlive it.
-      stopEventTrack().catch((error) => log('Pointer track stop failed:', error?.message || error))
-      cleanupRecordSession(controlWindow).catch((error) => log('Recording cleanup failed:', error.message))
-      abandonProjectCapture(controlWindow, 'closed').catch((error) => log('Recording project abandon failed:', error.message))
+      const takeCleanup = [
+        stopEventTrack().catch((error) => log('Pointer track stop failed:', error?.message || error)),
+        cleanupRecordSession(controlWindow).catch((error) => log('Recording cleanup failed:', error.message)),
+        abandonProjectCapture(controlWindow, 'closed').catch((error) => log('Recording project abandon failed:', error.message))
+      ]
       if (recordWindow === controlWindow) recordWindow = null
       if (recordFrameWindow?._recordOwner === controlWindow) {
         const ownedFrame = recordFrameWindow
         recordFrameWindow = null
         if (!ownedFrame.isDestroyed()) ownedFrame.close()
+      }
+      if (closedActiveTake) {
+        Promise.allSettled(takeCleanup).then(() => notifyRecordingEnded(controlWindow, 'control-closed'))
       }
     })
     if (frameWindow) {
@@ -3320,7 +3375,7 @@ function createRecordDomain(deps) {
         // Close the bar AFTER this invoke's reply is queued: closing it inline would destroy the
         // sender before the renderer could observe the success.
         setImmediate(() => {
-          closeRecordFlow(null, true).catch((error) => log('Recording close failed:', error?.message || error))
+          closeRecordFlow(null, true, 'finished').catch((error) => log('Recording close failed:', error?.message || error))
         })
         return {
           ok: true,
@@ -4168,6 +4223,9 @@ function createRecordDomain(deps) {
   }
 
   async function disposeRecordingResources() {
+    // T-002: quitting must never schedule a main-window reclaim, no matter what the close path of
+    // an active take reports. Set before the first await so a concurrent unexpected close is silent.
+    recordingShutdownStarted = true
     // D03: abort an in-flight salvage first. Its child holds a temp copy and would otherwise keep
     // writing after the app begins shutting the recording service down.
     for (const job of salvageJobs.values()) {
@@ -4196,7 +4254,7 @@ function createRecordDomain(deps) {
     const activeService = typeof peekRecordingService === 'function'
       ? peekRecordingService()
       : null
-    await closeRecordFlow(activeService, true)
+    await closeRecordFlow(activeService, true, 'shutdown')
     for (const projectId of [...editorWindows.keys()]) closeEditorWindow(projectId)
     // Flush every throttled project checkpoint BEFORE the sessions are released: a manifest
     // write after `dispose()` would point at a source the session no longer tracks.

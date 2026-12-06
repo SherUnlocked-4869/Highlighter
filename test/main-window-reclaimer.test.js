@@ -104,6 +104,30 @@ test('a hidden clean main window is reclaimed after five minutes and its route i
   assert.equal(reclaimer.resolveInitialRoute('home'), 'home', 'the restored route is consumed exactly once')
 })
 
+// Post-recording reschedule harness: the window is mutable so the "replaced main
+// window" case can swap the object the reclaimer resolves mid-test.
+function createRescheduleHarness({ win, state, isBusy, shouldReclaim } = {}) {
+  const clock = createClock()
+  const windowState = state || createRendererWindowState({ now: clock.now })
+  const holder = { window: win === undefined ? createWindow() : win }
+  const reclaimer = createMainWindowReclaimer({
+    getWindow: () => holder.window,
+    state: windowState,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    now: clock.now,
+    ...(isBusy === undefined ? {} : { isBusy }),
+    ...(shouldReclaim === undefined ? {} : { shouldReclaim })
+  })
+  return {
+    clock,
+    state: windowState,
+    reclaimer,
+    get win() { return holder.window },
+    setWindow: (next) => { holder.window = next }
+  }
+}
+
 test('a visible or already destroyed window is never reclaimed', () => {
   const visible = createHarness({ win: createWindow({ visible: true }) })
   visible.reclaimer.arm()
@@ -284,4 +308,200 @@ test('main.js arms on hide and consumes the restored route without direct IPC wi
   // U05: both show paths must cancel a pending idle reclaim.
   assert.match(main, /mainWindowReclaim\.disarm\(\)\s*\n\s*mainWindow\.show\(\)/)
   assert.match(main, /mainWindowReclaim\.disarm\(\)\s*\n\s*win\.show\(\)/)
+})
+
+// ------------------------------------------------------------------------------------------------
+// T-002 (roadmap §4.1): a recording that ends AFTER the hidden window's five-minute timer fired
+// while `recordDomain.isTaskActive()` was true must re-arm exactly one reclaim. The notification is
+// the only trigger: without it nothing polls, retries or forgets the miss.
+// ------------------------------------------------------------------------------------------------
+
+test('a recording-ended notification reschedules one reclaim after a busy miss', () => {
+  let busy = true
+  const harness = createRescheduleHarness({ isBusy: () => busy })
+  harness.state.set({ route: 'history', dirty: false })
+  assert.equal(harness.reclaimer.arm(), true)
+  harness.clock.advance(5 * MINUTE)
+  assert.equal(harness.reclaimer.getLastOutcome(), 'skipped')
+  assert.equal(harness.win.destroyCount, 0)
+
+  // The busy block clears, but with no notification nothing is retried: 25 more idle minutes stay
+  // exactly where the old one-shot timer left the window.
+  busy = false
+  harness.clock.advance(25 * MINUTE)
+  assert.equal(harness.win.destroyCount, 0)
+  assert.equal(harness.reclaimer.isArmed(), false)
+
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 1, reason: 'finished' }), true)
+  assert.equal(harness.reclaimer.isArmed(), true)
+  harness.clock.advance(5 * MINUTE - 1)
+  assert.equal(harness.win.destroyCount, 0, 'the full five minutes run again, not the remainder')
+  harness.clock.advance(1)
+  assert.equal(harness.win.destroyCount, 1)
+  assert.equal(harness.reclaimer.peekPendingRoute(), 'history')
+  assert.equal(harness.reclaimer.resolveInitialRoute('home'), 'history')
+  assert.equal(harness.reclaimer.resolveInitialRoute('home'), 'home', 'the route is restored exactly once')
+})
+
+test('a notification while the reclaim timer is still armed neither resets nor duplicates it', () => {
+  const harness = createRescheduleHarness()
+  assert.equal(harness.reclaimer.arm(), true)
+  harness.clock.advance(1 * MINUTE)
+
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 3 }), false)
+  assert.equal(harness.reclaimer.isArmed(), true, 'the original timer is untouched')
+  harness.clock.advance(4 * MINUTE - 1)
+  assert.equal(harness.win.destroyCount, 0)
+  harness.clock.advance(1)
+  assert.equal(harness.win.destroyCount, 1, 'the original five-minute timer still fires')
+  harness.clock.advance(30 * MINUTE)
+  assert.equal(harness.win.destroyCount, 1, 'the ignored notification armed no second timer')
+})
+
+test('one generation schedules at most one reclaim and older generations are ignored', () => {
+  let busy = true
+  const harness = createRescheduleHarness({ isBusy: () => busy })
+  assert.equal(harness.reclaimer.arm(), true)
+  harness.clock.advance(5 * MINUTE)
+  assert.equal(harness.reclaimer.isArmed(), false, 'the busy fire consumed the timer')
+
+  busy = false
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 5 }), true)
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 5 }), false, 'same generation again')
+  assert.equal(harness.reclaimer.isArmed(), true)
+
+  // The rescheduled fire is busy again: it is skipped once, never retried automatically.
+  busy = true
+  harness.clock.advance(5 * MINUTE)
+  assert.equal(harness.win.destroyCount, 0)
+  assert.equal(harness.reclaimer.isArmed(), false)
+  harness.clock.advance(60 * MINUTE)
+  assert.equal(harness.win.destroyCount, 0, 'a skipped reschedule never loops by itself')
+
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 4, reason: 'late' }), false, 'older generation')
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 5, reason: 'late' }), false, 'already seen generation')
+  assert.equal(harness.reclaimer.isArmed(), false)
+
+  busy = false
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 6, reason: 'next take' }), true)
+  harness.clock.advance(5 * MINUTE)
+  assert.equal(harness.win.destroyCount, 1)
+})
+
+test('a non-positive or non-integer generation is rejected without consuming the miss', () => {
+  let busy = true
+  const harness = createRescheduleHarness({ isBusy: () => busy })
+  harness.reclaimer.arm()
+  harness.clock.advance(5 * MINUTE)
+  busy = false
+  for (const generation of [0, -1, 1.5, '2', undefined, null]) {
+    assert.equal(harness.reclaimer.notifyRecordingEnded({ generation }), false, `generation ${String(generation)}`)
+  }
+  assert.equal(harness.reclaimer.isArmed(), false)
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 1 }), true, 'a valid generation still works')
+})
+
+test('the reschedule requires the same hidden clean safe unleased idle window', () => {
+  const state = createRendererWindowState({ now: () => 0 })
+  let busy = true
+  const harness = createRescheduleHarness({ state, isBusy: () => busy })
+  harness.reclaimer.arm()
+  harness.clock.advance(5 * MINUTE)
+
+  busy = false
+  state.set({ route: 'home', dirty: true, dirtyReason: 'draft' })
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 1 }), false, 'dirty renderer')
+
+  state.set({ route: 'models', dirty: false })
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 2 }), false, 'unsafe route')
+
+  state.set({ route: 'history', dirty: false })
+  const release = harness.reclaimer.acquireLease('export')
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 3 }), false, 'held lease')
+  release()
+
+  busy = true
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 4 }), false, 'still busy')
+  busy = false
+
+  harness.win.visible = true
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 5 }), false, 'visible window')
+  harness.win.visible = false
+
+  assert.equal(harness.reclaimer.isArmed(), false, 'no ignored notification armed a timer')
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 6 }), true, 'a later generation still re-evaluates')
+  harness.clock.advance(5 * MINUTE)
+  assert.equal(harness.win.destroyCount, 1)
+})
+
+test('a failing custom predicate defers the reschedule to a later generation', () => {
+  let busy = true
+  let allowed = false
+  const harness = createRescheduleHarness({ isBusy: () => busy, shouldReclaim: () => allowed })
+  harness.reclaimer.arm()
+  harness.clock.advance(5 * MINUTE)
+
+  busy = false
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 1 }), false)
+  allowed = true
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 2 }), true)
+
+  const throwing = createRescheduleHarness({
+    isBusy: () => {
+      if (busy) return true
+      throw new Error('store not ready')
+    }
+  })
+  throwing.reclaimer.arm()
+  throwing.clock.advance(5 * MINUTE)
+  assert.equal(throwing.reclaimer.notifyRecordingEnded({ generation: 1, reason: 'unreadable' }), false)
+  assert.equal(throwing.reclaimer.isArmed(), false)
+})
+
+test('a replaced or destroyed main window never accepts the notification', () => {
+  let busy = true
+  const harness = createRescheduleHarness({ isBusy: () => busy })
+  harness.reclaimer.arm()
+  harness.clock.advance(5 * MINUTE)
+
+  busy = false
+  const original = harness.win
+  const replacement = createWindow()
+  harness.setWindow(replacement)
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 1 }), false, 'different window object')
+  assert.equal(replacement.destroyCount, 0)
+  assert.equal(harness.reclaimer.isArmed(), false)
+
+  harness.setWindow(original)
+  original.destroyed = true
+  assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 2 }), false, 'destroyed window')
+  assert.equal(original.destroyCount, 0)
+  assert.equal(harness.reclaimer.isArmed(), false)
+})
+
+test('disarm (window reopened) and dispose drop a pending missed-busy reschedule', () => {
+  let busy = true
+  const reopened = createRescheduleHarness({ isBusy: () => busy })
+  reopened.reclaimer.arm()
+  reopened.clock.advance(5 * MINUTE)
+  busy = false
+  reopened.reclaimer.disarm('shown')
+  assert.equal(reopened.reclaimer.isArmed(), false)
+  assert.equal(reopened.reclaimer.notifyRecordingEnded({ generation: 1 }), false)
+  reopened.clock.advance(60 * MINUTE)
+  assert.equal(reopened.win.destroyCount, 0)
+
+  const disposed = createRescheduleHarness({ isBusy: () => true })
+  disposed.reclaimer.arm()
+  disposed.clock.advance(5 * MINUTE)
+  disposed.reclaimer.dispose()
+  assert.equal(disposed.reclaimer.notifyRecordingEnded({ generation: 1 }), false)
+  disposed.clock.advance(60 * MINUTE)
+  assert.equal(disposed.win.destroyCount, 0)
+})
+
+test('main.js wires the recording-ended notification into the record domain', () => {
+  const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8')
+  assert.match(main, /notifyRecordingEnded: \(\.\.\.args\) => mainWindowReclaim\.notifyRecordingEnded\(\.\.\.args\)/)
+  assert.doesNotMatch(main, /function notifyRecordingEnded\(/)
 })
