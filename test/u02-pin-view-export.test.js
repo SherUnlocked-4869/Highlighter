@@ -732,7 +732,12 @@ test('draw: transformed-upright punctuation is painted with its Unicode vertical
 const MS_GOTHIC_INK = Object.freeze({
   '\u3002': Object.freeze({ left: -25, right: 95, ascent: 48, descent: 22 }),
   '\u3001': Object.freeze({ left: -25, right: 93, ascent: 40, descent: 24 }),
-  '\u4e2d': Object.freeze({ left: 0, right: 230, ascent: 210, descent: 0 })
+  // msgothic.ttc U+4E2D gid 2928: xMin 32, yMin -21, xMax 224, yMax 203.
+  // TextMetrics projection: left=-xMin, right=xMax, ascent=yMax, descent=-yMin.
+  '\u4e2d': Object.freeze({ left: -32, right: 224, ascent: 203, descent: 21 }),
+  // Kana sentinel: MS UI Gothic / MS PGothic share the punctuation and U+4E2D outlines but
+  // have a smaller kana box, so this separates the unverified faces from MS Gothic.
+  '\u3042': Object.freeze({ left: -35, right: 237, ascent: 207, descent: 23 })
 })
 const MS_GOTHIC_VERT_INK = Object.freeze({
   '\uFE12': Object.freeze({ left: -172, right: 244, ascent: 209, descent: -137 }),
@@ -765,12 +770,27 @@ function fontFamilyList(font) {
 }
 
 // `formProvided` = a hypothetical MS Gothic build that DOES map U+FE12/U+FE11: the probe
-// must then keep the existing static-form painter (no fallback). Families are tried in
-// order like the browser's font fallback, so a later MS Gothic is found too.
-function msGothicCanvasFont({ formProvided = false } = {}) {
+// must then keep the existing static-form painter (no fallback). `genericFont` is the
+// actual font the platform resolves `system-ui`/`sans-serif` to; `genericInk` can override
+// one character's box so a test can prove a partial fingerprint never activates.
+// Families are tried in order like the browser's font fallback, so a later MS Gothic is
+// found too.
+const TEST_GENERIC_FAMILIES = new Set(['system-ui', 'sans-serif', 'serif', 'monospace'])
+
+function msGothicCanvasFont({
+  formProvided = false,
+  genericFont = 'Microsoft YaHei UI',
+  genericInk = {}
+} = {}) {
   return (text, font) => {
     const px = Number((/([\d.]+)px/.exec(String(font)) || [])[1] || 12)
-    for (const family of fontFamilyList(font)) {
+    for (const rawFamily of fontFamilyList(font)) {
+      const generic = TEST_GENERIC_FAMILIES.has(rawFamily.toLowerCase())
+      const family = generic ? genericFont : rawFamily
+      if (generic && genericInk[text]) {
+        const override = genericInk[text]
+        return scaledCanvasMetric(px, override.em || 256, override)
+      }
       if (family === 'MS Gothic') {
         if (MS_GOTHIC_INK[text]) return scaledCanvasMetric(px, 256, MS_GOTHIC_INK[text])
         if (MS_GOTHIC_VERT_INK[text]) {
@@ -783,7 +803,7 @@ function msGothicCanvasFont({ formProvided = false } = {}) {
         if (NOTO_TEST_INK[text]) return scaledCanvasMetric(px, 256, NOTO_TEST_INK[text])
         continue
       }
-      if (family === 'system-ui' || family === 'sans-serif' || family === 'serif' ||
+      if (family === 'Microsoft YaHei UI' ||
           family === '__highlighter_missing_vertical_form_font__') {
         if (YAHEI_INK[text]) return scaledCanvasMetric(px, 2048, YAHEI_INK[text])
         return scaledCanvasMetric(px, 2048, { left: 0, right: 1900, ascent: 1750, descent: 0 })
@@ -921,15 +941,54 @@ test('draw: a font that provides the static vertical form keeps the existing U+F
   }
 })
 
-test('draw: a generic first family or an unverified font keeps the pre-fix vertical form path (T-011)', () => {
-  // `system-ui` is resolved by the platform, not by this code: the probe must not guess.
+test('draw: a generic-first stack that resolves to MS Gothic uses the verified fallback (T-011 review)', () => {
+  // The shipped pin font is `system-ui, sans-serif`; the live font behind `system-ui` is
+  // whatever the platform picks. When that is MS Gothic, the preview uses its `vert` glyphs
+  // and the export must use the same base glyph placement, without naming MS Gothic in CSS.
+  const plan = verticalPunctuationPlan({ fontFamily: 'system-ui, sans-serif' })
+  const mapped = plan.ocrBlocks[0]
+  const context = createRecordingContext(msGothicCanvasFont({ genericFont: 'MS Gothic' }))
+  assert.equal(viewExport.drawViewExport(context, plan, { picture: { width: 400, height: 300 } }), true)
+  const texts = context.ops.filter((entry) => entry.op === 'fillText')
+  assert.deepEqual(texts.map((entry) => entry.text), ['\u3002', '\u3001', '\u4e2d'],
+    'the generic live font is identified by its base-glyph fingerprint, not by its CSS name')
+  assert.match(texts[0].font, /28\.7148px system-ui, sans-serif/,
+    'the painter keeps the measured live stack and size')
+
+  const stops = [
+    { op: texts[0], glyph: mapped.lines[0].glyphs[0], ink: MS_GOTHIC_INK['\u3002'], x: 0.3125, y: -0.31640625 },
+    { op: texts[1], glyph: mapped.lines[0].glyphs[1], ink: MS_GOTHIC_INK['\u3001'], x: 0.318359375, y: -0.32421875 }
+  ]
+  for (const { op, glyph, ink, x, y } of stops) {
+    assert.equal(op.align, 'left', `${glyph.text}: generic fallback uses ink centring`)
+    assert.equal(op.baseline, 'alphabetic', `${glyph.text}: generic fallback uses the alphabetic baseline`)
+    const center = paintedInkCenter(op, ink, mapped.fontSize)
+    assertClose(center.x, glyph.x + x * mapped.fontSize, `${glyph.text}: generic fallback ink centre x`)
+    assertClose(center.y, glyph.y + y * mapped.fontSize, `${glyph.text}: generic fallback ink centre y`)
+  }
+})
+
+test('draw: a generic-first stack that resolves to Microsoft YaHei UI keeps the U+FE12 painter (T-011 review)', () => {
+  const plan = verticalPunctuationPlan({ fontFamily: 'system-ui, sans-serif' })
+  const context = createRecordingContext(msGothicCanvasFont({ genericFont: 'Microsoft YaHei UI' }))
+  assert.equal(viewExport.drawViewExport(context, plan, { picture: { width: 400, height: 300 } }), true)
+  const texts = context.ops.filter((entry) => entry.op === 'fillText')
+  assert.deepEqual(texts.map((entry) => entry.text), ['\uFE12', '\uFE11', '\u4e2d'],
+    'Microsoft YaHei UI provides both static forms, so its fingerprint must not enable the fallback')
+  for (const entry of texts.slice(0, 2)) {
+    assert.equal(entry.align, 'center')
+    assert.equal(entry.baseline, 'middle')
+  }
+})
+
+test('draw: a generic-first stack that resolves to an unverified font keeps the pre-fix path (T-011 review)', () => {
   const generic = verticalPunctuationPlan({ fontFamily: 'system-ui, sans-serif' })
-  const genericContext = createRecordingContext(msGothicCanvasFont())
+  const genericContext = createRecordingContext(msGothicCanvasFont({ genericFont: 'Noto Test' }))
   assert.equal(viewExport.drawViewExport(genericContext, generic, { picture: { width: 400, height: 300 } }), true)
   assert.deepEqual(
     genericContext.ops.filter((entry) => entry.op === 'fillText').map((entry) => entry.text),
     ['\uFE12', '\uFE11', '\u4e2d'],
-    'an unknown first family never activates the verified-font fallback'
+    'an unverified live font never activates the verified-font fallback'
   )
 
   // A concrete font that lacks the form but is not in the verified table also keeps the
@@ -940,7 +999,48 @@ test('draw: a generic first family or an unverified font keeps the pre-fix verti
   assert.deepEqual(
     unverifiedContext.ops.filter((entry) => entry.op === 'fillText').map((entry) => entry.text),
     ['\uFE12', '\uFE11', '\u4e2d'],
-    'an unverified font keeps the current behaviour'
+    'an unverified concrete font keeps the current behaviour'
+  )
+})
+
+test('draw: a partial generic fingerprint never activates the MS Gothic fallback (T-011 review)', () => {
+  const plan = verticalPunctuationPlan({ fontFamily: 'system-ui, sans-serif' })
+  // The current punctuation matches MS Gothic, but the other punctuation does not: this is
+  // the false-positive shape the three-character fingerprint exists to reject.
+  const otherMismatch = createRecordingContext(msGothicCanvasFont({
+    genericFont: 'MS Gothic',
+    genericInk: { '\u3001': { ...NOTO_TEST_INK['\u3001'], em: 256 } }
+  }))
+  assert.equal(viewExport.drawViewExport(otherMismatch, plan, { picture: { width: 400, height: 300 } }), true)
+  assert.deepEqual(
+    otherMismatch.ops.filter((entry) => entry.op === 'fillText').map((entry) => entry.text),
+    ['\uFE12', '\uFE11', '\u4e2d'],
+    'a mismatching companion punctuation rejects the fallback'
+  )
+
+  // The sentinel is the third leg; a mismatch there also rejects the font.
+  const sentinelMismatch = createRecordingContext(msGothicCanvasFont({
+    genericFont: 'MS Gothic',
+    genericInk: { '\u4e2d': { left: 0, right: 1900, ascent: 1750, descent: 0, em: 2048 } }
+  }))
+  assert.equal(viewExport.drawViewExport(sentinelMismatch, plan, { picture: { width: 400, height: 300 } }), true)
+  assert.deepEqual(
+    sentinelMismatch.ops.filter((entry) => entry.op === 'fillText').map((entry) => entry.text),
+    ['\uFE12', '\uFE11', '\u4e2d'],
+    'a mismatching CJK sentinel rejects the fallback'
+  )
+
+  // MS UI Gothic / MS PGothic share the punctuation and U+4E2D boxes but have a smaller kana
+  // box; the kana sentinel exists so those unverified faces cannot inherit MS Gothic offsets.
+  const kanaMismatch = createRecordingContext(msGothicCanvasFont({
+    genericFont: 'MS Gothic',
+    genericInk: { '\u3042': { left: -20, right: 197, ascent: 208, descent: 20, em: 256 } }
+  }))
+  assert.equal(viewExport.drawViewExport(kanaMismatch, plan, { picture: { width: 400, height: 300 } }), true)
+  assert.deepEqual(
+    kanaMismatch.ops.filter((entry) => entry.op === 'fillText').map((entry) => entry.text),
+    ['\uFE12', '\uFE11', '\u4e2d'],
+    'a mismatching kana sentinel rejects an MS UI/PGothic-shaped font'
   )
 })
 

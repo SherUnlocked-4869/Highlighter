@@ -545,14 +545,16 @@
 
   // T-011: a static vertical form that the LIVE font does not contain.
   //
-  // T-008 (C:/Users/MSN/.orca/bots/buganalyze/reports/T-008-20261206/T-008-report.md)
-  // found a font-dependent parity failure that the old had-form/fell-back-on-zero-width
-  // check cannot see: MS Gothic's `vert` substitution turns U+3002/U+3001 into gids
-  // 21156/21155, but the font's cmap has no U+FE12/U+FE11 entry. Canvas 2D has no
-  // vertical layout or OpenType feature switch, so `fillText('\uFE12')` falls through the
-  // same font stack to Microsoft YaHei UI: a different outline at a different height
-  // (T-008 measured IoU 0.000, centroids 8.07/9.41 CSS px apart at DPR 1.25). The `width
-  // > 0` check passed because the fallback font has a positive advance too.
+  // The 2026-12-06 T-008 capture study (the authoritative input for T-011; see the T-008
+  // report, test/u02-pin-renderer-runtime.test.js and
+  // docs/plans/2026-11-28-review-optimization-follow-up-tasks.md) found a font-dependent
+  // parity failure that the old had-form/fell-back-on-zero-width check cannot see: MS Gothic's
+  // `vert` substitution turns U+3002/U+3001 into gids 21156/21155, but the font's cmap has no
+  // U+FE12/U+FE11 entry. Canvas 2D has no vertical layout or OpenType feature switch, so
+  // `fillText('\uFE12')` falls through the same font stack to Microsoft YaHei UI: a different
+  // outline at a different height (T-008 measured IoU 0.000, centroids 8.07/9.41 CSS px apart
+  // at DPR 1.25). The `width > 0` check passed because the fallback font has a positive
+  // advance too.
   //
   // The preview cannot be changed, and neither font is re-selected. Instead, for a font
   // and characters whose vertical form placement was verified against the real font file,
@@ -573,8 +575,41 @@
       '\u3002': Object.freeze({ x: 0.3125, y: -0.31640625 })
     })
   })
-  // CSS generic families cannot be compared by name: the platform chooses the actual font,
-  // so a stack that starts with one is "unknown" here and keeps the existing painter.
+  // T-011 review: the shipped pin font is `system-ui, sans-serif`, so the real font is chosen
+  // by the platform and cannot be read from the CSS name. These normalized base-glyph
+  // fingerprints identify the live font from Canvas TextMetrics instead. Values are font units
+  // from msgothic.ttc (UPM 256) projected to TextMetrics signs
+  // (left=-xMin, right=xMax, ascent=yMax, descent=-yMin):
+  //   U+3002 gid 2059 [25,-22,95,48] -> [-25,95,48,22]
+  //   U+3001 gid 2058 [25,-24,93,40] -> [-25,93,40,24]
+  //   U+4E2D gid 2928 [32,-21,224,203] -> [-32,224,203,21]
+  //   U+3042 gid 2102 [35,-23,237,207] -> [-35,237,207,23]
+  // The review's approximate U+4E2D box [0,230,210,0] is not the real glyph and would make
+  // every real MS Gothic match fail; the exact font-table projection above is used in
+  // production and in the fake context fixtures. U+3042 is the CJK kana sentinel: MS UI
+  // Gothic / MS PGothic share MS Gothic's byte-identical punctuation and U+4E2D outlines but
+  // their kana box is smaller (0.77-0.87 em wide vs MS Gothic's 0.93 em), so an unverified
+  // face cannot get MS Gothic's vertical offsets.
+  const VERIFIED_VERTICAL_FORM_FINGERPRINTS = Object.freeze({
+    'ms gothic': Object.freeze({
+      em: 256,
+      lacksStaticVerticalForms: true,
+      glyphs: Object.freeze({
+        '\u3001': Object.freeze([-25, 93, 40, 24]),
+        '\u3002': Object.freeze([-25, 95, 48, 22]),
+        '\u4e2d': Object.freeze([-32, 224, 203, 21]),
+        '\u3042': Object.freeze([-35, 237, 207, 23])
+      })
+    })
+  })
+  const VERTICAL_FORM_FINGERPRINT_SENTINEL = '\u4e2d'
+  const VERTICAL_FORM_FINGERPRINT_KANA_SENTINEL = '\u3042'
+  // 0.02 em is about 0.57 px at the T-008 28.7 px sample: wide enough for hinting/AA
+  // quantization, narrow enough that Microsoft YaHei UI's U+3002/U+3001 boxes (0.03-0.06 em
+  // away) and SimSun/Yu Gothic's U+4E2D boxes (>=0.027 em away on at least one side) do not match.
+  const VERTICAL_FORM_FINGERPRINT_EPSILON = 0.02
+  // CSS generic families do not name the actual font. A generic-first stack is resolved by
+  // the platform, so it is identified from its base-glyph fingerprint instead of its CSS name.
   const GENERIC_FONT_FAMILIES = new Set([
     'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
     'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'math', 'emoji', 'fangsong'
@@ -664,15 +699,69 @@
       .replace(/\s+/g, ' ').toLowerCase()
   }
 
+  // A base glyph's TextMetrics box in em units (left/right/ascent/descent). Dividing by the
+  // probe px size cancels DPR/font-size scaling; TextMetrics is already relative to the
+  // alphabetic baseline, so the result is a font signature independent of the canvas state.
+  function normalizedBaseGlyphFingerprint(context, font, text, fontSize) {
+    const signature = canvasTextMetricSignature(context, font, text)
+    if (!signature || !(fontSize > 0)) return null
+    return [
+      signature[1] / fontSize,
+      signature[2] / fontSize,
+      signature[3] / fontSize,
+      signature[4] / fontSize
+    ]
+  }
+
+  // Identify the actual font behind a generic-first stack. Both punctuation glyphs, an
+  // unrelated CJK sentinel (U+4E2D) and a kana sentinel (U+3042) must match, so a single
+  // coincidental box cannot turn on the fallback and MS UI Gothic / MS PGothic (same CJK
+  // punctuation outlines as MS Gothic, different kana) stay on the pre-fix path. The probe
+  // uses one stable size (64 px minimum) to keep hinting/quantization small relative to the
+  // 0.02 em tolerance; family choice does not depend on font size.
+  function identifyVerifiedGenericFormFont(context, fontFamily, fontSize) {
+    const probeSize = Math.max(64, Number(fontSize) || 0)
+    const font = `${probeSize}px ${fontFamily || DEFAULT_OCR_FONT}`
+    for (const [name, verified] of Object.entries(VERIFIED_VERTICAL_FORM_FINGERPRINTS)) {
+      if (verified.lacksStaticVerticalForms !== true) continue
+      let matches = true
+      for (const text of [
+        '\u3002', '\u3001', VERTICAL_FORM_FINGERPRINT_SENTINEL,
+        VERTICAL_FORM_FINGERPRINT_KANA_SENTINEL
+      ]) {
+        const expected = verified.glyphs[text]
+        const actual = expected
+          ? normalizedBaseGlyphFingerprint(context, font, text, probeSize)
+          : null
+        if (!actual) {
+          matches = false
+          break
+        }
+        for (let index = 0; index < actual.length; index += 1) {
+          if (Math.abs(actual[index] - expected[index] / verified.em) >
+              VERTICAL_FORM_FINGERPRINT_EPSILON) {
+            matches = false
+            break
+          }
+        }
+        if (!matches) break
+      }
+      if (matches) return name
+    }
+    return null
+  }
+
   // Returns the verified ink offset when, and only when, the actual browser evidence proves
-  // that the live font draws the base glyph but NOT its static vertical form. The live font
-  // is the first concrete family whose base-glyph rendering differs from the same stack
-  // without that family (an earlier generic family would make this unknowable, so it bails):
-  //   * base( stack up to family ) != base( stack before family ) -> the family is the live font;
-  //   * form( family + later families ) == form( later families ) -> the form came from the
-  //     fallback, i.e. the live font does not contain it. A differing signature means the font
-  //     HAS the form and the existing U+FE12 painter is already correct.
-  // Missing metrics, a generic/inconclusive first family, or an unlisted font all return null.
+  // that the live font draws the base glyph but NOT its static vertical form.
+  //   * concrete-first: the live font is the first concrete family whose base-glyph rendering
+  //     differs from the same stack without that family. If the form also differs, the font
+  //     HAS it and the existing U+FE12 painter is already correct.
+  //   * generic-first (the shipped pin font): the platform resolved the family, so both
+  //     punctuation glyphs, an unrelated CJK sentinel and a kana sentinel must match a
+  //     verified base-glyph fingerprint, and the table must mark that font as lacking the
+  //     static forms.
+  // Missing/inconclusive metrics, a generic-first stack with no fingerprint match, and an
+  // unlisted font all return null (the pre-fix U+FE12 painter).
   function verifiedVerticalFormFallback(context, block, glyph, fontSize) {
     const blockFont = `${fontSize}px ${block.fontFamily || DEFAULT_OCR_FONT}`
     if (!glyph || !glyph.verticalForm || typeof glyph.text !== 'string' || !glyph.text) return null
@@ -686,37 +775,55 @@
     let fallback = null
     try {
       const families = parseFontFamilyList(block.fontFamily || DEFAULT_OCR_FONT)
-      for (let index = 0; index < families.length; index += 1) {
-        const family = families[index]
-        // A generic family is resolved by the platform; anything after it is unknowable.
-        if (GENERIC_FONT_FAMILIES.has(family.toLowerCase())) break
-        const previous = families.slice(0, index)
-        const baseWith = canvasTextMetricSignature(
-          context, `${fontSize}px ${cssFontFamilyStack(families.slice(0, index + 1))}`, glyph.text
-        )
-        const baseWithout = canvasTextMetricSignature(
-          context,
-          `${fontSize}px ${cssFontFamilyStack(previous.length ? previous : [MISSING_FONT_PROBE_FAMILY])}`,
-          glyph.text
-        )
-        // Equal metrics: this family did not render the base glyph (missing, or no glyph);
-        // try the next concrete family. An earlier concrete provider would already have
-        // returned here, so the first differing family is the live font.
-        if (!baseWith || !baseWithout || sameMetricSignature(baseWith, baseWithout)) continue
-        const later = families.slice(index + 1)
-        const formWith = canvasTextMetricSignature(
-          context, `${fontSize}px ${cssFontFamilyStack([family, ...later])}`, glyph.verticalForm
-        )
-        const formWithout = canvasTextMetricSignature(
-          context,
-          `${fontSize}px ${cssFontFamilyStack(later.length ? later : [MISSING_FONT_PROBE_FAMILY])}`,
-          glyph.verticalForm
-        )
-        if (formWith && formWithout && sameMetricSignature(formWith, formWithout)) {
-          const verified = VERIFIED_VERTICAL_FORM_INK[normalizeFamilyName(family)]
-          if (verified && Object.hasOwn(verified, glyph.text)) fallback = verified[glyph.text]
+      if (families.length && GENERIC_FONT_FAMILIES.has(families[0].toLowerCase())) {
+        // T-011 review: the shipped `system-ui, sans-serif` stack has no concrete family to
+        // compare, so identify the actual platform font from its base-glyph fingerprint. The
+        // font table marks MS Gothic as lacking the static forms; a fingerprint match is the
+        // only way a generic-first stack can use the verified placement.
+        const probeSize = Math.max(64, Number(fontSize) || 0)
+        const fontKey = `font\u0000${probeSize}\u0000${block.fontFamily || DEFAULT_OCR_FONT}`
+        let verifiedName = cache.get(fontKey)
+        if (verifiedName === undefined) {
+          verifiedName = identifyVerifiedGenericFormFont(context, block.fontFamily, fontSize)
+          if (cache.size < 64) cache.set(fontKey, verifiedName)
         }
-        break
+        if (verifiedName) {
+          const verifiedOffsets = VERIFIED_VERTICAL_FORM_INK[verifiedName]
+          if (verifiedOffsets && Object.hasOwn(verifiedOffsets, glyph.text)) {
+            fallback = verifiedOffsets[glyph.text]
+          }
+        }
+      } else {
+        for (let index = 0; index < families.length; index += 1) {
+          const family = families[index]
+          const previous = families.slice(0, index)
+          const baseWith = canvasTextMetricSignature(
+            context, `${fontSize}px ${cssFontFamilyStack(families.slice(0, index + 1))}`, glyph.text
+          )
+          const baseWithout = canvasTextMetricSignature(
+            context,
+            `${fontSize}px ${cssFontFamilyStack(previous.length ? previous : [MISSING_FONT_PROBE_FAMILY])}`,
+            glyph.text
+          )
+          // Equal metrics: this family did not render the base glyph (missing, or no glyph);
+          // try the next concrete family. An earlier concrete provider would already have
+          // returned here, so the first differing family is the live font.
+          if (!baseWith || !baseWithout || sameMetricSignature(baseWith, baseWithout)) continue
+          const later = families.slice(index + 1)
+          const formWith = canvasTextMetricSignature(
+            context, `${fontSize}px ${cssFontFamilyStack([family, ...later])}`, glyph.verticalForm
+          )
+          const formWithout = canvasTextMetricSignature(
+            context,
+            `${fontSize}px ${cssFontFamilyStack(later.length ? later : [MISSING_FONT_PROBE_FAMILY])}`,
+            glyph.verticalForm
+          )
+          if (formWith && formWithout && sameMetricSignature(formWith, formWithout)) {
+            const verified = VERIFIED_VERTICAL_FORM_INK[normalizeFamilyName(family)]
+            if (verified && Object.hasOwn(verified, glyph.text)) fallback = verified[glyph.text]
+          }
+          break
+        }
       }
     } finally {
       // The probe changed `font` and temporarily `textBaseline`; restore the painter state.

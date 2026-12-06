@@ -334,6 +334,11 @@ function VERTICAL_FACTS_SOURCE() {
     chip: { x: chip.left, y: chip.top, width: chip.width, height: chip.height },
     vertical: !!(layout[0] && layout[0].vertical === true),
     fontSize: layout[0] ? layout[0].fontSize : 0,
+    // Test-only diagnostic: if a hosted vertical-punctuation assertion fails, the log must
+    // say which live font stack/size the renderer measured, so the exact platform font can
+    // be identified without a second run.
+    fontFamily: layout[0] && typeof layout[0].fontFamily === 'string' ? layout[0].fontFamily : '',
+    layoutFont: layout[0] ? `${layout[0].fontSize}px ${layout[0].fontFamily}` : '',
     glyphs
   }
 }
