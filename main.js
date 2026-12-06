@@ -493,7 +493,7 @@ const mainWindowReclaim = createMainWindowReclaim({
   // A migration, a recording, a capture and a long capture all count as work the reclaimer
   // must not throw away by hiding the main window.
   isBusy: () => dataRootMigrationInProgress === true ||
-    recordDomain?.isTaskActive?.() === true ||
+    recordDomain?.isTaskActive?.() === true || recordDomain?.isRecordingDraining?.() === true ||
     captureDomain?.isTaskActive?.() === true ||
     longCaptureDomain?.isTaskActive?.() === true
 })

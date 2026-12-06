@@ -142,7 +142,7 @@ function createMainWindowReclaimer({
   // Recording-ended path (T-002). Every check is deliberately identical to the
   // timer's own predicate: a notification may only bring the timer back, never
   // destroy anything itself.
-  function notifyRecordingEnded({ generation, reason } = {}) {
+  function notifyRecordingEnded({ generation, latestGeneration, reason } = {}) {
     if (idle.isDisposed()) return false
     const gen = generation
     if (typeof gen !== 'number' || !Number.isInteger(gen) || gen <= 0) {
@@ -151,6 +151,14 @@ function createMainWindowReclaimer({
     }
     if (gen <= seenRecordingGeneration) {
       log('main-window-recording-ended-stale', { generation: gen, seenGeneration: seenRecordingGeneration })
+      return false
+    }
+    // T-002 revision (PR #6 review): a newer take was published after this notification's take.
+    // Its cleanup may still be in flight, so the old take must not arm. Reject BEFORE touching the
+    // seen generation: the newer take's own notification is still the one that may schedule.
+    const latest = latestGeneration === undefined ? gen : latestGeneration
+    if (typeof latest === 'number' && Number.isInteger(latest) && latest > gen) {
+      log('main-window-recording-ended-outdated', { generation: gen, latestGeneration: latest })
       return false
     }
     seenRecordingGeneration = gen

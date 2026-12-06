@@ -401,6 +401,31 @@ test('a non-positive or non-integer generation is rejected without consuming the
   assert.equal(harness.reclaimer.notifyRecordingEnded({ generation: 1 }), true, 'a valid generation still works')
 })
 
+test('a notification older than the latest published take is rejected without consuming its generation', () => {
+  // The rejection must not advance the seen generation: the same take can still be evaluated later.
+  let busy = true
+  const outdated = createRescheduleHarness({ isBusy: () => busy })
+  outdated.reclaimer.arm()
+  outdated.clock.advance(5 * MINUTE)
+  busy = false
+  assert.equal(outdated.reclaimer.notifyRecordingEnded({ generation: 1, latestGeneration: 2 }), false)
+  assert.equal(outdated.reclaimer.isArmed(), false)
+  assert.equal(outdated.reclaimer.notifyRecordingEnded({ generation: 1 }), true, 'the rejected generation was not consumed')
+
+  // The newest published take's own notification arms exactly once.
+  let newerBusy = true
+  const newest = createRescheduleHarness({ isBusy: () => newerBusy })
+  newest.reclaimer.arm()
+  newest.clock.advance(5 * MINUTE)
+  newerBusy = false
+  assert.equal(newest.reclaimer.notifyRecordingEnded({ generation: 1, latestGeneration: 2 }), false)
+  assert.equal(newest.reclaimer.isArmed(), false)
+  assert.equal(newest.reclaimer.notifyRecordingEnded({ generation: 2, latestGeneration: 2 }), true)
+  assert.equal(newest.reclaimer.isArmed(), true)
+  newest.clock.advance(5 * MINUTE)
+  assert.equal(newest.win.destroyCount, 1)
+})
+
 test('the reschedule requires the same hidden clean safe unleased idle window', () => {
   const state = createRendererWindowState({ now: () => 0 })
   let busy = true

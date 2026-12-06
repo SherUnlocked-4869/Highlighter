@@ -691,6 +691,11 @@ function createRecordDomain(deps) {
   // duplicate notifications and to ignore a late one from an older take.
   let recordingGeneration = 0
   let lastNotifiedRecordingGeneration = 0
+  // T-002 revision (PR #6 review): a managed or unexpected close clears `recordWindow` BEFORE its
+  // async cleanup finishes, so `isTaskActive()` is already false while a bar still holds a session.
+  // This counter keeps the main-window reclaimer busy for that window without changing
+  // `isTaskActive()` semantics (other callers such as window:close must keep behaving as before).
+  let recordingCleanupCount = 0
   // Set before the exit-path teardown starts: quitting must never schedule a reclaim.
   let recordingShutdownStarted = false
   // The ready IPC that normally asks for `record:init` is only authorized once the take is
@@ -789,10 +794,28 @@ function createRecordDomain(deps) {
     return Number.isInteger(generation) && generation > 0 ? generation : 0
   }
 
+  // T-002 revision: concurrent closes each own one count. The main-window reclaimer reads this as a
+  // busy signal, so an old take finishing first cannot arm while a newer take is still cleaning up.
+  function beginRecordingCleanup() {
+    recordingCleanupCount += 1
+    return recordingCleanupCount
+  }
+
+  function endRecordingCleanup() {
+    if (recordingCleanupCount > 0) recordingCleanupCount -= 1
+    return recordingCleanupCount
+  }
+
+  function isRecordingDraining() {
+    return recordingCleanupCount > 0
+  }
+
   // T-002 (roadmap §4.1): tell the hidden main window that this take really ended. The notification
   // is best-effort and one-shot per take: a duplicate close/cleanup of the same window, a
   // notification from an older take, an unpublished take and the exit path are all silent. Any
   // failure is logged and never propagates, because it runs at the tail of recording cleanup.
+  // `latestGeneration` is the newest PUBLISHED take at notification time, which lets the reclaimer
+  // reject an old take's late cleanup while a newer take still owns (or drains) the recording route.
   function notifyRecordingEnded(win, reason) {
     if (recordingShutdownStarted) return false
     const generation = recordingGenerationOf(win)
@@ -804,9 +827,10 @@ function createRecordDomain(deps) {
       : null
     if (!notify) return false
     const label = String(reason || 'closed')
+    const latestGeneration = recordingGeneration
     try {
-      notify({ generation, reason: label })
-      log('Recording ended notification sent:', { generation, reason: label })
+      notify({ generation, latestGeneration, reason: label })
+      log('Recording ended notification sent:', { generation, latestGeneration, reason: label })
       return true
     } catch (error) {
       log('Recording ended notification failed:', error?.message || error)
@@ -1567,19 +1591,28 @@ function createRecordDomain(deps) {
   async function closeRecordFlow(service = null, allowBlockedCleanup = false, reason = 'closed') {
     const control = recordWindow
     const frame = recordFrameWindow
-    if (recordWindow === control) recordWindow = null
-    if (recordFrameWindow === frame) recordFrameWindow = null
-    if (control) refreshTray()
-    // R4 §2.2: the window-source watch must never outlive the control bar.
-    stopWindowSourceWatch(control)
-    // R5 §2.2: so must the pointer track (an abandoned/closed take discards it; the finish path
-    // already stopped and wrote it before this runs).
-    await stopEventTrack().catch((error) => log('Pointer track stop failed:', error?.message || error))
-    await abandonProjectCapture(control, 'closed').catch((error) => log('Recording project abandon failed:', error?.message))
-    await cleanupRecordSession(control, service, allowBlockedCleanup).catch((error) => log('Recording cleanup failed:', error.message))
-    restoreRecordFramePassthrough(frame)
-    if (control && !control.isDestroyed()) control.close()
-    if (frame && !frame.isDestroyed()) frame.close()
+    // T-002 revision: start the drain BEFORE recordWindow is cleared, so a timer that fires during
+    // this cleanup sees a busy signal even though isTaskActive() is already false.
+    beginRecordingCleanup()
+    try {
+      if (recordWindow === control) recordWindow = null
+      if (recordFrameWindow === frame) recordFrameWindow = null
+      if (control) refreshTray()
+      // R4 §2.2: the window-source watch must never outlive the control bar.
+      stopWindowSourceWatch(control)
+      // R5 §2.2: so must the pointer track (an abandoned/closed take discards it; the finish path
+      // already stopped and wrote it before this runs).
+      await stopEventTrack().catch((error) => log('Pointer track stop failed:', error?.message || error))
+      await abandonProjectCapture(control, 'closed').catch((error) => log('Recording project abandon failed:', error?.message))
+      await cleanupRecordSession(control, service, allowBlockedCleanup).catch((error) => log('Recording cleanup failed:', error.message))
+      restoreRecordFramePassthrough(frame)
+      if (control && !control.isDestroyed()) control.close()
+      if (frame && !frame.isDestroyed()) frame.close()
+    } finally {
+      // The drain ends before the notification: the notification itself is the only trigger that
+      // may re-arm the main-window timer, and a throwing cleanup must never leave the drain stuck.
+      endRecordingCleanup()
+    }
     // T-002: the managed close is the ONE place a normal finish/cancel notifies. It runs after the
     // three cleanup steps settled and the bar closed; the unexpected-close handler stays silent
     // here because recordWindow was already cleared above.
@@ -2629,6 +2662,9 @@ function createRecordDomain(deps) {
       // the ownership. `closeRecordFlow()` clears recordWindow first, so a managed close stays
       // silent here and is notified by closeRecordFlow itself.
       const closedActiveTake = recordWindow === controlWindow
+      // T-002 revision: an unexpected close also drains until all three cleanups settle, so a
+      // concurrent older take finishing first cannot arm the reclaim.
+      if (closedActiveTake) beginRecordingCleanup()
       // R5 §2.2: a closed control bar can never finish, so its event track host must not outlive it.
       const takeCleanup = [
         stopEventTrack().catch((error) => log('Pointer track stop failed:', error?.message || error)),
@@ -2642,7 +2678,10 @@ function createRecordDomain(deps) {
         if (!ownedFrame.isDestroyed()) ownedFrame.close()
       }
       if (closedActiveTake) {
-        Promise.allSettled(takeCleanup).then(() => notifyRecordingEnded(controlWindow, 'control-closed'))
+        Promise.allSettled(takeCleanup).then(() => {
+          endRecordingCleanup()
+          notifyRecordingEnded(controlWindow, 'control-closed')
+        })
       }
     })
     if (frameWindow) {
@@ -4285,6 +4324,7 @@ function createRecordDomain(deps) {
 
   return {
     isTaskActive,
+    isRecordingDraining,
     ownsControlWindow,
     ownsFrameWindow,
     ownsEditorWindow,
