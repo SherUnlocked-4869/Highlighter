@@ -303,8 +303,25 @@ function VERTICAL_FACTS_SOURCE() {
   const metricsCanvas = document.createElement('canvas')
   const metricsContext = metricsCanvas.getContext('2d')
   if (layout[0]) metricsContext.font = `${layout[0].fontSize}px ${layout[0].fontFamily}`
+  // Test-only diagnostic: the same four-character, alphabetic-baseline fingerprint the
+  // production generic-first probe uses. If the hosted vertical-punctuation assertion fails,
+  // these normalized values name the actual CJK face even though the CSS stack is generic.
+  const baseGlyphFingerprint = {}
+  if (layout[0]) {
+    metricsContext.textBaseline = 'alphabetic'
+    for (const text of ['\u3002', '\u3001', '\u4e2d', '\u3042']) {
+      const measured = metricsContext.measureText(text)
+      baseGlyphFingerprint[text] = {
+        width: measured.width,
+        left: measured.actualBoundingBoxLeft,
+        right: measured.actualBoundingBoxRight,
+        ascent: measured.actualBoundingBoxAscent,
+        descent: measured.actualBoundingBoxDescent
+      }
+    }
+    metricsContext.textBaseline = 'middle'
+  }
   metricsContext.textAlign = 'center'
-  metricsContext.textBaseline = 'middle'
   const glyphs = []
   for (const line of (layout[0] && Array.isArray(layout[0].lines) ? layout[0].lines : [])) {
     for (const glyph of (Array.isArray(line.glyphs) ? line.glyphs : [])) {
@@ -339,6 +356,7 @@ function VERTICAL_FACTS_SOURCE() {
     // be identified without a second run.
     fontFamily: layout[0] && typeof layout[0].fontFamily === 'string' ? layout[0].fontFamily : '',
     layoutFont: layout[0] ? `${layout[0].fontSize}px ${layout[0].fontFamily}` : '',
+    baseGlyphFingerprint,
     glyphs
   }
 }

@@ -281,7 +281,20 @@ test('pin renderer runtime: visible-rect export, real-diff parity and measured O
     const liveFont = entry.facts.fontFamily
       ? `${Number(entry.facts.fontSize) || 0}px ${entry.facts.fontFamily}`
       : 'unmeasured'
-    const fontNote = ` [live font ${liveFont}]`
+    const fingerprint = entry.facts.baseGlyphFingerprint
+    const liveSize = Number(entry.facts.fontSize) || 0
+    const formatInk = (text) => {
+      const ink = fingerprint && fingerprint[text]
+      if (!ink || !(liveSize > 0)) return 'n/a'
+      return [
+        ink.left / liveSize, ink.right / liveSize,
+        ink.ascent / liveSize, ink.descent / liveSize
+      ].map((value) => Number(value).toFixed(3)).join('/')
+    }
+    const inkNote = fingerprint && liveSize > 0
+      ? ` [ink em U+3002 ${formatInk('\u3002')}; U+3001 ${formatInk('\u3001')}; U+4E2D ${formatInk('\u4e2d')}; U+3042 ${formatInk('\u3042')}]`
+      : ''
+    const fontNote = ` [live font ${liveFont}]${inkNote}`
     assert.equal(entry.exported.ok, true, `${id}: view export failed${fontNote}: ${JSON.stringify(entry.exported)}`)
     assert.equal(entry.facts.vertical, true, `${id}: the chip is a vertical-rl block${fontNote}`)
     assert.equal(entry.analysis.screenSize.width, entry.analysis.exportSize.width, `${id}: screen and export are the same physical width${fontNote}`)
