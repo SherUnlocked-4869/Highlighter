@@ -307,6 +307,8 @@ function VERTICAL_FACTS_SOURCE() {
   // production generic-first probe uses. If the hosted vertical-punctuation assertion fails,
   // these normalized values name the actual CJK face even though the CSS stack is generic.
   const baseGlyphFingerprint = {}
+  const fontProbeFingerprint = {}
+  let fontProbeSize = 0
   if (layout[0]) {
     metricsContext.textBaseline = 'alphabetic'
     for (const text of ['\u3002', '\u3001', '\u4e2d', '\u3042']) {
@@ -319,6 +321,21 @@ function VERTICAL_FACTS_SOURCE() {
         descent: measured.actualBoundingBoxDescent
       }
     }
+    // The production generic-first probe measures at this stable size, independent of the
+    // run's actual font size, so a hosted failure can separate hinting noise from a real face.
+    fontProbeSize = Math.max(64, Number(layout[0].fontSize) || 0)
+    metricsContext.font = `${fontProbeSize}px ${layout[0].fontFamily}`
+    for (const text of ['\u3002', '\u3001', '\u4e2d', '\u3042']) {
+      const measured = metricsContext.measureText(text)
+      fontProbeFingerprint[text] = {
+        width: measured.width,
+        left: measured.actualBoundingBoxLeft,
+        right: measured.actualBoundingBoxRight,
+        ascent: measured.actualBoundingBoxAscent,
+        descent: measured.actualBoundingBoxDescent
+      }
+    }
+    metricsContext.font = `${layout[0].fontSize}px ${layout[0].fontFamily}`
     metricsContext.textBaseline = 'middle'
   }
   metricsContext.textAlign = 'center'
@@ -357,6 +374,8 @@ function VERTICAL_FACTS_SOURCE() {
     fontFamily: layout[0] && typeof layout[0].fontFamily === 'string' ? layout[0].fontFamily : '',
     layoutFont: layout[0] ? `${layout[0].fontSize}px ${layout[0].fontFamily}` : '',
     baseGlyphFingerprint,
+    fontProbeSize,
+    fontProbeFingerprint,
     glyphs
   }
 }

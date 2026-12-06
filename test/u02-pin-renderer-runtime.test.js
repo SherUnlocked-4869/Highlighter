@@ -283,18 +283,23 @@ test('pin renderer runtime: visible-rect export, real-diff parity and measured O
       : 'unmeasured'
     const fingerprint = entry.facts.baseGlyphFingerprint
     const liveSize = Number(entry.facts.fontSize) || 0
-    const formatInk = (text) => {
-      const ink = fingerprint && fingerprint[text]
-      if (!ink || !(liveSize > 0)) return 'n/a'
+    const probeFingerprint = entry.facts.fontProbeFingerprint
+    const probeSize = Number(entry.facts.fontProbeSize) || 0
+    const formatInk = (source, size, text) => {
+      const ink = source && source[text]
+      if (!ink || !(size > 0)) return 'n/a'
       return [
-        ink.left / liveSize, ink.right / liveSize,
-        ink.ascent / liveSize, ink.descent / liveSize
+        ink.left / size, ink.right / size,
+        ink.ascent / size, ink.descent / size
       ].map((value) => Number(value).toFixed(3)).join('/')
     }
     const inkNote = fingerprint && liveSize > 0
-      ? ` [ink em U+3002 ${formatInk('\u3002')}; U+3001 ${formatInk('\u3001')}; U+4E2D ${formatInk('\u4e2d')}; U+3042 ${formatInk('\u3042')}]`
+      ? ` [ink em U+3002 ${formatInk(fingerprint, liveSize, '\u3002')}; U+3001 ${formatInk(fingerprint, liveSize, '\u3001')}; U+4E2D ${formatInk(fingerprint, liveSize, '\u4e2d')}; U+3042 ${formatInk(fingerprint, liveSize, '\u3042')}]`
       : ''
-    const fontNote = ` [live font ${liveFont}]${inkNote}`
+    const probeNote = probeFingerprint && probeSize > 0
+      ? ` [${probeSize}px ink em U+3002 ${formatInk(probeFingerprint, probeSize, '\u3002')}; U+3001 ${formatInk(probeFingerprint, probeSize, '\u3001')}; U+4E2D ${formatInk(probeFingerprint, probeSize, '\u4e2d')}; U+3042 ${formatInk(probeFingerprint, probeSize, '\u3042')}]`
+      : ''
+    const fontNote = ` [live font ${liveFont}]${inkNote}${probeNote}`
     assert.equal(entry.exported.ok, true, `${id}: view export failed${fontNote}: ${JSON.stringify(entry.exported)}`)
     assert.equal(entry.facts.vertical, true, `${id}: the chip is a vertical-rl block${fontNote}`)
     assert.equal(entry.analysis.screenSize.width, entry.analysis.exportSize.width, `${id}: screen and export are the same physical width${fontNote}`)
