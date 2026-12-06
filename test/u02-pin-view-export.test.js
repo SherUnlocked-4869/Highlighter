@@ -258,6 +258,7 @@ function createRecordingContext(metrics = {}) {
   const context = {
     ops,
     imageSmoothingEnabled: false,
+    globalAlpha: 1,
     textAlign: '',
     textBaseline: '',
     save: () => ops.push({ op: 'save' }),
@@ -269,8 +270,16 @@ function createRecordingContext(metrics = {}) {
     beginPath: () => ops.push({ op: 'beginPath' }),
     rect: (x, y, w, h) => ops.push({ op: 'rect', x, y, w, h }),
     clip: () => ops.push({ op: 'clip' }),
-    fillText: (text, x, y) => ops.push({ op: 'fillText', text, x, y, font: state.font, baseline: context.textBaseline }),
+    fillText: (text, x, y) => ops.push({
+      op: 'fillText', text, x, y, font: state.font, fillStyle: state.fillStyle,
+      baseline: context.textBaseline, align: context.textAlign
+    }),
     measureText: (text) => {
+      if (typeof metrics === 'function') {
+        const computed = metrics(text, state.font)
+        if (computed) return { ...computed }
+        return { width: String(text).length * 6 }
+      }
       const known = metrics[text]
       if (known) return { ...known }
       return { width: String(text).length * 6 }
@@ -708,6 +717,252 @@ test('draw: transformed-upright punctuation is painted with its Unicode vertical
   assert.equal(viewExport.drawViewExport(fallbackContext, plan, { picture: { width: 400, height: 300 } }), true)
   assert.deepEqual(fallbackContext.ops.filter((entry) => entry.op === 'fillText').map((entry) => entry.text),
     ['\u3002', '\u3001'], 'an unavailable form falls back to the base glyph for that grapheme')
+})
+
+// T-011: the T-008 MS Gothic parity failure, reproduced with a controllable 2D context.
+//
+// The real font tables (msgothic.ttc, SHA-256 4bde3e63...) say:
+//   * MS Gothic maps U+3002/U+3001 to the base glyphs and their `vert` alternates, but
+//     U+FE12/U+FE11 have cmap 0;
+//   * Microsoft YaHei UI (the next family in the stack) has both static forms.
+// This fake `measureText` applies the same split per font stack, scaled to the requested
+// px size, with all boxes relative to the ALPHABETIC baseline. It is deliberately data
+// per family: the painter's probe must compare the with/without-first-family stacks, not
+// just accept a positive advance (the exact mistake the old export made).
+const MS_GOTHIC_INK = Object.freeze({
+  '\u3002': Object.freeze({ left: -25, right: 95, ascent: 48, descent: 22 }),
+  '\u3001': Object.freeze({ left: -25, right: 93, ascent: 40, descent: 24 }),
+  '\u4e2d': Object.freeze({ left: 0, right: 230, ascent: 210, descent: 0 })
+})
+const MS_GOTHIC_VERT_INK = Object.freeze({
+  '\uFE12': Object.freeze({ left: -172, right: 244, ascent: 209, descent: -137 }),
+  '\uFE11': Object.freeze({ left: -175, right: 244, ascent: 205, descent: -145 })
+})
+const YAHEI_INK = Object.freeze({
+  '\u3002': Object.freeze({ left: -131, right: 632, ascent: 276, descent: 234 }),
+  '\u3001': Object.freeze({ left: -127, right: 618, ascent: 208, descent: 253 }),
+  '\uFE12': Object.freeze({ left: -1341, right: 1842, ascent: 2076, descent: -1566 }),
+  '\uFE11': Object.freeze({ left: -1327, right: 1818, ascent: 2108, descent: -1647 })
+})
+const NOTO_TEST_INK = Object.freeze({
+  '\u3002': Object.freeze({ left: -10, right: 100, ascent: 60, descent: 20 }),
+  '\u3001': Object.freeze({ left: -10, right: 98, ascent: 52, descent: 22 })
+})
+
+function scaledCanvasMetric(px, em, box) {
+  return {
+    width: px,
+    actualBoundingBoxLeft: box.left / em * px,
+    actualBoundingBoxRight: box.right / em * px,
+    actualBoundingBoxAscent: box.ascent / em * px,
+    actualBoundingBoxDescent: box.descent / em * px
+  }
+}
+
+function fontFamilyList(font) {
+  const value = String(font || '').replace(/^\s*[\d.]+px\s+/, '')
+  return value.split(',').map((family) => family.trim().replace(/^["']|["']$/g, '')).filter(Boolean)
+}
+
+// `formProvided` = a hypothetical MS Gothic build that DOES map U+FE12/U+FE11: the probe
+// must then keep the existing static-form painter (no fallback). Families are tried in
+// order like the browser's font fallback, so a later MS Gothic is found too.
+function msGothicCanvasFont({ formProvided = false } = {}) {
+  return (text, font) => {
+    const px = Number((/([\d.]+)px/.exec(String(font)) || [])[1] || 12)
+    for (const family of fontFamilyList(font)) {
+      if (family === 'MS Gothic') {
+        if (MS_GOTHIC_INK[text]) return scaledCanvasMetric(px, 256, MS_GOTHIC_INK[text])
+        if (MS_GOTHIC_VERT_INK[text]) {
+          if (formProvided) return scaledCanvasMetric(px, 256, MS_GOTHIC_VERT_INK[text])
+          continue // no cmap entry: fall through to the next family, exactly like Chromium
+        }
+        continue
+      }
+      if (family === 'Noto Test') {
+        if (NOTO_TEST_INK[text]) return scaledCanvasMetric(px, 256, NOTO_TEST_INK[text])
+        continue
+      }
+      if (family === 'system-ui' || family === 'sans-serif' || family === 'serif' ||
+          family === '__highlighter_missing_vertical_form_font__') {
+        if (YAHEI_INK[text]) return scaledCanvasMetric(px, 2048, YAHEI_INK[text])
+        return scaledCanvasMetric(px, 2048, { left: 0, right: 1900, ascent: 1750, descent: 0 })
+      }
+      // "Segoe UI" and every other Latin UI family carry no CJK punctuation here.
+    }
+    // Chromium's final system fallback for these characters is Microsoft YaHei UI.
+    if (YAHEI_INK[text]) return scaledCanvasMetric(px, 2048, YAHEI_INK[text])
+    return scaledCanvasMetric(px, 2048, { left: 0, right: 1900, ascent: 1750, descent: 0 })
+  }
+}
+
+function verticalPunctuationEntry({ fontFamily, fontSize = 28.7148, glyphs }) {
+  return measuredEntry(0, {
+    width: 40,
+    height: 180,
+    centerX: 40,
+    centerY: 100,
+    vertical: true,
+    fontSize,
+    fontFamily,
+    lines: [{
+      text: glyphs.map((glyph) => glyph.text).join(''),
+      x: 0,
+      y: 0,
+      width: 36,
+      height: 57.4,
+      glyphs
+    }]
+  })
+}
+
+function verticalPunctuationPlan({ fontFamily, fontSize = 28.7148, devicePixelRatio = 1 }) {
+  const glyphs = [
+    { text: '\u3002', x: 0, y: -28.7148, width: 36, height: 28.7148, sideways: false, verticalForm: '\uFE12' },
+    { text: '\u3001', x: 0, y: 0, width: 36, height: 28.7148, sideways: false, verticalForm: '\uFE11' },
+    { text: '\u4e2d', x: 0, y: 28.7148, width: 36, height: 28.7148, sideways: false, verticalForm: '' }
+  ]
+  const block = {
+    text: '\u3002\u3001\u4e2d',
+    text_score: 0.95,
+    box_points: [{ x: 20, y: 20 }, { x: 60, y: 20 }, { x: 60, y: 200 }, { x: 20, y: 200 }]
+  }
+  const plan = viewExport.planViewExport({
+    viewport: { width: 400, height: 300, devicePixelRatio },
+    surface: { width: 400, height: 300 },
+    rotation: 0,
+    ocr: {
+      visible: true,
+      translated: true,
+      blocks: [block],
+      imageWidth: 400,
+      imageHeight: 300,
+      layout: [verticalPunctuationEntry({ fontFamily, fontSize, glyphs })]
+    }
+  })
+  assert.equal(plan.ok, true)
+  return plan
+}
+
+function paintedInkCenter(op, ink, fontSize, em = 256) {
+  return {
+    x: op.x + (ink.right - ink.left) / 2 / em * fontSize,
+    y: op.y + (ink.descent - ink.ascent) / 2 / em * fontSize
+  }
+}
+
+test('draw: a vertical form missing from the live font draws the verified base glyph placement (T-011)', () => {
+  const plan = verticalPunctuationPlan({ fontFamily: '"MS Gothic", system-ui, sans-serif' })
+  const mapped = plan.ocrBlocks[0]
+  assert.equal(mapped.fontFamily, '"MS Gothic", system-ui, sans-serif',
+    'the measured font stack reaches the export plan')
+  assert.deepEqual(mapped.lines[0].glyphs.map((glyph) => [glyph.text, glyph.verticalForm]), [
+    ['\u3002', '\uFE12'],
+    ['\u3001', '\uFE11'],
+    ['\u4e2d', '']
+  ], 'the base text and the static form both reach the export plan')
+
+  const context = createRecordingContext(msGothicCanvasFont())
+  assert.equal(viewExport.drawViewExport(context, plan, { picture: { width: 400, height: 300 } }), true)
+  const texts = context.ops.filter((entry) => entry.op === 'fillText')
+  assert.deepEqual(texts.map((entry) => entry.text), ['\u3002', '\u3001', '\u4e2d'],
+    'the base punctuation is painted in MS Gothic instead of the fallback U+FE12 outline')
+  assert.match(texts[0].font, /28\.7148px "MS Gothic", system-ui, sans-serif/,
+    'the painter still uses the measured stack/size')
+
+  // The verified offsets from the T-008 font tables + capture masks: the BASE glyph's ink
+  // centre is placed where the font's `vert` glyph ink centre sits in the 1em vertical cell.
+  const fullStop = mapped.lines[0].glyphs[0]
+  const comma = mapped.lines[0].glyphs[1]
+  const stops = [
+    { op: texts[0], glyph: fullStop, ink: MS_GOTHIC_INK['\u3002'], x: 0.3125, y: -0.31640625 },
+    { op: texts[1], glyph: comma, ink: MS_GOTHIC_INK['\u3001'], x: 0.318359375, y: -0.32421875 }
+  ]
+  for (const { op, glyph, ink, x, y } of stops) {
+    assert.equal(op.align, 'left', `${glyph.text}: ink-centring uses the unambiguous left alignment`)
+    assert.equal(op.baseline, 'alphabetic', `${glyph.text}: ink-centring uses the alphabetic baseline`)
+    const center = paintedInkCenter(op, ink, mapped.fontSize)
+    assertClose(center.x, glyph.x + x * mapped.fontSize, `${glyph.text}: verified vertical-form ink centre x`)
+    assertClose(center.y, glyph.y + y * mapped.fontSize, `${glyph.text}: verified vertical-form ink centre y`)
+    // The base glyph is only moved to the form's position; no synthetic scale/rotation.
+    assert.equal(op.font, texts[0].font, `${glyph.text}: same measured font as the rest of the block`)
+  }
+  assert.equal(texts[2].align, 'center', 'the next upright glyph gets the block alignment back')
+  assert.equal(texts[2].baseline, 'middle', 'the next upright glyph gets the block baseline back')
+  assert.equal(texts[2].x, mapped.lines[0].glyphs[2].x)
+  assert.equal(texts[2].y, mapped.lines[0].glyphs[2].y)
+  assert.equal(context.fillStyle, '#101a25', 'the fallback does not touch the text colour/alpha state')
+  assert.equal(context.globalAlpha, 1, 'the fallback does not change global alpha')
+
+  // The live font does not have to be the first family: a Latin UI family that lacks the
+  // punctuation is skipped and the verified MS Gothic entry still applies.
+  const laterPlan = verticalPunctuationPlan({
+    fontFamily: '"Segoe UI", "MS Gothic", system-ui, sans-serif'
+  })
+  const laterContext = createRecordingContext(msGothicCanvasFont())
+  assert.equal(viewExport.drawViewExport(laterContext, laterPlan, { picture: { width: 400, height: 300 } }), true)
+  assert.deepEqual(
+    laterContext.ops.filter((entry) => entry.op === 'fillText').map((entry) => entry.text),
+    ['\u3002', '\u3001', '\u4e2d'],
+    'the probe finds the first family that actually renders the base glyph'
+  )
+})
+
+test('draw: a font that provides the static vertical form keeps the existing U+FE12 painter (T-011)', () => {
+  const plan = verticalPunctuationPlan({ fontFamily: '"MS Gothic", system-ui, sans-serif' })
+  const context = createRecordingContext(msGothicCanvasFont({ formProvided: true }))
+  assert.equal(viewExport.drawViewExport(context, plan, { picture: { width: 400, height: 300 } }), true)
+  const texts = context.ops.filter((entry) => entry.op === 'fillText')
+  assert.deepEqual(texts.map((entry) => entry.text), ['\uFE12', '\uFE11', '\u4e2d'],
+    'a real static form is preferred over the base-glyph fallback')
+  for (const entry of texts.slice(0, 2)) {
+    assert.equal(entry.align, 'center')
+    assert.equal(entry.baseline, 'middle')
+  }
+})
+
+test('draw: a generic first family or an unverified font keeps the pre-fix vertical form path (T-011)', () => {
+  // `system-ui` is resolved by the platform, not by this code: the probe must not guess.
+  const generic = verticalPunctuationPlan({ fontFamily: 'system-ui, sans-serif' })
+  const genericContext = createRecordingContext(msGothicCanvasFont())
+  assert.equal(viewExport.drawViewExport(genericContext, generic, { picture: { width: 400, height: 300 } }), true)
+  assert.deepEqual(
+    genericContext.ops.filter((entry) => entry.op === 'fillText').map((entry) => entry.text),
+    ['\uFE12', '\uFE11', '\u4e2d'],
+    'an unknown first family never activates the verified-font fallback'
+  )
+
+  // A concrete font that lacks the form but is not in the verified table also keeps the
+  // existing painter: the change is limited to the font/characters T-008 actually proved.
+  const unverified = verticalPunctuationPlan({ fontFamily: '"Noto Test", system-ui, sans-serif' })
+  const unverifiedContext = createRecordingContext(msGothicCanvasFont())
+  assert.equal(viewExport.drawViewExport(unverifiedContext, unverified, { picture: { width: 400, height: 300 } }), true)
+  assert.deepEqual(
+    unverifiedContext.ops.filter((entry) => entry.op === 'fillText').map((entry) => entry.text),
+    ['\uFE12', '\uFE11', '\u4e2d'],
+    'an unverified font keeps the current behaviour'
+  )
+})
+
+test('draw: the verified fallback scales with DPR and stays inside the measured chip (T-011)', () => {
+  const plan = verticalPunctuationPlan({
+    fontFamily: '"MS Gothic", system-ui, sans-serif',
+    devicePixelRatio: 2
+  })
+  const mapped = plan.ocrBlocks[0]
+  assert.equal(mapped.fontSize, 28.7148 * 2)
+  const context = createRecordingContext(msGothicCanvasFont())
+  assert.equal(viewExport.drawViewExport(context, plan, { picture: { width: 400, height: 300 } }), true)
+  const texts = context.ops.filter((entry) => entry.op === 'fillText')
+  assert.deepEqual(texts.map((entry) => entry.text), ['\u3002', '\u3001', '\u4e2d'])
+  const fullStop = mapped.lines[0].glyphs[0]
+  const center = paintedInkCenter(texts[0], MS_GOTHIC_INK['\u3002'], mapped.fontSize)
+  assertClose(center.x, fullStop.x + 0.3125 * mapped.fontSize, 'the fallback offset scales with the export')
+  assertClose(center.y, fullStop.y - 0.31640625 * mapped.fontSize, 'the fallback offset scales with the export')
+  // Output pixels stay within the measured chip rectangle, so the existing clip is intact.
+  const chip = context.ops.find((entry) => entry.op === 'fillRect')
+  assert.ok(texts[0].x >= chip.x && texts[0].x <= chip.x + chip.w, 'fallback x stays inside the chip')
+  assert.ok(texts[0].y >= chip.y && texts[0].y <= chip.y + chip.h, 'fallback y stays inside the chip')
 })
 
 // P2-04 (re-review): every sideways grapheme of a vertical-rl run/column shares ONE alphabetic
