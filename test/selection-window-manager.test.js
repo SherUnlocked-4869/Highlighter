@@ -151,6 +151,40 @@ function showMismatchedSelection(manager, { text = 'alpha', width = 444 } = {}) 
   return win
 }
 
+test('presentation: the mixed-DPI outer-frame delta is ignored when content size matches', () => {
+  const { manager, windows, timers } = createHarness()
+  const toolbar = manager.createToolbarWindow()
+  // Real p02/p03 readings: requested content 444x40, native outer 445x46/445x45.
+  // The transparent frameless window's content still matches the request, so this
+  // must not rebuild or schedule a review.
+  toolbar.getSize = () => [445, 46]
+  toolbar.getContentSize = () => [444, 40]
+  manager.showToolbarSelection({ text: 'frame', actions: [], position: { x: 100, y: 200 }, width: 444 })
+  const report = manager.getToolbarPresentationReport()
+  assert.deepEqual(report.actualSize, [445, 46])
+  assert.deepEqual(report.contentSize, [444, 40])
+  assert.equal(report.ok, true)
+  assert.equal(report.reason, '')
+  assert.equal(report.rebuilt, false)
+  assert.equal(windows.length, 1)
+  assert.equal(timers.size, 0)
+})
+
+test('presentation: a matching outer frame cannot hide a real content mismatch', () => {
+  const { manager, timers } = createHarness()
+  const toolbar = manager.createToolbarWindow()
+  toolbar.getSize = () => [444, 40]
+  toolbar.getContentSize = () => [445, 46]
+  manager.showToolbarSelection({ text: 'bad-content', actions: [], position: { x: 100, y: 200 }, width: 444 })
+  const report = manager.getToolbarPresentationReport()
+  assert.deepEqual(report.actualSize, [444, 40])
+  assert.deepEqual(report.contentSize, [445, 46])
+  assert.equal(report.ok, false)
+  assert.equal(report.reason, 'size-mismatch')
+  assert.equal(report.rebuilt, false)
+  assert.equal(timers.size, 1)
+})
+
 test('toolbar lifecycle is reused and selection state drives action placement', () => {
   const { manager, windows } = createHarness()
   const toolbar = manager.createToolbarWindow()

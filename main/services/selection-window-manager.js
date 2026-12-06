@@ -579,6 +579,7 @@ class SelectionWindowManager {
       reason: '',
       requestedSize: [width, height],
       actualSize: null,
+      contentSize: null,
       visible: null,
       crashed: false,
       ageMs: this.toolbarCreatedAt ? Math.max(0, this.now() - this.toolbarCreatedAt) : 0,
@@ -605,10 +606,27 @@ class SelectionWindowManager {
     } catch {
       report.actualSize = null
     }
+    // T-004 review: the requested width/height are CONTENT dimensions. On a
+    // mixed-DPI transparent toolbar Windows may add a small non-client frame, so
+    // getSize() can be 445x46 while the visible content is the requested 444x40.
+    // Compare the content size first; a fake/stale window without it keeps the
+    // old outer-size check. A real content mismatch, invisibility or renderer
+    // crash still takes the existing recovery path.
+    try {
+      if (typeof win.getContentSize === 'function') {
+        const content = win.getContentSize()
+        if (Array.isArray(content) && content.length === 2 && content.every(Number.isFinite)) {
+          report.contentSize = [content[0], content[1]]
+        }
+      }
+    } catch {
+      report.contentSize = null
+    }
     if (report.visible === false) return { ...report, ok: false, reason: 'not-visible' }
     if (report.crashed) return { ...report, ok: false, reason: 'renderer-crashed' }
-    if (report.actualSize
-      && (Math.abs(report.actualSize[0] - width) > tolerance || Math.abs(report.actualSize[1] - height) > tolerance)) {
+    const measuredSize = report.contentSize || report.actualSize
+    if (measuredSize
+      && (Math.abs(measuredSize[0] - width) > tolerance || Math.abs(measuredSize[1] - height) > tolerance)) {
       return { ...report, ok: false, reason: 'size-mismatch' }
     }
     return report
