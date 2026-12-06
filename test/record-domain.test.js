@@ -3593,3 +3593,22 @@ test('T-002 revision: an unexpectedly closed newer take guards the older take cl
   clock.advance(5 * MINUTE)
   assert.equal(win.destroyCount, 1)
 })
+
+test('T-002 revision: an idle closeRecordFlow reports no drain and the reclaim timer still fires', async () => {
+  const { clock, state, win, reclaimer, harness } = createReclaimIntegration(() => null)
+
+  // createRecordWindowInternal() calls this before every new take. With no control window it must
+  // stay a no-op busy-wise, even while its awaits are still pending.
+  const closing = harness.domain.closeRecordFlow(null, false, 'closed')
+  assert.equal(harness.domain.isRecordingDraining(), false, 'a close without a take never drains')
+
+  state.set({ route: 'home', dirty: false })
+  reclaimer.arm()
+  clock.advance(5 * MINUTE)
+  assert.equal(reclaimer.getLastOutcome(), 'fired', 'the timer must not fake a main-busy skip')
+  assert.equal(win.destroyCount, 1)
+
+  await closing
+  assert.equal(harness.domain.isRecordingDraining(), false)
+  assert.equal(harness.recordingEnded.length, 0, 'there is no take to notify')
+})

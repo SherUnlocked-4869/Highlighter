@@ -1592,8 +1592,12 @@ function createRecordDomain(deps) {
     const control = recordWindow
     const frame = recordFrameWindow
     // T-002 revision: start the drain BEFORE recordWindow is cleared, so a timer that fires during
-    // this cleanup sees a busy signal even though isTaskActive() is already false.
-    beginRecordingCleanup()
+    // this cleanup sees a busy signal even though isTaskActive() is already false. A call with no
+    // control (the pre-creation close in createRecordWindowInternal, or a repeat close) has no take
+    // and must NOT report a drain: it is a few-millisecond no-op that would otherwise fake a
+    // `main-busy` skip with no recording-ended notification left to reschedule it.
+    const draining = control != null
+    if (draining) beginRecordingCleanup()
     try {
       if (recordWindow === control) recordWindow = null
       if (recordFrameWindow === frame) recordFrameWindow = null
@@ -1611,7 +1615,7 @@ function createRecordDomain(deps) {
     } finally {
       // The drain ends before the notification: the notification itself is the only trigger that
       // may re-arm the main-window timer, and a throwing cleanup must never leave the drain stuck.
-      endRecordingCleanup()
+      if (draining) endRecordingCleanup()
     }
     // T-002: the managed close is the ONE place a normal finish/cancel notifies. It runs after the
     // three cleanup steps settled and the bar closed; the unexpected-close handler stays silent
