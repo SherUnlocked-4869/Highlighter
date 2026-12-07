@@ -468,9 +468,18 @@ class SelectionWindowManager {
   }
 
   applyToolbarGeometry(win, position, width) {
-    win.setSize(width, this.toolbarHeight)
     this.lastToolbarPosition = position
+    if (typeof win.setBounds === 'function') {
+      // One native transition for position and size. Two back-to-back calls let
+      // a mixed-DPI window be read between them, which is what made the first
+      // post-show size check see a stale frame.
+      win.setBounds({ x: position.x, y: position.y, width, height: this.toolbarHeight })
+      return
+    }
+    // Fallback for window fakes that only implement the older pair; position
+    // first so a size change cannot briefly move the window at the old origin.
     win.setPosition(position.x, position.y)
+    win.setSize(width, this.toolbarHeight)
   }
 
   /**
@@ -489,6 +498,7 @@ class SelectionWindowManager {
       reason: '',
       requestedSize: [width, height],
       actualSize: null,
+      contentSize: null,
       visible: null,
       crashed: false,
       ageMs: this.toolbarCreatedAt ? Math.max(0, this.now() - this.toolbarCreatedAt) : 0,
@@ -515,10 +525,41 @@ class SelectionWindowManager {
     } catch {
       report.actualSize = null
     }
+    // T-004: requested width/height are CONTENT dimensions. On a mixed-DPI
+    // transparent toolbar Windows may add a small non-client frame, so
+    // getSize() can be 445x46 while the visible content is the requested 444x40.
+    // Compare the content size first; a fake/stale window without it keeps the
+    // old outer-size check. A real content mismatch, invisibility or renderer
+    // crash still takes the existing recovery path.
+    try {
+      if (typeof win.getContentSize === 'function') {
+        const content = win.getContentSize()
+        if (Array.isArray(content) && content.length === 2 && content.every(Number.isFinite)) {
+          report.contentSize = [content[0], content[1]]
+        }
+      }
+    } catch {
+      report.contentSize = null
+    }
     if (report.visible === false) return { ...report, ok: false, reason: 'not-visible' }
     if (report.crashed) return { ...report, ok: false, reason: 'renderer-crashed' }
-    if (report.actualSize
-      && (Math.abs(report.actualSize[0] - width) > tolerance || Math.abs(report.actualSize[1] - height) > tolerance)) {
+    const measuredSize = report.contentSize || report.actualSize
+    // The real mixed-DPI toolbar reads contentSize 444x45 for a requested
+    // 444x40: the transparent window's client area carries a 5 DIP native
+    // shadow/minimum while the `.toolbar` element itself is still 40 DIP. That
+    // extra transparent height is not a failed presentation (the window is
+    // visible and WindowFromPoint hits both ends). Accept only this known
+    // content-height extra, only on the content-size signal; width and all other
+    // height differences stay under the old tolerance, and the 2026-10-07
+    // width/height failure still rebuilds.
+    const CONTENT_HEIGHT_ALLOWANCE = 5
+    const widthOk = measuredSize && Math.abs(measuredSize[0] - width) <= tolerance
+    const heightDelta = measuredSize ? measuredSize[1] - height : 0
+    const heightOk = measuredSize && (
+      Math.abs(heightDelta) <= tolerance ||
+      (report.contentSize !== null && heightDelta >= 0 && heightDelta <= CONTENT_HEIGHT_ALLOWANCE)
+    )
+    if (measuredSize && (!widthOk || !heightOk)) {
       return { ...report, ok: false, reason: 'size-mismatch' }
     }
     return report
