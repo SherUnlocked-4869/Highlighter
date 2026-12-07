@@ -3,6 +3,11 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 
+const {
+  createMainWindowReclaimer,
+  createRendererWindowState
+} = require('../main/services/main-window-reclaimer')
+
 const root = path.join(__dirname, '..')
 const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8')
 const recordDomainSource = fs.readFileSync(path.join(root, 'main/domains/record/index.js'), 'utf8')
@@ -681,6 +686,12 @@ function createRecordingServiceStub(overrides = {}) {
     },
     async cleanupSession(sessionId) {
       record('cleanupSession', sessionId)
+      // T-002 revision: a test can hold one take's cleanup open (double-recording interleaving)
+      // without touching production code.
+      if (typeof overrides.cleanupGate === 'function') {
+        const gate = overrides.cleanupGate(String(sessionId))
+        if (gate) await gate
+      }
       const session = sessions.get(String(sessionId))
       if (!session) return false
       // W1 semantics: a live export lease defers the removal, and a project-owned directory is
@@ -769,6 +780,10 @@ function createProjectHarness(overrides = {}) {
   const routes = []
   const shellCalls = []
   const trayRefreshes = []
+  // T-002 (roadmap §4.1): the recording-ended notification is the only trigger that lets the hidden
+  // main window reschedule a reclaim it missed while a take was active. Each entry also snapshots
+  // how much cleanup had completed, so the tests can prove "cleanup first, notify second".
+  const recordingEnded = []
   // R4 window-source test doubles: the mutable list lets a test make a window vanish between the
   // workbench list call and the source watch, and desktopCalls proves what was (not) enumerated.
   const windowSources = Array.isArray(overrides.windowSources) ? overrides.windowSources : []
@@ -889,7 +904,13 @@ function createProjectHarness(overrides = {}) {
           id: ++contentsId,
           send: (channel, payload) => sent.push({ channel, payload, window: win }),
           mainFrame: { id: `frame-${pagePath}` },
-          session: { setDisplayMediaRequestHandler: (handler) => { win.displayMediaHandler = handler } }
+          session: {
+            setDisplayMediaRequestHandler: (handler) => {
+              // T-002: a post-publish setup failure must tear the take down without notifying.
+              if (overrides.displayMediaHandlerError === true && handler !== null) throw new Error('handler install failed')
+              win.displayMediaHandler = handler
+            }
+          }
         },
         closedListeners,
         readyListeners
@@ -929,7 +950,16 @@ function createProjectHarness(overrides = {}) {
         return Promise.resolve(createRegionOverlay(options))
       },
       positionAutomationWindow: () => false,
-      refreshTray: () => trayRefreshes.push(Date.now())
+      refreshTray: () => trayRefreshes.push(Date.now()),
+      notifyRecordingEnded: (payload) => {
+        recordingEnded.push({
+          ...payload,
+          cleanupCallsAtNotify: recordingService.calls.filter(([name]) => name === 'cleanupSession' || name === 'detachSession').length,
+          destroyedAtNotify: windows.filter((win) => win.role === 'record-control' && win.destroyed).length
+        })
+        // T-002 revision: lets a test wire a REAL main-window reclaimer to this domain.
+        if (typeof overrides.onRecordingEnded === 'function') overrides.onRecordingEnded(payload)
+      }
     }),
     // R4 test seams: short intervals instead of patching global timers.
     ...(overrides.windowSourcePollMs ? { windowSourcePollMs: overrides.windowSourcePollMs } : {}),
@@ -953,6 +983,7 @@ function createProjectHarness(overrides = {}) {
     routes,
     shellCalls,
     trayRefreshes,
+    recordingEnded,
     windowSources,
     ownWindowTitles,
     desktopCalls,
@@ -3233,4 +3264,514 @@ test('P1-02 delivery re-review: a racing take that already closed does not stran
     arrayBuffer: Buffer.from([7, 8, 9])
   })
   assert.equal(ack.committedBytes, 3, 'the recovered take records normally')
+})
+
+// ------------------------------------------------------------------------------------------------
+// T-002 (roadmap §4.1): the record domain tells the main-window reclaimer when a take has actually
+// finished cleaning up, carrying the monotonically increasing take generation. The notification is
+// sent AFTER cleanup, at most once per take, and never for an unpublished or shutting-down take.
+// ------------------------------------------------------------------------------------------------
+
+const settleDeferred = async () => {
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await new Promise((resolve) => setImmediate(resolve))
+}
+
+test('T-002: a normal finish notifies the reclaimer exactly once after the take released its session', async () => {
+  const harness = createProjectHarness()
+  const control = await harness.domain.createRecordWindow({ mode: 'display' })
+  const generation = control._recordGeneration
+  assert.equal(Number.isInteger(generation) && generation > 0, true, 'publishing a take assigns a positive generation')
+
+  const session = await harness.controller.startSession(harness.eventFor(control))
+  await harness.controller.appendChunk(harness.eventFor(control), {
+    sessionId: session.id,
+    sequence: 1,
+    arrayBuffer: Buffer.from('frame')
+  })
+  const finished = await harness.controller.finishSession(harness.eventFor(control), { sessionId: session.id })
+  assert.equal(finished.ok, true)
+  await settleDeferred()
+
+  assert.equal(harness.recordingEnded.length, 1)
+  assert.equal(harness.recordingEnded[0].generation, generation)
+  assert.equal(harness.recordingEnded[0].reason, 'finished')
+  assert.equal(harness.recordingEnded[0].cleanupCallsAtNotify >= 1, true, 'the session was released before the notification')
+  assert.equal(harness.domain.isTaskActive(), false)
+
+  // A repeated cleanup/close of the same take stays silent.
+  await harness.domain.closeRecordFlow(null, true)
+  await settleDeferred()
+  assert.equal(harness.recordingEnded.length, 1, 'one notification per take')
+})
+
+test('T-002: the record:close path notifies once; a cancelled take notifies on the same close', async () => {
+  const harness = createProjectHarness()
+  const control = await harness.domain.createRecordWindow({ mode: 'display' })
+  const session = await harness.controller.startSession(harness.eventFor(control))
+  await harness.controller.cancelSession(harness.eventFor(control), { sessionId: session.id })
+  assert.equal(harness.recordingEnded.length, 0, 'cancelling the session alone does not end the take')
+
+  harness.controller.close(harness.eventFor(control))
+  harness.controller.close(harness.eventFor(control))
+  await settleDeferred()
+
+  assert.equal(harness.recordingEnded.length, 1)
+  assert.equal(harness.recordingEnded[0].generation, control._recordGeneration)
+  assert.equal(harness.recordingEnded[0].reason, 'closed')
+  assert.equal(harness.recordingEnded[0].destroyedAtNotify, 1, 'the control window is closed before the notification')
+  assert.equal(harness.domain.isTaskActive(), false)
+})
+
+test('T-002: an unexpected control-window close notifies once after its cleanup settles', async () => {
+  const harness = createProjectHarness()
+  const control = await harness.domain.createRecordWindow({ mode: 'display' })
+  const session = await harness.controller.startSession(harness.eventFor(control))
+  assert.equal(harness.recordingEnded.length, 0)
+
+  // Alt-F4 / OS teardown: no record:close IPC, only the window's own closed event.
+  control.close()
+  await settleDeferred()
+
+  assert.equal(harness.recordingEnded.length, 1)
+  assert.equal(harness.recordingEnded[0].generation, control._recordGeneration)
+  assert.equal(harness.recordingEnded[0].reason, 'control-closed')
+  assert.equal(
+    harness.recordingService.calls.some(([name, id]) => name === 'cleanupSession' && id === session.id),
+    true,
+    'the session cleanup settled before the notification'
+  )
+})
+
+test('T-002: unpublished, failed-load and shutdown cleanups never notify', async () => {
+  const failed = createProjectHarness({
+    loadFile: (pagePath) => (String(pagePath).endsWith('frame.html')
+      ? Promise.reject(new Error('frame load failed'))
+      : Promise.resolve())
+  })
+  await assert.rejects(
+    failed.domain.createRecordWindow({ mode: 'display', selectionBounds: { x: 0, y: 0, width: 100, height: 100 } }),
+    /frame load failed/
+  )
+  await settleDeferred()
+  const stagedControl = failed.controlWindow()
+  assert.equal(stagedControl?.destroyed, true, 'the failed creation is torn down')
+  assert.equal(stagedControl?._recordGeneration, undefined, 'an unpublished take is never assigned a generation')
+  assert.equal(failed.recordingEnded.length, 0, 'a failed creation has no published generation')
+
+  const startupFailed = createProjectHarness({ displayMediaHandlerError: true })
+  await assert.rejects(startupFailed.domain.createRecordWindow({ mode: 'display' }), /handler install failed/)
+  await settleDeferred()
+  assert.equal(startupFailed.domain.isTaskActive(), false, 'the published-but-unset take is rolled back')
+  assert.equal(startupFailed.recordingEnded.length, 0, 'a failed post-publish setup never notifies')
+
+  const shutting = createProjectHarness()
+  const control = await shutting.domain.createRecordWindow({ mode: 'display' })
+  await shutting.controller.startSession(shutting.eventFor(control))
+  await shutting.domain.shutdown()
+  await settleDeferred()
+  assert.equal(shutting.recordingEnded.length, 0, 'the exit path suppresses the notification')
+  assert.equal(control.destroyed, true, 'the existing shutdown cleanup still closes the bar')
+})
+
+test('T-002: consecutive takes get increasing generations and the newer notification wins', async () => {
+  const harness = createProjectHarness()
+  const first = await harness.domain.createRecordWindow({ mode: 'display' })
+  const firstGeneration = first._recordGeneration
+  await harness.domain.closeRecordFlow(null, true)
+  await settleDeferred()
+
+  const second = await harness.domain.createRecordWindow({ mode: 'display' })
+  const secondGeneration = second._recordGeneration
+  assert.equal(secondGeneration > firstGeneration, true, 'the generation is monotonic across takes')
+  await harness.domain.closeRecordFlow(null, true)
+  await settleDeferred()
+
+  assert.deepEqual(
+    harness.recordingEnded.map((entry) => entry.generation),
+    [firstGeneration, secondGeneration]
+  )
+  assert.deepEqual(
+    harness.recordingEnded.map((entry) => entry.reason),
+    ['closed', 'closed']
+  )
+})
+
+test('T-002: main.js wires notifyRecordingEnded through the workbench resolver only', () => {
+  assert.match(recordDomainSource, /workbench\.notifyRecordingEnded/)
+  assert.match(recordDomainSource, /_recordGeneration/)
+  assert.match(main, /notifyRecordingEnded: \(\.\.\.args\) => mainWindowReclaim\.notifyRecordingEnded\(\.\.\.args\)/)
+  assert.doesNotMatch(main, /function notifyRecordingEnded\(/)
+})
+
+// ------------------------------------------------------------------------------------------------
+// T-002 revision (ProjectLeader review of PR #6): two takes can finish interleaved. Take A's
+// cleanup can complete while a NEWER take B is still cleaning up (or while B is still the active
+// take). A's old generation must never arm the reclaim just because A's own cleanup finished:
+// the domain reports the latest published generation and counts any in-flight cleanup as busy.
+// ------------------------------------------------------------------------------------------------
+
+const MINUTE = 60 * 1000
+
+function createVirtualClock() {
+  let time = 0
+  const timers = []
+  return {
+    setTimer(fn, ms) {
+      const timer = { fn, at: time + ms, cleared: false }
+      timers.push(timer)
+      return timer
+    },
+    clearTimer(timer) {
+      if (timer) timer.cleared = true
+    },
+    now: () => time,
+    advance(ms) {
+      time += ms
+      for (const timer of timers.slice()) {
+        if (!timer.cleared && timer.at <= time) {
+          timer.cleared = true
+          timer.fn()
+        }
+      }
+    }
+  }
+}
+
+function createMainWindowDouble() {
+  const win = {
+    visible: false,
+    destroyed: false,
+    destroyCount: 0,
+    webContents: { id: 'main-web-contents' },
+    isDestroyed() { return win.destroyed },
+    isVisible() { return win.visible },
+    destroy() { win.destroyed = true; win.destroyCount += 1 }
+  }
+  return win
+}
+
+function createCleanupGates() {
+  const gates = new Map()
+  return {
+    gate(sessionId) {
+      const id = String(sessionId)
+      if (!gates.has(id)) gates.set(id, Promise.withResolvers())
+      return gates.get(id).promise
+    },
+    release(sessionId) {
+      gates.get(String(sessionId))?.resolve()
+    }
+  }
+}
+
+function createReclaimIntegration(cleanupGate) {
+  const clock = createVirtualClock()
+  const state = createRendererWindowState({ now: clock.now })
+  const win = createMainWindowDouble()
+  let domain = null
+  const reclaimer = createMainWindowReclaimer({
+    getWindow: () => win,
+    state,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    now: clock.now,
+    isBusy: () => (domain ? domain.isTaskActive() || domain.isRecordingDraining() : false)
+  })
+  const harness = createProjectHarness({
+    recordingServiceOverrides: { cleanupGate },
+    onRecordingEnded: (payload) => { reclaimer.notifyRecordingEnded(payload) }
+  })
+  domain = harness.domain
+  return { clock, state, win, reclaimer, harness }
+}
+
+test('T-002 revision: an older take finishing while a newer take cleans up never arms the reclaim', async () => {
+  const gates = createCleanupGates()
+  const { clock, state, win, reclaimer, harness } = createReclaimIntegration(gates.gate)
+
+  const controlA = await harness.domain.createRecordWindow({ mode: 'display' })
+  const sessionA = await harness.controller.startSession(harness.eventFor(controlA))
+  const closingA = harness.domain.closeRecordFlow(null, false, 'closed')
+  await waitForCondition(
+    () => harness.recordingService.calls.some(([name, id]) => name === 'cleanupSession' && id === sessionA.id),
+    'A cleanup must start and stay pending'
+  )
+  assert.equal(harness.domain.isRecordingDraining(), true, 'A cleanup counts as draining')
+
+  const controlB = await harness.domain.createRecordWindow({ mode: 'display' })
+  const sessionB = await harness.controller.startSession(harness.eventFor(controlB))
+  assert.equal(controlA._recordGeneration, 1)
+  assert.equal(controlB._recordGeneration, 2)
+
+  state.set({ route: 'home', dirty: false })
+  reclaimer.arm()
+  clock.advance(5 * MINUTE)
+  assert.equal(reclaimer.getLastOutcome(), 'skipped', 'B is active when the timer fires')
+  assert.equal(reclaimer.isArmed(), false)
+  assert.equal(win.destroyCount, 0)
+
+  const closingB = harness.domain.closeRecordFlow(null, false, 'closed')
+  await waitForCondition(
+    () => harness.recordingService.calls.some(([name, id]) => name === 'cleanupSession' && id === sessionB.id),
+    'B cleanup must start and stay pending'
+  )
+  assert.equal(harness.domain.isTaskActive(), false, 'both bars are clearing')
+  assert.equal(harness.domain.isRecordingDraining(), true, 'two cleanups are in flight')
+
+  // A finishes first, but B is already published (generation 2) and still draining: A's
+  // notification is parked (the last drain replays the newest pending take) and nothing arms.
+  gates.release(sessionA.id)
+  await closingA
+  await settleDeferred()
+  assert.equal(harness.recordingEnded.length, 0, 'the older notification waits for the last cleanup')
+  assert.equal(reclaimer.isArmed(), false, 'the old take must not arm while the newer one is unreleased')
+  clock.advance(5 * MINUTE)
+  assert.equal(win.destroyCount, 0, 'no early destroy during the interleaving')
+
+  // B finishes last: the flush replays A (rejected as outdated) and B's own notification arms once.
+  gates.release(sessionB.id)
+  await closingB
+  await settleDeferred()
+  assert.equal(harness.domain.isRecordingDraining(), false)
+  assert.equal(harness.recordingEnded.length, 2)
+  assert.equal(harness.recordingEnded[0].generation, 1)
+  assert.equal(harness.recordingEnded[0].latestGeneration, 2)
+  assert.equal(harness.recordingEnded[1].generation, 2)
+  assert.equal(harness.recordingEnded[1].latestGeneration, 2)
+  assert.equal(reclaimer.isArmed(), true)
+  clock.advance(5 * MINUTE)
+  assert.equal(win.destroyCount, 1)
+})
+
+test('T-002 revision: an unexpectedly closed newer take guards the older take cleanup the same way', async () => {
+  const gates = createCleanupGates()
+  const { clock, state, win, reclaimer, harness } = createReclaimIntegration(gates.gate)
+
+  const controlA = await harness.domain.createRecordWindow({ mode: 'display' })
+  const sessionA = await harness.controller.startSession(harness.eventFor(controlA))
+  const closingA = harness.domain.closeRecordFlow(null, false, 'closed')
+  await waitForCondition(
+    () => harness.recordingService.calls.some(([name, id]) => name === 'cleanupSession' && id === sessionA.id),
+    'A cleanup must start and stay pending'
+  )
+
+  const controlB = await harness.domain.createRecordWindow({ mode: 'display' })
+  const sessionB = await harness.controller.startSession(harness.eventFor(controlB))
+  state.set({ route: 'home', dirty: false })
+  reclaimer.arm()
+  clock.advance(5 * MINUTE)
+  assert.equal(reclaimer.getLastOutcome(), 'skipped')
+  assert.equal(reclaimer.isArmed(), false)
+
+  // Alt-F4 / OS teardown of B while its cleanup stays pending.
+  controlB.close()
+  await waitForCondition(
+    () => harness.recordingService.calls.some(([name, id]) => name === 'cleanupSession' && id === sessionB.id),
+    'the unexpected-close cleanup must start'
+  )
+  assert.equal(harness.domain.isRecordingDraining(), true)
+
+  gates.release(sessionA.id)
+  await closingA
+  await settleDeferred()
+  assert.equal(harness.recordingEnded.length, 0, 'the older notification waits for the last cleanup')
+  assert.equal(reclaimer.isArmed(), false)
+  clock.advance(5 * MINUTE)
+  assert.equal(win.destroyCount, 0)
+
+  gates.release(sessionB.id)
+  await waitForCondition(() => harness.recordingEnded.length === 2, 'the newer take notifies after its cleanup settles')
+  await settleDeferred()
+  assert.equal(harness.recordingEnded[0].generation, 1)
+  assert.equal(harness.recordingEnded[0].latestGeneration, 2)
+  assert.equal(harness.recordingEnded[1].generation, 2)
+  assert.equal(harness.recordingEnded[1].reason, 'control-closed')
+  assert.equal(harness.recordingEnded[1].latestGeneration, 2)
+  assert.equal(harness.domain.isRecordingDraining(), false)
+  assert.equal(reclaimer.isArmed(), true)
+  clock.advance(5 * MINUTE)
+  assert.equal(win.destroyCount, 1)
+})
+
+test('T-002 revision: an idle closeRecordFlow reports no drain and the reclaim timer still fires', async () => {
+  const { clock, state, win, reclaimer, harness } = createReclaimIntegration(() => null)
+
+  // createRecordWindowInternal() calls this before every new take. With no control window it must
+  // stay a no-op busy-wise, even while its awaits are still pending.
+  const closing = harness.domain.closeRecordFlow(null, false, 'closed')
+  assert.equal(harness.domain.isRecordingDraining(), false, 'a close without a take never drains')
+
+  state.set({ route: 'home', dirty: false })
+  reclaimer.arm()
+  clock.advance(5 * MINUTE)
+  assert.equal(reclaimer.getLastOutcome(), 'fired', 'the timer must not fake a main-busy skip')
+  assert.equal(win.destroyCount, 1)
+
+  await closing
+  assert.equal(harness.domain.isRecordingDraining(), false)
+  assert.equal(harness.recordingEnded.length, 0, 'there is no take to notify')
+})
+
+// ------------------------------------------------------------------------------------------------
+// T-002 revision 2 (PR #6 review, B->A release order): the NEWER take can finish first. Its
+// notification is deferred by the older drain, so the domain must keep it pending and replay the
+// newest valid take once the LAST cleanup ends; otherwise the older generation is suppressed by
+// the already-consumed newer one and the missed reclaim is never rescheduled.
+// ------------------------------------------------------------------------------------------------
+
+test('T-002 revision 2: a newer take finishing first still arms when the older cleanup ends last', async () => {
+  const gates = createCleanupGates()
+  const { clock, state, win, reclaimer, harness } = createReclaimIntegration(gates.gate)
+
+  const controlA = await harness.domain.createRecordWindow({ mode: 'display' })
+  const sessionA = await harness.controller.startSession(harness.eventFor(controlA))
+  const closingA = harness.domain.closeRecordFlow(null, false, 'closed')
+  await waitForCondition(
+    () => harness.recordingService.calls.some(([name, id]) => name === 'cleanupSession' && id === sessionA.id),
+    'A cleanup must start and stay pending'
+  )
+
+  const controlB = await harness.domain.createRecordWindow({ mode: 'display' })
+  const sessionB = await harness.controller.startSession(harness.eventFor(controlB))
+  state.set({ route: 'history', dirty: false })
+  reclaimer.arm()
+  clock.advance(5 * MINUTE)
+  assert.equal(reclaimer.getLastOutcome(), 'skipped')
+  assert.equal(reclaimer.isArmed(), false)
+
+  // Release order is B first, A last.
+  const closingB = harness.domain.closeRecordFlow(null, false, 'closed')
+  await waitForCondition(
+    () => harness.recordingService.calls.some(([name, id]) => name === 'cleanupSession' && id === sessionB.id),
+    'B cleanup must start and stay pending'
+  )
+  gates.release(sessionB.id)
+  await closingB
+  await settleDeferred()
+  assert.equal(harness.domain.isRecordingDraining(), true, 'A is still draining')
+  assert.equal(reclaimer.isArmed(), false, 'the newer notification is deferred, not lost')
+  assert.equal(harness.recordingEnded.length, 0, 'the newer notification waits for the last cleanup')
+
+  gates.release(sessionA.id)
+  await closingA
+  await settleDeferred()
+  assert.equal(harness.domain.isRecordingDraining(), false)
+  assert.equal(harness.recordingEnded.length, 1)
+  assert.equal(harness.recordingEnded[0].generation, 2, 'the pending newer take is replayed')
+  assert.equal(harness.recordingEnded[0].latestGeneration, 2)
+  assert.equal(reclaimer.isArmed(), true, 'the last cleanup arms exactly once')
+  clock.advance(5 * MINUTE)
+  assert.equal(win.destroyCount, 1)
+  assert.equal(reclaimer.peekPendingRoute(), 'history')
+  assert.equal(reclaimer.resolveInitialRoute('home'), 'history')
+  assert.equal(reclaimer.resolveInitialRoute('home'), 'home', 'the route is restored exactly once')
+})
+
+test('T-002 revision 2: a newer take closed unexpectedly first still arms when the older cleanup ends last', async () => {
+  const gates = createCleanupGates()
+  const { clock, state, win, reclaimer, harness } = createReclaimIntegration(gates.gate)
+
+  const controlA = await harness.domain.createRecordWindow({ mode: 'display' })
+  const sessionA = await harness.controller.startSession(harness.eventFor(controlA))
+  const closingA = harness.domain.closeRecordFlow(null, false, 'closed')
+  await waitForCondition(
+    () => harness.recordingService.calls.some(([name, id]) => name === 'cleanupSession' && id === sessionA.id),
+    'A cleanup must start and stay pending'
+  )
+
+  const controlB = await harness.domain.createRecordWindow({ mode: 'display' })
+  const sessionB = await harness.controller.startSession(harness.eventFor(controlB))
+  state.set({ route: 'usage', dirty: false })
+  reclaimer.arm()
+  clock.advance(5 * MINUTE)
+  assert.equal(reclaimer.getLastOutcome(), 'skipped')
+  assert.equal(reclaimer.isArmed(), false)
+
+  // B ends through the unexpected-close handler (Alt-F4 / OS teardown), not record:close.
+  controlB.close()
+  await waitForCondition(
+    () => harness.recordingService.calls.some(([name, id]) => name === 'cleanupSession' && id === sessionB.id),
+    'the unexpected-close cleanup must start'
+  )
+  gates.release(sessionB.id)
+  await waitForCondition(() => harness.domain.isRecordingDraining() === true, 'A is still draining')
+  await settleDeferred()
+  assert.equal(reclaimer.isArmed(), false)
+  assert.equal(harness.recordingEnded.length, 0, 'the newer notification waits for the last cleanup')
+
+  gates.release(sessionA.id)
+  await closingA
+  await waitForCondition(() => harness.recordingEnded.length === 1, 'the pending newer take is replayed')
+  await settleDeferred()
+  assert.equal(harness.recordingEnded[0].generation, 2)
+  assert.equal(harness.recordingEnded[0].reason, 'control-closed')
+  assert.equal(harness.recordingEnded[0].latestGeneration, 2)
+  assert.equal(harness.domain.isRecordingDraining(), false)
+  assert.equal(reclaimer.isArmed(), true)
+  clock.advance(5 * MINUTE)
+  assert.equal(win.destroyCount, 1)
+  assert.equal(reclaimer.peekPendingRoute(), 'usage')
+})
+
+test('T-002 revision 2: a pending notification is re-evaluated against a take published after it queued', async () => {
+  const gates = createCleanupGates()
+  const { clock, state, win, reclaimer, harness } = createReclaimIntegration(gates.gate)
+
+  const controlA = await harness.domain.createRecordWindow({ mode: 'display' })
+  const sessionA = await harness.controller.startSession(harness.eventFor(controlA))
+  const closingA = harness.domain.closeRecordFlow(null, false, 'closed')
+  await waitForCondition(
+    () => harness.recordingService.calls.some(([name, id]) => name === 'cleanupSession' && id === sessionA.id),
+    'A cleanup must start and stay pending'
+  )
+
+  const controlB = await harness.domain.createRecordWindow({ mode: 'display' })
+  const sessionB = await harness.controller.startSession(harness.eventFor(controlB))
+  state.set({ route: 'home', dirty: false })
+  reclaimer.arm()
+  clock.advance(5 * MINUTE)
+  assert.equal(reclaimer.getLastOutcome(), 'skipped')
+
+  const closingB = harness.domain.closeRecordFlow(null, false, 'closed')
+  await waitForCondition(
+    () => harness.recordingService.calls.some(([name, id]) => name === 'cleanupSession' && id === sessionB.id),
+    'B cleanup must start and stay pending'
+  )
+
+  // C publishes while A and B are still draining: the queued B notification is now outdated.
+  const controlC = await harness.domain.createRecordWindow({ mode: 'display' })
+  const sessionC = await harness.controller.startSession(harness.eventFor(controlC))
+  assert.equal(controlC._recordGeneration, 3)
+
+  gates.release(sessionB.id)
+  await closingB
+  await settleDeferred()
+  assert.equal(harness.recordingEnded.length, 0, 'B waits for the last drain')
+
+  gates.release(sessionA.id)
+  await closingA
+  await settleDeferred()
+  assert.equal(harness.recordingEnded.length, 1)
+  assert.equal(harness.recordingEnded[0].generation, 2)
+  assert.equal(harness.recordingEnded[0].latestGeneration, 3, 'flush uses the current latest published take')
+  assert.equal(reclaimer.isArmed(), false, 'the outdated pending take cannot arm')
+  clock.advance(30 * MINUTE)
+  assert.equal(win.destroyCount, 0)
+
+  const closingC = harness.domain.closeRecordFlow(null, false, 'closed')
+  await waitForCondition(
+    () => harness.recordingService.calls.some(([name, id]) => name === 'cleanupSession' && id === sessionC.id),
+    'C cleanup must start'
+  )
+  gates.release(sessionC.id)
+  await closingC
+  await settleDeferred()
+  assert.equal(harness.recordingEnded.length, 2)
+  assert.equal(harness.recordingEnded[1].generation, 3)
+  assert.equal(harness.recordingEnded[1].latestGeneration, 3)
+  assert.equal(reclaimer.isArmed(), true)
+  clock.advance(5 * MINUTE)
+  assert.equal(win.destroyCount, 1)
 })
