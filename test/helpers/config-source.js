@@ -48,7 +48,7 @@ function configLocaleFile () {
 // 拼接后的设置页源码 + 本窗口的语言表（测试用它做 assert.match / doesNotMatch）。
 function readConfigSource () {
   return [...configSourceFiles(), configLocaleFile()]
-    .map((file) => fs.readFileSync(file, 'utf8'))
+    .map((file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n'))
     .join('\n')
 }
 

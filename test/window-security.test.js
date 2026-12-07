@@ -197,10 +197,10 @@ test('action renderer uses a dedicated API, CSP, sanitizer, and packaged preload
   assert.ok(packageJson.build.files.includes('preload-action.js'))
   // Pinned on purpose: the action window sanitizes AI output with this exact
   // build, so a silent downgrade must fail here rather than ship. Bumped
-  // 3.4.13 -> 3.4.17 on 2026-10-23 to clear two advisories the audit gate
-  // rejects for <= 3.4.16 (GHSA-cg2g-xh64-v4q7 critical,
-  // GHSA-mrv2-3pqr-j5jr high).
-  assert.equal(packageJson.dependencies.dompurify, '3.4.17')
+  // 3.4.17 -> 3.5.1 on 2026-12-07 to clear the two 2026-12 advisories the audit
+  // gate rejects for <= 3.4.18 (GHSA-qm7q-q8h9-jg8q moderate,
+  // GHSA-hrxw-jjj6-2g2j high).
+  assert.equal(packageJson.dependencies.dompurify, '3.5.1')
   assert.equal(packageJson.dependencies.showdown, undefined)
 })
 

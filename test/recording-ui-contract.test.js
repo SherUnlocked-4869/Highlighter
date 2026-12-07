@@ -7,6 +7,7 @@ const root = path.join(__dirname, '..')
 const packageJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 const { DEFAULT_SETTINGS } = require('../main/services/settings-defaults')
 const { readConfigSource } = require('./helpers/config-source')
+const { readSource } = require('./helpers/source-read')
 
 test('recording runtime packages ffmpeg', () => {
   assert.match(packageJson.dependencies['ffmpeg-static'], /^\^5\./)
@@ -245,7 +246,8 @@ test('the microphone-disconnect notice matches the audio the file actually keeps
 // 热切换修复（批次 C 遗留）：提示原先以"已经翻译好的句子"存储，切语言后仍停在
 // 捕获时的语言。现在存的是键 + 参数，renderStatus() 每次都用当前语言重建整句。
 test('the audio notice is stored as a key and rendered in the active language', () => {
-  const recordScript = fs.readFileSync(path.join(root, 'record', 'record.js'), 'utf8')
+  // readSource: the failure-notice pattern below spans a newline.
+  const recordScript = readSource(path.join('record', 'record.js'))
   // 状态是键 + 参数，不是句子；键相同时仍然提前返回。
   assert.match(recordScript, /let audioNoticeKey = ''/)
   assert.match(recordScript, /let audioNoticeParams = null/)
