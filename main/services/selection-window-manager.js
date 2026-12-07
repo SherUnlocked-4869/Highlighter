@@ -77,6 +77,12 @@ class SelectionWindowManager {
       : 32
     this.toolbarShowGeneration = 0
     this.pendingToolbarReview = null
+    // A toolbar that has already presented successfully is a warm surface: a
+    // later size-only mismatch is not enough to destroy it (the real T-004 warm
+    // failure destroyed a clickable HWND 6.8 ms after the probe found it ready).
+    // First-show/unproven windows still get the delayed review; invisibility and
+    // renderer crashes always recover.
+    this.toolbarPresented = false
     this.toolbarWindow = null
     this.toolbarVisible = false
     this.actionWindow = null
@@ -209,6 +215,7 @@ class SelectionWindowManager {
     })
     this.toolbarWindow = win
     this.toolbarCreatedAt = this.now()
+    this.toolbarPresented = false
     this.toolbarPresentationReport = null
     win._toolbarRendererReady = false
     win._pendingToolbarSelection = null
@@ -471,13 +478,21 @@ class SelectionWindowManager {
     this.queueToolbarSelection(win, payload)
     const report = this.inspectToolbarPresentation(win, { width, height: this.toolbarHeight })
     this.toolbarPresentationReport = report
+    if (report.ok) this.toolbarPresented = true
     if (!report.ok) {
       this.logPresentationFailure(report)
       // T-004: a mixed-DPI first show can read a stale native size before the
-      // target display has laid the window out. Size mismatch gets one short,
-      // single-shot review; a window that has settled by then is left alone.
-      // An explicit visibility loss or renderer crash is recovered immediately.
-      if (report.reason === 'size-mismatch') {
+      // target display has laid the window out. Size mismatch on an UNPROVEN
+      // window gets one short, single-shot review. A window that has already
+      // presented successfully is warm and is kept on a size-only mismatch; it
+      // was interactive before this show, so destroying it would replace the
+      // HWND under the user's click. Invisibility and renderer crashes always
+      // use the existing recovery path.
+      const acceptedWarmMismatch = report.reason === 'size-mismatch' &&
+        this.toolbarPresented === true && report.visible !== false && report.crashed !== true
+      if (acceptedWarmMismatch) {
+        this.toolbarPresentationReport = { ...report, reviewed: false, reused: true, accepted: true }
+      } else if (report.reason === 'size-mismatch') {
         this.scheduleToolbarReview(generation, win, { position, width, payload })
       } else if (this.canRebuildToolbar()) {
         // One rebuild per show, and never two rebuilds inside the cooldown: a
@@ -518,6 +533,7 @@ class SelectionWindowManager {
     const report = this.inspectToolbarPresentation(win, { width, height: this.toolbarHeight })
     let shown = win
     if (report.ok) {
+      this.toolbarPresented = true
       this.toolbarPresentationReport = { ...report, reviewed: true }
     } else {
       this.logPresentationFailure(report)

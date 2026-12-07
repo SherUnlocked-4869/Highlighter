@@ -170,6 +170,45 @@ test('presentation: the mixed-DPI outer-frame delta is ignored when content size
   assert.equal(timers.size, 0)
 })
 
+test('T-004 warm: a previously presented toolbar keeps its HWND on a later size-only mismatch', () => {
+  const { manager, windows, timers } = createHarness()
+  const toolbar = manager.createToolbarWindow()
+  manager.showToolbarSelection({ text: 'warm-1', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  assert.equal(manager.getToolbarPresentationReport().ok, true)
+  assert.equal(toolbar.visible, true)
+
+  // The real 8c68893 negative-Y 5th warm reading: the window is visible and
+  // clickable, but a later show reads 445x45 (content 444x45) instead of 444x40.
+  // The old deferred review destroyed the clickable HWND 6.8 ms later.
+  toolbar.getSize = () => [445, 45]
+  toolbar.getContentSize = () => [444, 45]
+  manager.showToolbarSelection({ text: 'warm-5', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  const report = manager.getToolbarPresentationReport()
+  assert.equal(report.ok, false)
+  assert.equal(report.reason, 'size-mismatch')
+  assert.equal(report.accepted, true)
+  assert.equal(report.reused, true)
+  assert.equal(report.rebuilt, false)
+  assert.equal(windows.length, 1, 'the warm window is not replaced')
+  assert.equal(manager.getToolbarWindow(), toolbar)
+  assert.equal(toolbar.visible, true)
+  assert.equal(timers.size, 0, 'no deferred review is scheduled for a proven warm window')
+})
+
+test('T-004 warm: a genuinely invisible window still rebuilds', () => {
+  const { manager, windows } = createHarness()
+  const toolbar = manager.createToolbarWindow()
+  manager.showToolbarSelection({ text: 'warm-ok', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  toolbar.getSize = () => [445, 45]
+  toolbar.getContentSize = () => [444, 45]
+  toolbar.visible = false
+  toolbar.showInactive = () => {}
+  manager.showToolbarSelection({ text: 'warm-hidden', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  assert.equal(manager.getToolbarPresentationReport().reason, 'not-visible')
+  assert.equal(manager.getToolbarPresentationReport().rebuilt, true)
+  assert.equal(windows.length, 2)
+})
+
 test('presentation: a matching outer frame cannot hide a real content mismatch', () => {
   const { manager, timers } = createHarness()
   const toolbar = manager.createToolbarWindow()
