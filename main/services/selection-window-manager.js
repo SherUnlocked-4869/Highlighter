@@ -37,7 +37,13 @@ class SelectionWindowManager {
     now = () => Date.now(),
     // A presentation check that fails twice in a row must not rebuild twice:
     // one selection may legitimately arrive while a rebuild is still settling.
-    toolbarRebuildCooldownMs = 5000
+    toolbarRebuildCooldownMs = 5000,
+    // T-004: a mixed-DPI first show can read a stale native size immediately
+    // after showInactive() (444x40 requested, 445x46 read) even though the
+    // window settles on the next layout pass. Give the target display one short,
+    // single-shot chance to settle before treating the mismatch as persistent.
+    // This is a review, not a poll: at most one timer per show.
+    toolbarReviewDelayMs = 32
   }) {
     if (typeof createWindow !== 'function') throw new TypeError('Selection windows require a window factory')
     if (typeof rootDirectory !== 'string' || !path.isAbsolute(rootDirectory)) {
@@ -66,6 +72,11 @@ class SelectionWindowManager {
     this.clearTimer = clearTimer
     this.now = now
     this.toolbarRebuildCooldownMs = toolbarRebuildCooldownMs
+    this.toolbarReviewDelayMs = Number.isFinite(toolbarReviewDelayMs) && toolbarReviewDelayMs >= 0
+      ? toolbarReviewDelayMs
+      : 32
+    this.toolbarShowGeneration = 0
+    this.pendingToolbarReview = null
     this.toolbarWindow = null
     this.toolbarVisible = false
     this.actionWindow = null
@@ -128,6 +139,17 @@ class SelectionWindowManager {
 
   isToolbarVisible() {
     return this.toolbarVisible === true
+  }
+
+  // T-004: a review belongs to exactly one show generation. Any newer show,
+  // hide, recycle, close, display change, disable or quit clears it; a callback
+  // that still fires afterwards sees a different token and does nothing.
+  cancelPendingToolbarReview() {
+    const pending = this.pendingToolbarReview
+    if (!pending) return false
+    this.pendingToolbarReview = null
+    this.clearTimer(pending.timer)
+    return true
   }
 
   destroyUnavailableWindow(win, kind, reason) {
@@ -202,6 +224,7 @@ class SelectionWindowManager {
     })
     win.on('closed', () => {
       if (this.toolbarWindow !== win) return
+      this.cancelPendingToolbarReview()
       this.toolbarReclaimer.disarm('closed')
       this.toolbarWindow = null
       this.toolbarCreatedAt = 0
@@ -439,6 +462,8 @@ class SelectionWindowManager {
 
   showToolbarSelection({ text, actions, position, width }) {
     const payload = { text, actions, appearance: this.getAppearance() }
+    this.cancelPendingToolbarReview()
+    const generation = ++this.toolbarShowGeneration
     let win = this.createToolbarWindow()
     this.toolbarReclaimer.disarm('show')
     this.applyToolbarGeometry(win, position, width)
@@ -448,15 +473,25 @@ class SelectionWindowManager {
     this.toolbarPresentationReport = report
     if (!report.ok) {
       this.logPresentationFailure(report)
-      // One rebuild per show, and never two rebuilds inside the cooldown: a
-      // window that still fails afterwards is reported rather than recreated
-      // in a loop.
-      if (this.canRebuildToolbar()) {
-        win = this.rebuildToolbarWindow(`presentation:${report.reason}`)
-        this.toolbarReclaimer.disarm('show')
-        this.applyToolbarGeometry(win, position, width)
-        win.showInactive()
-        this.queueToolbarSelection(win, payload)
+      // T-004: a mixed-DPI show can read a stale native size before the target
+      // display has laid the window out. A size mismatch gets one short,
+      // single-shot review. The known transparent-window 5 DIP content height is
+      // already handled in inspectToolbarPresentation; every larger mismatch
+      // (including a persistent shrink after a successful show) goes through the
+      // review and recovery path. Invisibility and renderer crashes recover
+      // immediately.
+      if (report.reason === 'size-mismatch') {
+        this.scheduleToolbarReview(generation, win, { position, width, payload })
+      } else if (this.canRebuildToolbar()) {
+        // One rebuild per show, and never two rebuilds inside the cooldown: a
+        // window that still fails afterwards is reported rather than recreated
+        // in a loop.
+        win = this.rebuildToolbarForShow({
+          reason: `presentation:${report.reason}`,
+          position,
+          width,
+          payload
+        })
         this.toolbarPresentationReport = { ...report, rebuilt: true }
       }
     }
@@ -464,6 +499,55 @@ class SelectionWindowManager {
     // a failed show keeps it closed, so a surface that never reached the display
     // cannot reintroduce the per-keystroke wakeups.
     this.reportToolbarVisibility(this.probeToolbarVisible(win))
+    return win
+  }
+
+  scheduleToolbarReview(generation, win, { position, width, payload }) {
+    const review = { generation, win, position, width, payload, timer: null }
+    this.pendingToolbarReview = review
+    review.timer = this.setTimer(() => this.handleToolbarReview(review), this.toolbarReviewDelayMs)
+    return review
+  }
+
+  handleToolbarReview(review) {
+    // A fired timer is already gone on a real event loop; a late or cancelled
+    // callback must never act on a newer selection or another window.
+    if (this.pendingToolbarReview !== review) return false
+    this.pendingToolbarReview = null
+    if (review.generation !== this.toolbarShowGeneration) return false
+    if (review.win !== this.toolbarWindow) return false
+
+    const { win, position, width, payload } = review
+    const report = this.inspectToolbarPresentation(win, { width, height: this.toolbarHeight })
+    let shown = win
+    if (report.ok) {
+      this.toolbarPresentationReport = { ...report, reviewed: true }
+    } else {
+      this.logPresentationFailure(report)
+      this.toolbarPresentationReport = { ...report, reviewed: true }
+      // Persistent failure: one rebuild, still bounded by the existing cooldown.
+      // A failure discovered late (window gone or renderer crashed) uses the
+      // same recovery path the immediate check used to take.
+      if (this.canRebuildToolbar()) {
+        shown = this.rebuildToolbarForShow({
+          reason: `presentation:${report.reason}`,
+          position,
+          width,
+          payload
+        })
+        this.toolbarPresentationReport = { ...report, reviewed: true, rebuilt: true }
+      }
+    }
+    this.reportToolbarVisibility(this.probeToolbarVisible(shown))
+    return true
+  }
+
+  rebuildToolbarForShow({ reason, position, width, payload }) {
+    const win = this.rebuildToolbarWindow(reason)
+    this.toolbarReclaimer.disarm('show')
+    this.applyToolbarGeometry(win, position, width)
+    win.showInactive()
+    this.queueToolbarSelection(win, payload)
     return win
   }
 
@@ -525,8 +609,8 @@ class SelectionWindowManager {
     } catch {
       report.actualSize = null
     }
-    // T-004: requested width/height are CONTENT dimensions. On a mixed-DPI
-    // transparent toolbar Windows may add a small non-client frame, so
+    // T-004 review: the requested width/height are CONTENT dimensions. On a
+    // mixed-DPI transparent toolbar Windows may add a small non-client frame, so
     // getSize() can be 445x46 while the visible content is the requested 444x40.
     // Compare the content size first; a fake/stale window without it keeps the
     // old outer-size check. A real content mismatch, invisibility or renderer
@@ -593,6 +677,7 @@ class SelectionWindowManager {
    * rebuilt window still belongs at the last anchor.
    */
   recycleToolbarWindow(reason = 'recycle') {
+    this.cancelPendingToolbarReview()
     const win = this.toolbarWindow
     this.toolbarReclaimer.disarm(reason)
     this.toolbarWindow = null
@@ -630,6 +715,7 @@ class SelectionWindowManager {
   }
 
   hideToolbar() {
+    this.cancelPendingToolbarReview()
     const win = this.toolbarWindow
     const healthy = this.isWindowHealthy(win)
     // F02: typing and scrolling used to reach this method per event and hide an

@@ -30,6 +30,9 @@ class FakeWindow extends EventEmitter {
     this.size = [options.width, options.height]
     this.position = [0, 0]
     this.loadError = null
+    this.boundsCalls = 0
+    this.sizeCalls = 0
+    this.positionCalls = 0
   }
 
   isDestroyed() { return this.destroyed }
@@ -46,9 +49,20 @@ class FakeWindow extends EventEmitter {
     this.webContents.destroyed = true
     this.emit('closed')
   }
-  setSize(width, height) { this.size = [width, height] }
+  setBounds(bounds) {
+    this.boundsCalls += 1
+    this.position = [bounds.x, bounds.y]
+    this.size = [bounds.width, bounds.height]
+  }
+  setSize(width, height) {
+    this.sizeCalls += 1
+    this.size = [width, height]
+  }
   getSize() { return this.size }
-  setPosition(x, y) { this.position = [x, y] }
+  setPosition(x, y) {
+    this.positionCalls += 1
+    this.position = [x, y]
+  }
   showInactive() { this.visible = true }
   hide() { this.visible = false }
   getBounds() { return { x: this.position[0], y: this.position[1], width: this.size[0], height: this.size[1] } }
@@ -84,6 +98,7 @@ function createHarness(overrides = {}) {
     actionMinWidth: 320,
     actionMinHeight: 240,
     sizeSaveDelayMs: 180,
+    toolbarReviewDelayMs: 25,
     onActionWindowClosed: (win, details) => closedActions.push([win, details]),
     onActionWindowBlur: (win) => blurredActions.push(win),
     log: (...args) => logs.push(args),
@@ -106,6 +121,131 @@ function createHarness(overrides = {}) {
     setSettings: (value) => { settings = value }
   }
 }
+
+const TOOLBAR_REVIEW_DELAY_MS = 25
+
+function reviewTimerEntry(timers) {
+  const entry = [...timers.entries()].find(([, timer]) => timer.delay === TOOLBAR_REVIEW_DELAY_MS)
+  assert.ok(entry, `expected a ${TOOLBAR_REVIEW_DELAY_MS}ms toolbar review timer`)
+  return entry
+}
+
+// A fired timer no longer exists on a real event loop; the fake map keeps it, so
+// remove it before invoking to keep "is the review still pending?" assertions honest.
+function takeReviewTimer(timers) {
+  const entry = reviewTimerEntry(timers)
+  timers.delete(entry[0])
+  return entry[1]
+}
+
+function fireReviewTimer(timers) {
+  takeReviewTimer(timers).callback()
+}
+
+function showMismatchedSelection(manager, { text = 'alpha', width = 444 } = {}) {
+  const win = manager.createToolbarWindow()
+  // The mixed-DPI first-show symptom: a stale native size is read right after
+  // showInactive(), before the target display has settled.
+  win.getSize = () => [445, 46]
+  manager.showToolbarSelection({ text, actions: [], position: { x: 100, y: 200 }, width })
+  return win
+}
+
+test('presentation: the mixed-DPI outer-frame delta is ignored when content size matches', () => {
+  const { manager, windows, timers } = createHarness()
+  const toolbar = manager.createToolbarWindow()
+  // Real p02/p03 readings: requested content 444x40, native outer 445x46/445x45.
+  // The transparent frameless window's content still matches the request, so this
+  // must not rebuild or schedule a review.
+  toolbar.getSize = () => [445, 46]
+  toolbar.getContentSize = () => [444, 40]
+  manager.showToolbarSelection({ text: 'frame', actions: [], position: { x: 100, y: 200 }, width: 444 })
+  const report = manager.getToolbarPresentationReport()
+  assert.deepEqual(report.actualSize, [445, 46])
+  assert.deepEqual(report.contentSize, [444, 40])
+  assert.equal(report.ok, true)
+  assert.equal(report.reason, '')
+  assert.equal(report.rebuilt, false)
+  assert.equal(windows.length, 1)
+  assert.equal(timers.size, 0)
+})
+
+test('T-004 cold: the transparent content 444x45 is accepted as a presented toolbar', () => {
+  const { manager, windows, timers } = createHarness()
+  const toolbar = manager.createToolbarWindow()
+  toolbar.getSize = () => [445, 45]
+  toolbar.getContentSize = () => [444, 45]
+  manager.showToolbarSelection({ text: 'cold-5dip', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  const report = manager.getToolbarPresentationReport()
+  assert.equal(report.ok, true)
+  assert.deepEqual(report.contentSize, [444, 45])
+  assert.equal(report.rebuilt, false)
+  assert.equal(windows.length, 1)
+  assert.equal(timers.size, 0)
+})
+
+test('T-004 warm: the known 444x45 transparent content remains accepted after a success', () => {
+  const { manager, windows, timers } = createHarness()
+  const toolbar = manager.createToolbarWindow()
+  manager.showToolbarSelection({ text: 'warm-1', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  assert.equal(manager.getToolbarPresentationReport().ok, true)
+
+  toolbar.getSize = () => [445, 45]
+  toolbar.getContentSize = () => [444, 45]
+  manager.showToolbarSelection({ text: 'warm-5', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  const report = manager.getToolbarPresentationReport()
+  assert.equal(report.ok, true)
+  assert.equal(report.rebuilt, false)
+  assert.equal(windows.length, 1)
+  assert.equal(timers.size, 0)
+})
+
+test('T-004 warm: a persistent content shrink is reviewed and rebuilt', () => {
+  const { manager, windows, timers } = createHarness()
+  const toolbar = manager.createToolbarWindow()
+  manager.showToolbarSelection({ text: 'warm-ok', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  assert.equal(manager.getToolbarPresentationReport().ok, true)
+
+  // Shrunk well below the two-button content; endpoints cannot be usable. This
+  // must not inherit the proven-window acceptance.
+  toolbar.getSize = () => [300, 20]
+  toolbar.getContentSize = () => [300, 20]
+  manager.showToolbarSelection({ text: 'warm-shrunk', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  assert.equal(manager.getToolbarPresentationReport().reason, 'size-mismatch')
+  assert.equal(manager.getToolbarPresentationReport().rebuilt, false)
+  fireReviewTimer(timers)
+  assert.equal(manager.getToolbarPresentationReport().rebuilt, true)
+  assert.equal(windows.length, 2)
+})
+
+test('T-004 warm: a genuinely invisible window still rebuilds', () => {
+  const { manager, windows } = createHarness()
+  const toolbar = manager.createToolbarWindow()
+  manager.showToolbarSelection({ text: 'warm-ok', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  toolbar.getSize = () => [445, 45]
+  toolbar.getContentSize = () => [444, 45]
+  toolbar.visible = false
+  toolbar.showInactive = () => {}
+  manager.showToolbarSelection({ text: 'warm-hidden', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  assert.equal(manager.getToolbarPresentationReport().reason, 'not-visible')
+  assert.equal(manager.getToolbarPresentationReport().rebuilt, true)
+  assert.equal(windows.length, 2)
+})
+
+test('presentation: a matching outer frame cannot hide a real content mismatch', () => {
+  const { manager, timers } = createHarness()
+  const toolbar = manager.createToolbarWindow()
+  toolbar.getSize = () => [444, 40]
+  toolbar.getContentSize = () => [445, 46]
+  manager.showToolbarSelection({ text: 'bad-content', actions: [], position: { x: 100, y: 200 }, width: 444 })
+  const report = manager.getToolbarPresentationReport()
+  assert.deepEqual(report.actualSize, [444, 40])
+  assert.deepEqual(report.contentSize, [445, 46])
+  assert.equal(report.ok, false)
+  assert.equal(report.reason, 'size-mismatch')
+  assert.equal(report.rebuilt, false)
+  assert.equal(timers.size, 1)
+})
 
 test('toolbar lifecycle is reused and selection state drives action placement', () => {
   const { manager, windows } = createHarness()
@@ -133,6 +273,9 @@ test('toolbar lifecycle is reused and selection state drives action placement', 
   })
   assert.deepEqual(toolbar.size, [260, 40])
   assert.deepEqual(toolbar.position, [900, 700])
+  assert.equal(toolbar.boundsCalls, 1, 'position and size are applied in one native call')
+  assert.equal(toolbar.sizeCalls, 0, 'the old setSize-then-setPosition transition is gone')
+  assert.equal(toolbar.positionCalls, 0)
   assert.equal(toolbar.visible, true)
   assert.equal(toolbar.webContents.messages.at(-1)[0], 'selection:text')
 
@@ -376,19 +519,27 @@ test('the warmed toolbar is reclaimed once hidden, even with repeated hide signa
   assert.notEqual(manager.showToolbarSelection(selection), warmed)
 })
 
-test('a toolbar window whose native size stopped following setSize is rebuilt once', () => {
+test('a toolbar window whose native size never follows setBounds is rebuilt once after the review', () => {
   const now = { value: 1000 }
-  const { manager, windows, logs } = createHarness({ now: () => now.value })
+  const { manager, windows, logs, timers } = createHarness({ now: () => now.value })
   const first = manager.createToolbarWindow()
   // The 2026-10-07 failure mode: the window stayed at 508x102 although every
   // show asked for 444x40.
+  first.setBounds = () => {}
   first.setSize = () => {}
 
   manager.showToolbarSelection({ text: 'x', actions: [], position: { x: 10, y: 20 }, width: 444 })
 
+  assert.equal(manager.getToolbarPresentationReport().ok, false)
+  assert.equal(manager.getToolbarPresentationReport().reason, 'size-mismatch')
+  assert.equal(manager.getToolbarPresentationReport().rebuilt, false)
+  assert.equal(windows.length, 1, 'a transient mismatch is not rebuilt before the review')
+  fireReviewTimer(timers)
+
   const report = manager.getToolbarPresentationReport()
   assert.equal(report.ok, false)
   assert.equal(report.reason, 'size-mismatch')
+  assert.equal(report.reviewed, true)
   assert.equal(report.rebuilt, true)
   assert.equal(report.requestedSize[0], 444)
   assert.equal(first.destroyed, true, 'the window that cannot be sized is dropped')
@@ -401,25 +552,31 @@ test('a toolbar window whose native size stopped following setSize is rebuilt on
 
 test('the rebuild cooldown stops a second rebuild for the next selection', () => {
   const now = { value: 5000 }
-  const { manager, windows } = createHarness({ now: () => now.value })
+  const { manager, windows, timers } = createHarness({ now: () => now.value })
   const first = manager.createToolbarWindow()
+  first.setBounds = () => {}
   first.setSize = () => {}
   manager.showToolbarSelection({ text: 'x', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  fireReviewTimer(timers)
   assert.equal(windows.length, 2)
 
   const second = windows.at(-1).win
-  // The real failure mode: the window is stuck at a native size setSize can no
-  // longer change.
+  // The real failure mode: the window is stuck at a native size that the
+  // geometry setters can no longer change.
   second.size = [508, 102]
+  second.setBounds = () => {}
   second.setSize = () => {}
   now.value += 1000
   manager.showToolbarSelection({ text: 'y', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  fireReviewTimer(timers)
   assert.equal(windows.length, 2, 'inside the cooldown the failure is only reported')
   assert.equal(manager.getToolbarPresentationReport().ok, false)
+  assert.equal(manager.getToolbarPresentationReport().reviewed, true)
   assert.equal(manager.getToolbarPresentationReport().rebuilt, false)
 
   now.value += 10000
   manager.showToolbarSelection({ text: 'z', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  fireReviewTimer(timers)
   assert.equal(windows.length, 3, 'past the cooldown the window is replaced')
 })
 
@@ -446,6 +603,145 @@ test('a signal the manager cannot read is not treated as a failure', () => {
   assert.equal(manager.getToolbarPresentationReport().ok, true)
   assert.equal(manager.getToolbarPresentationReport().actualSize, null)
   assert.equal(windows.length, 1, 'no rebuild without proof of failure')
+})
+
+// --- T-004 mixed-DPI first show: one delayed review, no immediate rebuild ----
+
+test('a mixed-DPI first show that settles during the review is not rebuilt', () => {
+  const { manager, windows, timers } = createHarness()
+  const toolbar = manager.createToolbarWindow()
+  // The T-003 symptom: the first read after showInactive() reports a stale
+  // native size (445x46) although 444x40 was just requested.
+  toolbar.getSize = () => [445, 46]
+
+  manager.showToolbarSelection({
+    text: 'alpha',
+    actions: [{ id: 'copy', label: '复制' }],
+    position: { x: 100, y: 200 },
+    width: 444
+  })
+
+  assert.equal(manager.getToolbarPresentationReport().ok, false)
+  assert.equal(manager.getToolbarPresentationReport().reason, 'size-mismatch')
+  assert.equal(manager.getToolbarPresentationReport().rebuilt, false)
+  assert.equal(windows.length, 1, 'the transient mismatch has not caused a rebuild')
+  assert.equal(reviewTimerEntry(timers)[1].delay, TOOLBAR_REVIEW_DELAY_MS)
+  assert.equal(toolbar.boundsCalls, 1, 'the show applied position and size once')
+  assert.equal(toolbar.sizeCalls, 0)
+  assert.equal(toolbar.positionCalls, 0)
+  assert.equal(toolbar.visible, true)
+  assert.equal(toolbar._pendingToolbarSelection.text, 'alpha')
+
+  // The display layout has settled by the review.
+  toolbar.getSize = () => [444, 40]
+  fireReviewTimer(timers)
+
+  const report = manager.getToolbarPresentationReport()
+  assert.equal(report.ok, true)
+  assert.equal(report.reviewed, true)
+  assert.equal(report.rebuilt, false)
+  assert.deepEqual(report.actualSize, [444, 40])
+  assert.equal(windows.length, 1, 'a settled size never rebuilds')
+  assert.equal(manager.getToolbarWindow(), toolbar)
+  assert.equal(toolbar.visible, true)
+  assert.equal(toolbar._pendingToolbarSelection.text, 'alpha')
+  assert.equal([...timers.values()].filter((timer) => timer.delay === TOOLBAR_REVIEW_DELAY_MS).length, 0,
+    'the review is one-shot, not a poll loop')
+})
+
+test('a renderer crash discovered by the review still follows the recovery path', () => {
+  const { manager, windows, timers } = createHarness()
+  const first = showMismatchedSelection(manager)
+  first.webContents.crashed = true
+
+  fireReviewTimer(timers)
+
+  const report = manager.getToolbarPresentationReport()
+  assert.equal(report.ok, false)
+  assert.equal(report.reason, 'renderer-crashed')
+  assert.equal(report.reviewed, true)
+  assert.equal(report.rebuilt, true)
+  assert.equal(first.destroyed, true)
+  assert.equal(windows.length, 2)
+  assert.equal(windows.at(-1).win.visible, true)
+  assert.equal(windows.at(-1).win._pendingToolbarSelection.text, 'alpha')
+})
+
+test('a newer selection supersedes the pending review of an older one', () => {
+  const { manager, windows, timers } = createHarness()
+  const toolbar = manager.createToolbarWindow()
+  toolbar.getSize = () => [445, 46]
+  manager.showToolbarSelection({ text: 'A', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  const [aTimerId, aTimer] = reviewTimerEntry(timers)
+
+  // B arrives before A's review. Its own show must cancel A's timer; the stale
+  // callback is then invoked anyway to prove it is inert.
+  toolbar.getSize = () => [444, 40]
+  manager.showToolbarSelection({ text: 'B', actions: [], position: { x: 30, y: 40 }, width: 444 })
+  assert.equal(timers.has(aTimerId), false, 'the newer show cleared the older review timer')
+  aTimer.callback()
+
+  assert.equal(windows.length, 1, 'the stale review cannot rebuild')
+  assert.equal(manager.getToolbarWindow(), toolbar)
+  assert.equal(toolbar.destroyed, false)
+  assert.equal(toolbar._pendingToolbarSelection.text, 'B', 'the stale review cannot restore A')
+  assert.deepEqual(toolbar.position, [30, 40])
+  assert.equal(manager.getToolbarPresentationReport().ok, true, 'B is the report that survives')
+})
+
+test('a stale review cannot act on a replacement window or its payload', () => {
+  const { manager, windows, timers } = createHarness()
+  const first = showMismatchedSelection(manager, { text: 'A' })
+  const aTimer = takeReviewTimer(timers)
+
+  manager.recycleToolbarWindow('display-metrics-changed')
+  assert.equal(first.destroyed, true)
+  const second = manager.createToolbarWindow()
+  second.getSize = () => [445, 46]
+  manager.showToolbarSelection({ text: 'B', actions: [], position: { x: 50, y: 60 }, width: 444 })
+  const bTimer = takeReviewTimer(timers)
+
+  aTimer.callback()
+  assert.equal(windows.length, 2, 'the stale review did not create or destroy a window')
+  assert.equal(manager.getToolbarWindow(), second)
+  assert.equal(second.destroyed, false)
+  assert.equal(second._pendingToolbarSelection.text, 'B')
+
+  second.getSize = () => [444, 40]
+  bTimer.callback()
+  assert.equal(manager.getToolbarPresentationReport().ok, true)
+  assert.equal(manager.getToolbarPresentationReport().reviewed, true)
+  assert.equal(windows.length, 2)
+  assert.deepEqual(second.position, [50, 60])
+})
+
+test('hide and every recycle path cancel a pending review, and late callbacks are inert', () => {
+  {
+    const { manager, windows, timers } = createHarness()
+    const toolbar = showMismatchedSelection(manager)
+    const [timerId, timer] = reviewTimerEntry(timers)
+
+    manager.hideToolbar()
+    assert.equal(timers.has(timerId), false, 'hide cancels the review')
+    timer.callback()
+    assert.equal(windows.length, 1)
+    assert.equal(toolbar.destroyed, false)
+    assert.equal(toolbar.visible, false, 'a late review cannot show a hidden toolbar')
+  }
+
+  // Display metrics, the toolbar-disabled path and quit all funnel into
+  // recycleToolbarWindow(); game mode funnels into hideToolbar() (covered above).
+  for (const reason of ['display-metrics-changed', 'toolbar-disabled', 'dispose']) {
+    const { manager, windows, timers } = createHarness()
+    showMismatchedSelection(manager)
+    const [timerId, timer] = reviewTimerEntry(timers)
+
+    assert.equal(manager.recycleToolbarWindow(reason), true)
+    assert.equal(timers.has(timerId), false, `${reason} cancels the review`)
+    timer.callback()
+    assert.equal(windows.length, 1, `${reason}: a late review cannot create a window`)
+    assert.equal(manager.getToolbarWindow(), null)
+  }
 })
 
 // --- M2/W7 idle reclaim of the unpinned action window -----------------------
