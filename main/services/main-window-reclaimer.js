@@ -24,6 +24,13 @@
 // timeout (same five minutes, every predicate re-checked). There is still no
 // polling and no automatic retry: a re-armed fire that is busy again is a new miss
 // that waits for the next recording generation.
+//
+// T-003 (2026-12-07 resource pass): the other busy sources have no notification of
+// their own - a capture editor, a long capture and a data-root migration simply
+// clear their flag. main.js now sends the same kind of hint (`notifyWorkIdle`)
+// whenever a window closes, deferred one tick so the owning domain has cleared its
+// flag. Without it those misses were permanent, and a hidden main window could keep
+// its renderer (45-52 MiB) for the whole session.
 const { createIdleReclaimer } = require('./idle-reclaimer')
 const { createLeaseTracker } = require('./window-leases')
 
@@ -137,6 +144,57 @@ function createMainWindowReclaimer({
     const win = getWindow()
     missedBusy = { window: win || null, at: now() }
     log('main-window-reclaim-missed-busy', { at: missedBusy.at })
+  }
+
+  // A `main-busy` miss is the one skip that is expected to clear without a new
+  // hide: a capture editor closes, a long capture finishes, a recording settles, a
+  // data-root migration ends. Two things bring the timer back - the recording
+  // notification below (T-002) and a generic work-idle notification (T-003) that
+  // main.js sends when a window closes. Without one of them the window used to stay
+  // alive for the rest of the session (measured: still present at 30 minutes).
+  // Neither is a poll loop: no timer is created unless a fire was already skipped
+  // for `main-busy`, and every predicate is re-checked before arming.
+  function notifyWorkIdle({ source = 'work', reason } = {}) {
+    if (idle.isDisposed()) return false
+    // An armed timer means nothing was missed: never reset or duplicate it.
+    if (idle.isArmed()) {
+      log('main-window-work-idle-armed', { source })
+      return false
+    }
+    if (!missedBusy) {
+      log('main-window-work-idle-no-miss', { source })
+      return false
+    }
+    const win = getWindow()
+    if (!win || win !== missedBusy.window) {
+      missedBusy = null
+      log('main-window-work-idle-window-changed', { source })
+      return false
+    }
+    if (typeof win.isDestroyed === 'function' && win.isDestroyed()) {
+      missedBusy = null
+      log('main-window-work-idle-window-destroyed', { source })
+      return false
+    }
+    const decision = evaluate()
+    if (!decision.reclaim) {
+      // Keep the miss: a later window close may find the busy source gone.
+      log('main-window-work-idle-deferred', { source, reason: decision.reason })
+      return false
+    }
+    missedBusy = null
+    const armed = idle.arm()
+    if (!armed) {
+      log('main-window-work-idle-arm-failed', { source })
+      return false
+    }
+    log('main-window-reclaim-rescheduled', {
+      source: String(source || 'work'),
+      reason: String(reason || 'work-idle'),
+      route: decision.route,
+      timeoutMs: idle.getTimeoutMs()
+    })
+    return true
   }
 
   // Recording-ended path (T-002). Every check is deliberately identical to the
@@ -311,6 +369,7 @@ function createMainWindowReclaimer({
     resolveInitialRoute,
     peekPendingRoute: () => pendingRoute,
     notifyRecordingEnded,
+    notifyWorkIdle,
     dispose() {
       missedBusy = null
       idle.dispose()
@@ -324,14 +383,20 @@ function createMainWindowReclaimer({
 // the reclaimer and the renderer-report IPC together. main.js is at a hard line
 // ceiling, so this hides every line of the wiring behind a single require + one
 // const; the pieces above stay separately unit-testable.
-function createMainWindowReclaim({ ipcMain, getWindow, timeoutMs = DEFAULT_TIMEOUT_MS, isBusy, log = () => {} } = {}) {
+function createMainWindowReclaim({ ipcMain, app = null, getWindow, timeoutMs = DEFAULT_TIMEOUT_MS, isBusy, log = () => {} } = {}) {
   // Required lazily: main/ipc/window-reclaim-ipc.js requires this module for
   // RENDERER_ROUTES, and a top-level require here would be a load-time cycle.
   const { registerWindowReclaimIpc } = require('../ipc/window-reclaim-ipc')
+  const { installMainWindowHints } = require('./main-window-hints')
   const state = createRendererWindowState()
   const leases = createLeaseTracker({ log })
   const reclaimer = createMainWindowReclaimer({ timeoutMs, getWindow, state, leases, isBusy, log })
   const ipc = registerWindowReclaimIpc({ ipcMain, state, getMainWindow: getWindow, log })
+  // T-003: hide-arms-reclaim and the window-close work-idle hint live in their own
+  // module so main.js stays under its line ceiling.
+  const hints = app
+    ? installMainWindowHints({ app, getMainWindow: getWindow, arm: reclaimer.arm, notify: reclaimer.notifyWorkIdle, log })
+    : null
   return {
     arm: reclaimer.arm,
     disarm: reclaimer.disarm,
@@ -339,7 +404,11 @@ function createMainWindowReclaim({ ipcMain, getWindow, timeoutMs = DEFAULT_TIMEO
     getState: reclaimer.getState,
     acquireLease: reclaimer.acquireLease,
     notifyRecordingEnded: (payload) => reclaimer.notifyRecordingEnded(payload),
-    dispose: reclaimer.dispose,
+    notifyWorkIdle: (payload) => reclaimer.notifyWorkIdle(payload),
+    dispose() {
+      if (typeof hints === 'function') hints()
+      reclaimer.dispose()
+    },
     reclaimer,
     ipc
   }

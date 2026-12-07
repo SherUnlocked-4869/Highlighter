@@ -88,6 +88,21 @@ test('stops the OCR sidecar after the idle timeout', async () => {
   assert.equal(stopCount, 1)
 })
 
+test('the idle stop drops cached OCR results but keeps the model digest memo', async () => {
+  const service = createService()
+  let stopCount = 0
+  service.stop = () => { stopCount += 1 }
+  service.resultCache.set('digest', { text: 'private' })
+  service.validatedModelHashes.set('model-path', 'sha256:abc')
+
+  service.scheduleIdleStop()
+  await delay(30)
+
+  assert.equal(stopCount, 1)
+  assert.equal(service.resultCache.size, 0, 'no OCR text survives the stopped sidecar')
+  assert.equal(service.validatedModelHashes.size, 1, 'revalidation would cost another model hashing pass')
+})
+
 test('rescheduling idle cleanup replaces the previous timer', async () => {
   const service = createService(100)
   let stopCount = 0

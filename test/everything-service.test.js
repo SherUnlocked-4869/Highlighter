@@ -130,6 +130,13 @@ test('starts the sidecar once and shares the startup promise', async () => {
   assert.equal(service.ready, true)
 })
 
+test('shutting the sidecar down drops cached query results', () => {
+  const { service } = createService()
+  service.resultCache.set('{"search":"report"}', { total: 1, items: [{ name: 'report', fullPath: 'C:\\report' }] })
+  service.shutdownSidecar()
+  assert.equal(service.resultCache.size, 0, 'a stopped sidecar keeps no query rows in memory')
+})
+
 test('runs queries through the sidecar, normalizes parameters, and caches results', async () => {
   let queryCount = 0
   const { service, child } = createService({}, {

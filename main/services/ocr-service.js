@@ -518,6 +518,12 @@ class OcrService {
         this.scheduleIdleStop()
         return
       }
+      // The idle stop is the one moment the sidecar's memory is pointless: the
+      // dedup cache only saves a re-run on the same bitmap, and the next start
+      // pays a model warm-up either way. Drop it so the stopped state holds no
+      // OCR result text. `validatedModelHashes` stays: re-hashing the models on
+      // every wake-up would add ~576 ms to the first recognition.
+      this.resultCache.clear()
       this.stop()
     }, this.idleTimeoutMs)
     this.idleTimer.unref?.()
