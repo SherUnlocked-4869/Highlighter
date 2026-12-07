@@ -501,10 +501,15 @@ test('P1-02 the low-level keyboard hook never runs UIA, it only snapshots cheap 
   assert.ok(safeCheckAt >= 0 && payloadAt > safeCheckAt, 'the focus gate precedes payload construction')
 })
 
+// A Windows Git checkout may materialise keyboard_focus.h with CRLF even though the repository
+// stores LF, so the enum-order contract is pinned by member names and order, not by the checkout's
+// line endings. The CRLF fixture in the focused test below is derived from the real header.
+const FOCUS_CLASS_ENUM_ORDER = /Safe,\r?\n    Password,\r?\n    TextInput,\r?\n    ImeComposition,\r?\n    Unknown/
+
 test('P1-02 the classifier is bounded IUIAutomation2 and every failure fails closed', () => {
   const header = fs.readFileSync(FOCUS_HEADER_PATH, 'utf8')
   assert.match(header, /enum class KeyboardFocusClass/)
-  assert.match(header, /Safe,\n    Password,\n    TextInput,\n    ImeComposition,\n    Unknown/)
+  assert.match(header, FOCUS_CLASS_ENUM_ORDER)
   assert.match(header, /KeyboardFocusDecision ClassifyKeyboardFocus\(const KeyboardFocusEvidence &evidence\)/)
   assert.match(header, /CaptureKeyboardFocusSnapshot\(\)/)
   // Pure policy: the header must not create OS/UIA state. Only the executable text is checked:
@@ -589,6 +594,44 @@ test('P1-02 the classifier is bounded IUIAutomation2 and every failure fails clo
   const binding = read('vendor/selection-hook/binding.gyp')
   assert.match(binding, /src\/windows\/core\/keyboard_focus\.cc/)
   assert.match(binding, /imm32\.lib/)
+})
+
+// Reads the enum members from the production header and normalises only the line endings, so the
+// focused ordering test stays anchored to the real source instead of a hand-written copy.
+function readFocusClassEnumMembers() {
+  const header = fs.readFileSync(FOCUS_HEADER_PATH, 'utf8').replace(/\r\n/g, '\n')
+  const block = header.match(/enum class KeyboardFocusClass\s*\{([\s\S]*?)\};/)
+  assert.ok(block, 'keyboard_focus.h must declare enum class KeyboardFocusClass')
+  return block[1]
+    .split(',')
+    .map((member) => member.trim())
+    .filter((member) => member.length > 0)
+}
+
+function focusClassEnumText(members, eol) {
+  const body = members
+    .map((member, index) => `    ${member}${index === members.length - 1 ? '' : ','}`)
+    .join(eol)
+  return `enum class KeyboardFocusClass${eol}{${eol}${body}${eol}};`
+}
+
+test('P1-02 the focus class order assertion accepts LF and CRLF and rejects a swapped order', () => {
+  const members = readFocusClassEnumMembers()
+  assert.deepEqual(members, ['Safe', 'Password', 'TextInput', 'ImeComposition', 'Unknown'])
+
+  const lf = focusClassEnumText(members, '\n')
+  const crlf = focusClassEnumText(members, '\r\n')
+  assert.match(lf, FOCUS_CLASS_ENUM_ORDER)
+  assert.match(crlf, FOCUS_CLASS_ENUM_ORDER)
+
+  const swapped = members.slice()
+  const passwordAt = swapped.indexOf('Password')
+  const textInputAt = swapped.indexOf('TextInput')
+  assert.ok(passwordAt >= 0 && textInputAt >= 0, 'the header must declare Password and TextInput')
+  swapped[passwordAt] = 'TextInput'
+  swapped[textInputAt] = 'Password'
+  assert.doesNotMatch(focusClassEnumText(swapped, '\n'), FOCUS_CLASS_ENUM_ORDER)
+  assert.doesNotMatch(focusClassEnumText(swapped, '\r\n'), FOCUS_CLASS_ENUM_ORDER)
 })
 
 test('P1-03 source contract: failed pattern/handle queries are tri-state and fail closed', () => {
