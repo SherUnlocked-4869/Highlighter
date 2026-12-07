@@ -15,6 +15,15 @@
 //   - a held lease or a main-process busy signal (data-root migration) always
 //     wins: the timer fire is skipped, not retried. The caller re-arms on the next
 //     hide, and the reclaimer re-checks every predicate when it fires.
+//
+// T-002 (docs/plans/2026-12-06-highlighter-optimization-roadmap.md §4.1): one busy
+// signal is *expected* to clear without a new hide - a recording ends. When a fire
+// is skipped because `isBusy()` was true, the reclaimer remembers that miss
+// (window + time). The record domain calls `notifyRecordingEnded({ generation,
+// reason })` once its cleanup settled, and only that notification re-arms ONE new
+// timeout (same five minutes, every predicate re-checked). There is still no
+// polling and no automatic retry: a re-armed fire that is busy again is a new miss
+// that waits for the next recording generation.
 const { createIdleReclaimer } = require('./idle-reclaimer')
 const { createLeaseTracker } = require('./window-leases')
 
@@ -103,7 +112,7 @@ function createMainWindowReclaimer({
   onReclaim,
   setTimer,
   clearTimer,
-  now,
+  now = () => Date.now(),
   log = () => {}
 } = {}) {
   if (typeof getWindow !== 'function') throw new TypeError('A main window reclaimer requires getWindow')
@@ -114,6 +123,89 @@ function createMainWindowReclaimer({
   // consumed exactly once by createMainWindow(). A second open must not keep
   // replaying a route the user already left.
   let pendingRoute = null
+
+  // T-002: the busy fire that was skipped, bound to the exact window object that
+  // was hidden. `notifyRecordingEnded()` only re-arms while this is still the
+  // current window (a replaced/rebuilt window must never inherit it).
+  let missedBusy = null
+  // The highest recording generation the reclaimer has seen. A generation is
+  // scheduled at most once and a late notification from an older take is stale.
+  let seenRecordingGeneration = 0
+
+  function rememberBusyMiss(decision) {
+    if (decision?.reason !== 'main-busy') return
+    const win = getWindow()
+    missedBusy = { window: win || null, at: now() }
+    log('main-window-reclaim-missed-busy', { at: missedBusy.at })
+  }
+
+  // Recording-ended path (T-002). Every check is deliberately identical to the
+  // timer's own predicate: a notification may only bring the timer back, never
+  // destroy anything itself.
+  function notifyRecordingEnded({ generation, latestGeneration, reason } = {}) {
+    if (idle.isDisposed()) return false
+    const gen = generation
+    if (typeof gen !== 'number' || !Number.isInteger(gen) || gen <= 0) {
+      log('main-window-recording-ended-invalid', { generation: String(generation) })
+      return false
+    }
+    if (gen <= seenRecordingGeneration) {
+      log('main-window-recording-ended-stale', { generation: gen, seenGeneration: seenRecordingGeneration })
+      return false
+    }
+    // T-002 revision (PR #6 review): a newer take was published after this notification's take.
+    // Its cleanup may still be in flight, so the old take must not arm. Reject BEFORE touching the
+    // seen generation: the newer take's own notification is still the one that may schedule.
+    const latest = latestGeneration === undefined ? gen : latestGeneration
+    if (typeof latest === 'number' && Number.isInteger(latest) && latest > gen) {
+      log('main-window-recording-ended-outdated', { generation: gen, latestGeneration: latest })
+      return false
+    }
+    seenRecordingGeneration = gen
+    // An armed timer means nothing was missed (or the notification already
+    // re-armed): never reset or duplicate the pending fire.
+    if (idle.isArmed()) {
+      log('main-window-recording-ended-armed', { generation: gen })
+      return false
+    }
+    if (!missedBusy) {
+      log('main-window-recording-ended-no-miss', { generation: gen })
+      return false
+    }
+    const win = getWindow()
+    if (!win || win !== missedBusy.window) {
+      // The recorded window is gone/replaced; this miss can never apply again.
+      missedBusy = null
+      log('main-window-recording-ended-window-changed', { generation: gen })
+      return false
+    }
+    if (typeof win.isDestroyed === 'function' && win.isDestroyed()) {
+      missedBusy = null
+      log('main-window-recording-ended-window-destroyed', { generation: gen })
+      return false
+    }
+    // Same predicate as a timer fire. A refusal keeps the miss so a LATER
+    // generation (the next finished recording) can re-evaluate it; the same
+    // generation is never retried.
+    const decision = evaluate()
+    if (!decision.reclaim) {
+      log('main-window-recording-ended-deferred', { generation: gen, reason: decision.reason })
+      return false
+    }
+    missedBusy = null
+    const armed = idle.arm()
+    if (!armed) {
+      log('main-window-recording-ended-arm-failed', { generation: gen })
+      return false
+    }
+    log('main-window-reclaim-rescheduled', {
+      generation: gen,
+      reason: String(reason || 'recording-ended'),
+      route: decision.route,
+      timeoutMs: idle.getTimeoutMs()
+    })
+    return true
+  }
 
   function evaluate() {
     const win = getWindow()
@@ -153,7 +245,11 @@ function createMainWindowReclaimer({
   const idle = createIdleReclaimer({
     name: 'main-window',
     timeoutMs,
-    shouldReclaim: () => evaluate().reclaim === true,
+    shouldReclaim: () => {
+      const decision = evaluate()
+      if (decision.reclaim !== true) rememberBusyMiss(decision)
+      return decision.reclaim === true
+    },
     // The idle reclaimer checked the predicate a moment ago; re-check here so a
     // state report that raced with the timer still wins. The route is recorded
     // BEFORE anything is destroyed - if the destroy throws, the window is still
@@ -161,9 +257,11 @@ function createMainWindowReclaimer({
     onReclaim: ({ idleForMs }) => {
       const decision = evaluate()
       if (!decision.reclaim) {
+        rememberBusyMiss(decision)
         log('main-window-reclaim-aborted', { reason: decision.reason, idleForMs })
         return
       }
+      missedBusy = null
       pendingRoute = RENDERER_ROUTES.includes(decision.route) ? decision.route : null
       log('main-window-route-recorded', { route: pendingRoute, idleForMs })
       const win = getWindow()
@@ -198,7 +296,12 @@ function createMainWindowReclaimer({
 
   return {
     arm: () => idle.arm(),
-    disarm: (reason = 'manual') => idle.disarm(reason),
+    disarm: (reason = 'manual') => {
+      // A reopened window has no pending miss; a late recording notification for
+      // the previous hide must not bring back a timer the user cancelled.
+      missedBusy = null
+      return idle.disarm(reason)
+    },
     isArmed: () => idle.isArmed(),
     isDisposed: () => idle.isDisposed(),
     getTimeoutMs: () => idle.getTimeoutMs(),
@@ -207,7 +310,9 @@ function createMainWindowReclaimer({
     acquireLease: (reason = 'main-window-busy') => leases.acquire(reason),
     resolveInitialRoute,
     peekPendingRoute: () => pendingRoute,
+    notifyRecordingEnded,
     dispose() {
+      missedBusy = null
       idle.dispose()
       leases.dispose()
       state.clear()
@@ -233,6 +338,7 @@ function createMainWindowReclaim({ ipcMain, getWindow, timeoutMs = DEFAULT_TIMEO
     resolveInitialRoute: reclaimer.resolveInitialRoute,
     getState: reclaimer.getState,
     acquireLease: reclaimer.acquireLease,
+    notifyRecordingEnded: (payload) => reclaimer.notifyRecordingEnded(payload),
     dispose: reclaimer.dispose,
     reclaimer,
     ipc
