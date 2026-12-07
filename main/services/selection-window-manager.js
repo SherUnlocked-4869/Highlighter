@@ -641,8 +641,22 @@ class SelectionWindowManager {
     if (report.visible === false) return { ...report, ok: false, reason: 'not-visible' }
     if (report.crashed) return { ...report, ok: false, reason: 'renderer-crashed' }
     const measuredSize = report.contentSize || report.actualSize
-    if (measuredSize
-      && (Math.abs(measuredSize[0] - width) > tolerance || Math.abs(measuredSize[1] - height) > tolerance)) {
+    // The real mixed-DPI toolbar reads contentSize 444x45 for a requested
+    // 444x40: the transparent window's client area carries a 5 DIP native
+    // shadow/minimum while the `.toolbar` element itself is still 40 DIP. That
+    // extra transparent height is not a failed presentation (the window is
+    // visible and WindowFromPoint hits both ends). Accept only this known
+    // content-height extra, only on the content-size signal; width and all other
+    // height differences stay under the old tolerance, and the 2026-10-07
+    // width/height failure still rebuilds.
+    const CONTENT_HEIGHT_ALLOWANCE = 5
+    const widthOk = measuredSize && Math.abs(measuredSize[0] - width) <= tolerance
+    const heightDelta = measuredSize ? measuredSize[1] - height : 0
+    const heightOk = measuredSize && (
+      Math.abs(heightDelta) <= tolerance ||
+      (report.contentSize !== null && heightDelta >= 0 && heightDelta <= CONTENT_HEIGHT_ALLOWANCE)
+    )
+    if (measuredSize && (!widthOk || !heightOk)) {
       return { ...report, ok: false, reason: 'size-mismatch' }
     }
     return report

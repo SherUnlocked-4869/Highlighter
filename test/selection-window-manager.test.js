@@ -170,6 +170,20 @@ test('presentation: the mixed-DPI outer-frame delta is ignored when content size
   assert.equal(timers.size, 0)
 })
 
+test('T-004 cold: the transparent content 444x45 is accepted as a presented toolbar', () => {
+  const { manager, windows, timers } = createHarness()
+  const toolbar = manager.createToolbarWindow()
+  toolbar.getSize = () => [445, 45]
+  toolbar.getContentSize = () => [444, 45]
+  manager.showToolbarSelection({ text: 'cold-5dip', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  const report = manager.getToolbarPresentationReport()
+  assert.equal(report.ok, true)
+  assert.deepEqual(report.contentSize, [444, 45])
+  assert.equal(report.rebuilt, false)
+  assert.equal(windows.length, 1)
+  assert.equal(timers.size, 0)
+})
+
 test('T-004 warm: a previously presented toolbar keeps its HWND on a later size-only mismatch', () => {
   const { manager, windows, timers } = createHarness()
   const toolbar = manager.createToolbarWindow()
@@ -180,8 +194,8 @@ test('T-004 warm: a previously presented toolbar keeps its HWND on a later size-
   // The real 8c68893 negative-Y 5th warm reading: the window is visible and
   // clickable, but a later show reads 445x45 (content 444x45) instead of 444x40.
   // The old deferred review destroyed the clickable HWND 6.8 ms later.
-  toolbar.getSize = () => [445, 45]
-  toolbar.getContentSize = () => [444, 45]
+  toolbar.getSize = () => [445, 46]
+  toolbar.getContentSize = () => [445, 46]
   manager.showToolbarSelection({ text: 'warm-5', actions: [], position: { x: 10, y: 20 }, width: 444 })
   const report = manager.getToolbarPresentationReport()
   assert.equal(report.ok, false)
