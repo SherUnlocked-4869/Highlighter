@@ -113,6 +113,72 @@ against the run list) — if it never has, the test or the CI environment is the
 bug, and it is not a regression from whatever you just changed. Say so plainly
 instead of claiming a green pipeline you cannot demonstrate.
 
-Note also that `git push` to `master` currently bypasses the required "Check and
-test" status check, so a push succeeding proves nothing about the gate.
+## Source-contract assertions read normalised text
+
+`.gitattributes` pins `* text=auto eol=lf`, so every checkout materialises LF and
+the hosted Windows runner no longer hands tests CRLF. Two incidents came from the
+old asymmetry (the runner's system Git config sets `core.autocrlf=true`, the
+repo-local override is `false`, and the tree had no `.gitattributes`):
+
+- `test/record-control-bar.test.js` (fixed 2026-11-06, `a875682`);
+- `test/n03-focus-context-contract.test.js` (fixed 2026-12-07, PR #7) — red on
+  **every** CI run from 2026-11-28 until it merged, because one assertion matched
+  the `KeyboardFocusClass` enum with a literal `\n`.
+
+The per-file fixes were not enough: each new test that reads source and matches
+across a newline reintroduced the same failure. So:
+
+- When an assertion pattern spans a line (`\n`, `\s*\n\s*`, `[^\n]`, a multi-line
+  template), read the file through `test/helpers/source-read.js`'s `readSource()`,
+  never `fs.readFileSync`. Patterns that only match inside one line are unaffected.
+- New source-contract tests inherit both the `.gitattributes` rule and the helper;
+  do not add a local `replace(/\r\n/g, '\n')` clone in a new file.
+
+To prove a checkout is normalised without pushing: convert one of the files the
+test reads to CRLF, run the test file, then `git checkout --` the file. It must
+stay green.
+
+## Environment-sensitive assertions are proven on the runner, not here
+
+The machine this checkout runs on is not the machine the gate runs on: it has a
+GPU-backed renderer, a different font fallback chain and a different display
+scale. Pixel/DPI/font assertions that pass here can be red on every hosted run,
+and two of them have been:
+
+- `test/capture-brush-render.test.js` §6.3 (never green in its first six runs);
+- `test/u02-pin-renderer-runtime.test.js` "full-stop/comma" ink IoU (2026-11-28
+  .. 12-07): the hosted runner reported IoU 0.224 against a 0.6 floor while ink
+  bounds and centroid were inside their 2 CSS px tolerances. On this host the same
+  code gives 1.0 at the probe's 125% scale and **0.535 at 100%** — the threshold
+  was measuring the rasteriser, not the export contract. The floor is gone; the
+  centre/extent/sideways checks (which catch the real 13 px orientation defect)
+  stayed.
+
+So before merging a test that asserts on rendered pixels, fonts, DPI or display
+scale, run it on a branch first (`pull_request` and `workflow_dispatch` both
+trigger `windows-ci.yml`) and look at "Check and test". "It passes locally" is not
+evidence for those assertions — the whole point of this file's earlier section.
+
+## Performance budgets are enforced by the isolated gate only
+
+`npm test` runs ~300 files in parallel and a 4-core runner oversubscribes the CPU;
+the same p95 assertion measures 39-60 ms solo and 165-169 ms under load with no
+source change. `test/usage-query.test.js` therefore records its p95 numbers in the
+parallel suite (`assertBudget` logs a diagnostic) and **enforces** them only when
+`HIGHLIGHTER_PERF_STRICT=1`, which `scripts/run-perf-gate.js` sets. The workflow
+runs that gate as its own serial step. Do not re-tighten the in-suite assertions,
+and do not disable the gate step to make a red run green.
+
+## Do not merge with "Check and test" red
+
+The required status check is now enforced for admins too (`enforce_admins`) and
+master requires a pull request, so a direct `git push` no longer bypasses it. A red
+run means one of three things — a real regression, an environment-dependent
+assertion (previous sections), or a known flake (clipboard lease round). Decide
+which *before* merging; "it was already red" is not one of the three.
+
+The gates after "Run tests" (renderer E2E, coverage, long-capture, dependency
+audit) now run even when a test fails, so one red test no longer hides whether the
+other gates pass. Read the whole job, not just the first red step.
+
 

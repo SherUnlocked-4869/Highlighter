@@ -7,7 +7,9 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const ROOT = path.join(__dirname, '..')
-const usageSource = fs.readFileSync(path.join(ROOT, 'config', 'routes', 'usage.js'), 'utf8')
+// readSource: `usagePeriod = next` / `usageRerenderKeepingDashboard()` is a two-line pattern.
+const { readSource } = require('./helpers/source-read')
+const usageSource = readSource('config/routes/usage.js')
 const shellSource = fs.readFileSync(path.join(ROOT, 'config', 'config.js'), 'utf8')
 const css = fs.readFileSync(path.join(ROOT, 'config', 'config.css'), 'utf8')
 const locales = fs.readFileSync(path.join(ROOT, 'shared', 'locales', 'config.js'), 'utf8')

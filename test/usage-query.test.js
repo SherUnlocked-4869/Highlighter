@@ -13,6 +13,23 @@ const GOLDEN = JSON.parse(
   fs.readFileSync(path.join(__dirname, 'fixtures', 'usage', 'golden', 'queue-rows.json'), 'utf8')
 ).rows
 
+// The p95 budgets measure the query planner, not the host. `npm test` runs ~300 files in
+// parallel (node --test), which can oversubscribe a 4-core runner 10-20x: the same assertion
+// measured 39-60 ms solo and 165-169 ms under load on 2026-11-28 with no source change. The
+// parallel suite therefore records the numbers, and the isolated `scripts/run-perf-gate.js` step
+// (HIGHLIGHTER_PERF_STRICT=1, E01 in .github/workflows/windows-ci.yml) enforces the identical
+// budgets on a quiet machine.
+const STRICT_PERF = process.env.HIGHLIGHTER_PERF_STRICT === '1'
+
+function assertBudget(t, label, value, limit) {
+  const message = `${label} p95 ${value}ms (budget ${limit}ms)`
+  if (STRICT_PERF) {
+    assert.ok(value < limit, message)
+    return
+  }
+  if (!(value < limit)) t.diagnostic(`perf budget exceeded in the parallel suite (recorded, not enforced): ${message}`)
+}
+
 function createHarness(t, { rows = GOLDEN, commit = true, cache = {} } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-usage-query-'))
   const store = openUsageStore({ dbPath: path.join(root, 'usage.db'), now: FIXED_NOW })
@@ -700,15 +717,15 @@ test('query p95 stays inside the 100 ms budget on ~100k synthetic buckets', (t) 
   // source,model pays SQLite's temp b-tree and lands slightly above (~150 ms on
   // this machine) — recorded here as the measured number, with the LRU covering
   // repeat page calls. A covering rollup table is the B6 option if it matters.
-  assert.ok(measured.summary < 100, `summary p95 ${measured.summary}ms`)
+  assertBudget(t, 'summary', measured.summary, 100)
   // Daily scans the 100k rows through the zoned-day fold; keep a load-tolerant
   // guard (observed 60-95 ms) while the measured number stays in the log.
-  assert.ok(measured.daily < 150, `daily p95 ${measured.daily}ms`)
-  assert.ok(measured.heatmap < 100, `heatmap p95 ${measured.heatmap}ms`)
-  assert.ok(measured.breakdown < 300, `breakdown p95 ${measured.breakdown}ms`)
-  assert.ok(measured.summaryCodex < 100, `filtered summary p95 ${measured.summaryCodex}ms`)
-  assert.ok(measured.dailyCodex < 150, `filtered daily p95 ${measured.dailyCodex}ms`)
-  assert.ok(measured.heatmapCodex < 100, `filtered heatmap p95 ${measured.heatmapCodex}ms`)
+  assertBudget(t, 'daily', measured.daily, 150)
+  assertBudget(t, 'heatmap', measured.heatmap, 100)
+  assertBudget(t, 'breakdown', measured.breakdown, 300)
+  assertBudget(t, 'filtered summary', measured.summaryCodex, 100)
+  assertBudget(t, 'filtered daily', measured.dailyCodex, 150)
+  assertBudget(t, 'filtered heatmap', measured.heatmapCodex, 100)
   console.log(`[usage-query perf] rows=${ROWS} insert=${insertMs}ms p95(ms)=${JSON.stringify(measured)}`)
   assert.equal(store.countBuckets(), ROWS)
 })
@@ -796,11 +813,11 @@ test('query heatmap dense 52-week history stays inside the page query budget', (
   const denseStore = fillStore('dense', 1)
   assert.equal(denseStore.countBuckets(), DAYS * SLOTS_PER_DAY * 15)
   const denseCached = measure(denseStore, 'Asia/Shanghai', { cached: true })
-  assert.ok(denseCached.p95 < 100, `dense cached p95 ${denseCached.p95}ms`)
+  assertBudget(t, 'dense cached', denseCached.p95, 100)
   const denseUncached = measure(denseStore, 'Asia/Shanghai')
   // Cold 262k query: the shipped LRU covers page re-renders, and the uncached
   // path is a logged guard (the plan's 100k-scale budget is checked separately).
-  assert.ok(denseUncached.p95 < 400, `dense uncached p95 ${denseUncached.p95}ms`)
+  assertBudget(t, 'dense uncached', denseUncached.p95, 400)
   const richCell = denseUncached.payload.weeks.flat().find((cell) => cell && cell.models)
   assert.ok(richCell, 'dense payload keeps rich model cells')
   assert.equal(richCell.models.length, 8, 'dense cells cap the model list at 8')
@@ -815,13 +832,13 @@ test('query heatmap dense 52-week history stays inside the page query budget', (
   const planStore = fillStore('plan', 3)
   assert.ok(planStore.countBuckets() >= 80000)
   const planUncached = measure(planStore, 'Asia/Shanghai')
-  assert.ok(planUncached.p95 < 120, `plan-scale heatmap p95 ${planUncached.p95}ms`)
+  assertBudget(t, 'plan-scale heatmap', planUncached.p95, 120)
 
   // Sparse history (~5k rows over 52 weeks) folds raw rows and stays far below.
   const sparseStore = fillStore('sparse', 52)
   assert.ok(sparseStore.countBuckets() >= 4000)
   const sparseUncached = measure(sparseStore, 'UTC')
-  assert.ok(sparseUncached.p95 < 60, `sparse heatmap p95 ${sparseUncached.p95}ms`)
+  assertBudget(t, 'sparse heatmap', sparseUncached.p95, 60)
 
   console.log(`[usage-heatmap perf] dense262k cold=${denseUncached.coldMs}ms uncached p50=${denseUncached.p50} p95=${denseUncached.p95} max=${denseUncached.max} cached p95=${denseCached.p95}; plan88k cold=${planUncached.coldMs} p50=${planUncached.p50} p95=${planUncached.p95}; sparse5k cold=${sparseUncached.coldMs} p95=${sparseUncached.p95}`)
 })

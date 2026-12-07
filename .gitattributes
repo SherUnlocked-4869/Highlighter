@@ -1,0 +1,47 @@
+# One normalisation rule for every text file: the repository stores LF and every checkout
+# materialises LF, whatever the clone's core.autocrlf says. Without this, a Windows clone (or the
+# GitHub runner, whose Git config sets core.autocrlf=true) writes CRLF into the worktree and any
+# source-contract assertion that matches multi-line text fails there while passing locally.
+# See "A local pass is not evidence the CI gate will pass" and "Source-contract assertions read
+# normalised text" in AGENTS.md.
+* text=auto eol=lf
+
+# cmd.exe mishandles LF around labels/goto, so native batch files keep CRLF.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Vendored third-party source keeps exactly the bytes it was imported with.
+native/ocr/vendor/** -text
+
+# Binary assets: never convert, never diff as text.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.bmp binary
+*.ico binary
+*.icns binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.eot binary
+*.exe binary
+*.dll binary
+*.node binary
+*.lib binary
+*.pdb binary
+*.zip binary
+*.7z binary
+*.gz binary
+*.pdf binary
+*.wav binary
+*.mp3 binary
+*.mp4 binary
+*.webm binary
+*.wasm binary
+*.db binary
+*.sqlite binary
+*.asar binary
+*.onnx binary

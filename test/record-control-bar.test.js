@@ -20,11 +20,10 @@ const {
 
 const root = path.join(__dirname, '..')
 // Normalise line endings: these contract tests match exact source text, including
-// the '\n' inside multi-line patterns. This checkout has core.autocrlf=true and no
-// .gitattributes, so a fresh Windows CI checkout hands over CRLF and those patterns
-// silently stop matching - which is how the two assertions below stayed red on CI
-// after the R5 commit without ever failing locally.
-const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/g, '\n')
+// the '\n' inside multi-line patterns. `.gitattributes` now pins LF for every
+// checkout, and this helper covers clones (and CI caches) that materialised CRLF
+// before that rule existed - the 2026-11-06 incident this file was fixed for.
+const { readSource: read } = require('./helpers/source-read')
 
 const html = read('record/record.html')
 const css = read('record/record.css')

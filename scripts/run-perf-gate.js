@@ -15,9 +15,11 @@
 //
 // This gate runs the timing-sensitive files one at a time, with no other test
 // file in flight, so the numbers it publishes are a property of the code instead
-// of the runner load. It does not replace or weaken the assertions: `npm test`
-// keeps running the same files with the same budgets; this script is an extra,
-// serial, repeatable entry point that CI can run as its own step.
+// of the runner load. It is the enforcing entry point: the child process runs
+// with HIGHLIGHTER_PERF_STRICT=1, so the p95 budgets fail here, while the same
+// files in the parallel `npm test` run only record the numbers (a loaded runner
+// oversubscribed the CPU and turned a 39-60 ms measurement into 165-169 ms with
+// no source change - see test/usage-query.test.js assertBudget).
 //
 // Usage
 //   node scripts/run-perf-gate.js                       # usage-query + capture-first-paint
@@ -171,6 +173,9 @@ function prepareEnvironment(options) {
   env.TMP = tmp
   env.TEMP = tmp
   env.HIGHLIGHTER_E2E_DATA_ROOT_BASE = dataRootBase
+  // The isolated run is the one that enforces the p95 budgets: the same files in the
+  // parallel suite only record their numbers (see test/usage-query.test.js assertBudget).
+  env.HIGHLIGHTER_PERF_STRICT = '1'
   if (options.sandboxHook) {
     if (!fs.existsSync(options.sandboxHook)) throw new Error(`sandbox hook not found: ${options.sandboxHook}`)
     // NODE_OPTIONS mangles Windows backslashes; forward slashes resolve fine on win32.
@@ -272,7 +277,10 @@ function main(argv = process.argv.slice(2)) {
     env: {
       tmpRoot: options.tmpRoot,
       sandboxHook: options.sandboxHook || null,
-      electronRunAsNodeCleared: true
+      electronRunAsNodeCleared: true,
+      // The isolated run is where the p95 budgets are enforced; record it so an artifact
+      // proves the child ran with the strict budget switch on.
+      strictPerf: env.HIGHLIGHTER_PERF_STRICT === '1'
     },
     ok: failed.length === 0,
     files: files.map((file) => ({

@@ -39,7 +39,7 @@ const { registerHistoryIpc } = require('../main/ipc/history-ipc')
 const root = path.join(__dirname, '..')
 // Source-shape assertions below must not depend on the checkout's line endings: the
 // git blobs are LF, but some Windows checkouts and CI runners materialise CRLF.
-const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'utf8').replace(/\r\n/g, '\n')
+const { readSource: read } = require('./helpers/source-read')
 
 const LANGUAGE_TABLES = ['zh-CN', 'en-US', 'zh-TW']
 const TAG_KEYS = [

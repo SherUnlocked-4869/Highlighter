@@ -36,8 +36,9 @@ const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
 
+const { readSource: read } = require('./helpers/source-read')
+
 const ROOT = path.resolve(__dirname, '..')
-const read = (relative) => fs.readFileSync(path.join(ROOT, relative), 'utf8')
 const ADDON_PATH = path.join(ROOT, 'vendor', 'selection-hook', 'build', 'Release', 'selection-hook.node')
 const WRAPPER_PATH = path.join(ROOT, 'vendor', 'selection-hook', 'index.js')
 const HOOK_CC_PATH = path.join(ROOT, 'vendor', 'selection-hook', 'src', 'windows', 'selection_hook.cc')

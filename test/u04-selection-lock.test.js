@@ -41,6 +41,7 @@ const {
 const { registerSelectionIpc } = require('../main/ipc/selection-ipc')
 
 const ROOT = path.resolve(__dirname, '..')
+const { readSource } = require('./helpers/source-read')
 const HOST_PATH = path.join(ROOT, 'main/services/selection-hook-host.js')
 const ENGINE_PATH = path.join(ROOT, 'vendor/selection-hook/src/windows/core/engine.cc')
 const ENGINE_HEADER_PATH = path.join(ROOT, 'vendor/selection-hook/src/windows/core/engine.h')
@@ -259,7 +260,8 @@ test('U04 BackupClipboard skips synthesized formats before its raised 256-format
 })
 
 test('U04 paste.rs reuses a held Ctrl and only reports FOCUS_OR_KEYS_BUSY after 600ms', () => {
-  const source = fs.readFileSync(PASTE_RS_PATH, 'utf8')
+  // readSource: the fail-closed patterns below span newlines.
+  const source = readSource(PASTE_RS_PATH)
   assert.match(source, /const MODIFIER_RELEASE_WAIT: Duration = Duration::from_millis\(600\)/)
   assert.match(source, /let deadline = Instant::now\(\) \+ MODIFIER_RELEASE_WAIT;/,
     'the modifier-release scan uses the widened window')
