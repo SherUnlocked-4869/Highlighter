@@ -184,29 +184,38 @@ test('T-004 cold: the transparent content 444x45 is accepted as a presented tool
   assert.equal(timers.size, 0)
 })
 
-test('T-004 warm: a previously presented toolbar keeps its HWND on a later size-only mismatch', () => {
+test('T-004 warm: the known 444x45 transparent content remains accepted after a success', () => {
   const { manager, windows, timers } = createHarness()
   const toolbar = manager.createToolbarWindow()
   manager.showToolbarSelection({ text: 'warm-1', actions: [], position: { x: 10, y: 20 }, width: 444 })
   assert.equal(manager.getToolbarPresentationReport().ok, true)
-  assert.equal(toolbar.visible, true)
 
-  // The real 8c68893 negative-Y 5th warm reading: the window is visible and
-  // clickable, but a later show reads 445x45 (content 444x45) instead of 444x40.
-  // The old deferred review destroyed the clickable HWND 6.8 ms later.
-  toolbar.getSize = () => [445, 46]
-  toolbar.getContentSize = () => [445, 46]
+  toolbar.getSize = () => [445, 45]
+  toolbar.getContentSize = () => [444, 45]
   manager.showToolbarSelection({ text: 'warm-5', actions: [], position: { x: 10, y: 20 }, width: 444 })
   const report = manager.getToolbarPresentationReport()
-  assert.equal(report.ok, false)
-  assert.equal(report.reason, 'size-mismatch')
-  assert.equal(report.accepted, true)
-  assert.equal(report.reused, true)
+  assert.equal(report.ok, true)
   assert.equal(report.rebuilt, false)
-  assert.equal(windows.length, 1, 'the warm window is not replaced')
-  assert.equal(manager.getToolbarWindow(), toolbar)
-  assert.equal(toolbar.visible, true)
-  assert.equal(timers.size, 0, 'no deferred review is scheduled for a proven warm window')
+  assert.equal(windows.length, 1)
+  assert.equal(timers.size, 0)
+})
+
+test('T-004 warm: a persistent content shrink is reviewed and rebuilt', () => {
+  const { manager, windows, timers } = createHarness()
+  const toolbar = manager.createToolbarWindow()
+  manager.showToolbarSelection({ text: 'warm-ok', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  assert.equal(manager.getToolbarPresentationReport().ok, true)
+
+  // Shrunk well below the two-button content; endpoints cannot be usable. This
+  // must not inherit the proven-window acceptance.
+  toolbar.getSize = () => [300, 20]
+  toolbar.getContentSize = () => [300, 20]
+  manager.showToolbarSelection({ text: 'warm-shrunk', actions: [], position: { x: 10, y: 20 }, width: 444 })
+  assert.equal(manager.getToolbarPresentationReport().reason, 'size-mismatch')
+  assert.equal(manager.getToolbarPresentationReport().rebuilt, false)
+  fireReviewTimer(timers)
+  assert.equal(manager.getToolbarPresentationReport().rebuilt, true)
+  assert.equal(windows.length, 2)
 })
 
 test('T-004 warm: a genuinely invisible window still rebuilds', () => {
