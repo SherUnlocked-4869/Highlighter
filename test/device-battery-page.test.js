@@ -289,8 +289,14 @@ test('a cached snapshot renders the last reading immediately and marks it until 
   assert.match(h.updated.textContent, /^Last checked: /)
   assert.doesNotMatch(h.list.textContent, /Last reading, may be out of date/)
   assert.equal(h.feedback.textContent, '')
+  // The helper reports fresh values while it is still settling its sources; such a
+  // snapshot is not the cached replay and must clear the marker at once.
+  h.push({ status: 'loading', updatedAt: now, revision: 6, system: system(), devices: [device({ id: 'm', name: 'Mouse', percent: 41 })] })
+  assert.doesNotMatch(h.updated.textContent, /Updating readings/)
+  assert.doesNotMatch(h.list.textContent, /Last reading, may be out of date/)
+  assert.match(h.list.textContent, /41%/)
   // A malformed cached flag is rejected like every other invalid snapshot field.
-  h.push({ status: 'ready', cached: 'yes', updatedAt: now, revision: 6, system: system(), devices })
+  h.push({ status: 'ready', cached: 'yes', updatedAt: now, revision: 7, system: system(), devices })
   assert.match(h.updated.textContent, /^Last checked: /)
 })
 
