@@ -216,7 +216,13 @@ function createCaptureDomain(deps) {
     getSettings,
     log,
     assertGameModeDisabled,
-    getScreenshotDesktop = () => deps.screenshotDesktop,
+    // Lazy require: the legacy backend is only needed when the Rust helper is unavailable, and
+    // the require itself (with its bundled helper discovery) is the expensive part at startup.
+    getScreenshotDesktop = () => deps.screenshotDesktop || require('screenshot-desktop'),
+    // 2026-12-08 Rust capture helper client (main/services/native-capture.js). Optional: unit
+    // tests and non-Windows hosts construct the domain without it, and every failure below
+    // falls back to the original screenshot-desktop path.
+    nativeCapture = null,
     listNativeDisplays,
     findNativeDisplay,
     getNativeDisplayBounds,
@@ -768,6 +774,53 @@ function createCaptureDomain(deps) {
     }
   }
 
+  // The Rust helper is a single executable with no daemon, so a missing/broken build must not
+  // cost a process spawn on every capture: the first "permanent" failure disables it for this
+  // session and the legacy path keeps working. Timeouts are not permanent and are retried.
+  let nativeCaptureHelperDisabled = !nativeCapture
+  const PERMANENT_HELPER_ERRORS = new Set(['helper-missing', 'helper-start-failed', 'helper-protocol'])
+
+  function disableNativeCaptureHelper(error) {
+    if (!error || !PERMANENT_HELPER_ERRORS.has(error.code)) return
+    nativeCaptureHelperDisabled = true
+    log('Native capture helper disabled:', error.message)
+  }
+
+  // Display discovery is cached for the life of the app. Prefer the Rust helper (one spawn,
+  // no csc.exe) and fall back to screenshot-desktop's cmd.exe helper.
+  async function resolveNativeDisplays(screenshotDesktop) {
+    if (!nativeCaptureHelperDisabled) {
+      const listed = await nativeCapture.listDisplays()
+      if (listed?.displays?.length) return listed.displays
+      const error = listed?.error || { code: 'helper-empty', message: 'empty display list' }
+      log('Native capture helper display list fallback:', error.message)
+      disableNativeCaptureHelper(error)
+    }
+    return listNativeDisplays(screenshotDesktop.parseDisplaysOutput)
+  }
+
+  // Returns the PNG buffer for one display. The helper already enforces its own timeout; the
+  // legacy cmd.exe pipeline has none of its own, so it keeps the original guard.
+  async function captureNativeDisplay(screenshotDesktop, nativeDisplay) {
+    if (!nativeCaptureHelperDisabled) {
+      const captured = await nativeCapture.capture(nativeDisplay.id)
+      if (captured?.imageBuffer) return captured.imageBuffer
+      const error = captured?.error || { code: 'helper-empty', message: 'empty capture' }
+      log('Native capture helper fallback:', error.message)
+      disableNativeCaptureHelper(error)
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`原生抓屏超时（${NATIVE_CAPTURE_TIMEOUT_MS}ms）`)),
+        NATIVE_CAPTURE_TIMEOUT_MS
+      )
+      screenshotDesktop({ format: 'png', screen: nativeDisplay.id }).then(
+        (result) => { clearTimeout(timer); resolve(result) },
+        (error) => { clearTimeout(timer); reject(error) }
+      )
+    })
+  }
+
   async function getDisplayCapture(display, isCurrent = () => true) {
     const scaleFactor = display.scaleFactor || 1
     let fallbackReason = null
@@ -775,7 +828,7 @@ function createCaptureDomain(deps) {
       try {
         fallbackReason = 'native-display-discovery'
         const screenshotDesktop = getScreenshotDesktop()
-        if (!nativeDisplayListPromise) nativeDisplayListPromise = listNativeDisplays(screenshotDesktop.parseDisplaysOutput)
+        if (!nativeDisplayListPromise) nativeDisplayListPromise = resolveNativeDisplays(screenshotDesktop)
         const nativeDisplays = await nativeDisplayListPromise
         const physicalBounds = screen.dipToScreenRect(null, display.bounds)
         const nativeDisplay = findNativeDisplay(
@@ -785,18 +838,7 @@ function createCaptureDomain(deps) {
         )
         if (nativeDisplay) {
           fallbackReason = 'native-capture-failed'
-          // The capture helper is an external cmd.exe pipeline with no timeout of
-          // its own; without this guard a hung spawn would wedge window creation.
-          const buffer = await new Promise((resolve, reject) => {
-            const timer = setTimeout(
-              () => reject(new Error(`原生抓屏超时（${NATIVE_CAPTURE_TIMEOUT_MS}ms）`)),
-              NATIVE_CAPTURE_TIMEOUT_MS
-            )
-            screenshotDesktop({ format: 'png', screen: nativeDisplay.id }).then(
-              (result) => { clearTimeout(timer); resolve(result) },
-              (error) => { clearTimeout(timer); reject(error) }
-            )
-          })
+          const buffer = await captureNativeDisplay(screenshotDesktop, nativeDisplay)
           const nativeBounds = getNativeDisplayBounds(nativeDisplay)
           // Read the dimensions straight out of the PNG IHDR chunk so a
           // wrong-sized capture fails without decoding a full-screen bitmap.

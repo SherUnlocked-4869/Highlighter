@@ -84,7 +84,7 @@ const { createFakeEverythingQuery } = require('./main/services/e2e-fake-everythi
 const { RecordingService } = require('./main/services/recording-service')
 const { LongCaptureSession } = require('./main/services/long-capture-session')
 const { findNativeDisplay, getNativeDisplayBounds, readPngSize } = require('./main/services/capture-geometry')
-const { listNativeDisplays } = require('./main/services/native-display-list')
+const { listNativeDisplays } = require('./main/services/native-display-list'); const { createNativeCapture } = require('./main/services/native-capture')
 const { buildTableFromOcr } = require('./capture/recognition-utils')
 const { createPinDomain } = require('./main/domains/pin')
 const { createCaptureDomain } = require('./main/domains/capture')
@@ -601,7 +601,7 @@ captureDomain = createCaptureDomain({
   getSettings,
   log,
   assertGameModeDisabled,
-  getScreenshotDesktop: () => require('screenshot-desktop'),
+  nativeCapture: createNativeCapture({ execFile }),
   listNativeDisplays,
   findNativeDisplay,
   getNativeDisplayBounds,

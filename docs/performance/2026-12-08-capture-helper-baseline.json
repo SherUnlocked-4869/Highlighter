@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "collectedAt": "2026-12-08T06:08:23.309Z",
+  "project": {
+    "commit": "ff8fdcdb4bee66ac1b8662706a7f737f109c937d"
+  },
+  "system": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpuModel": "13th Gen Intel(R) Core(TM) i5-13500H",
+    "logicalCpuCount": 16,
+    "totalMemoryMiB": 16124,
+    "node": "v24.15.0"
+  },
+  "display": {
+    "id": "\\\\.\\DISPLAY1",
+    "width": 2240,
+    "height": 1400,
+    "dpiScale": 1.5
+  },
+  "helperBytes": 249344,
+  "list": {
+    "legacy": {
+      "samples": 5,
+      "minMs": 67.97,
+      "p50Ms": 71.39,
+      "p95Ms": 71.45,
+      "maxMs": 71.45
+    },
+    "rust": {
+      "samples": 5,
+      "minMs": 20.97,
+      "p50Ms": 22.97,
+      "p95Ms": 27.79,
+      "maxMs": 27.79
+    }
+  },
+  "capture": {
+    "legacy": {
+      "samples": 20,
+      "minMs": 540.77,
+      "p50Ms": 567.84,
+      "p95Ms": 587.24,
+      "maxMs": 587.9
+    },
+    "rust": {
+      "samples": 20,
+      "minMs": 64.71,
+      "p50Ms": 67.28,
+      "p95Ms": 84.75,
+      "maxMs": 87.49
+    }
+  },
+  "png": {
+    "legacy": {
+      "width": 2240,
+      "height": 1400,
+      "bytes": 329141
+    },
+    "rust": {
+      "width": 2240,
+      "height": 1400,
+      "bytes": 446999
+    }
+  },
+  "pixelEquality": {
+    "width": 2240,
+    "height": 1400,
+    "dimensionsMatch": true,
+    "differingChannels": 0,
+    "differingRatio": 0,
+    "channelsOverTwoRatio": 0,
+    "maxDelta": 0,
+    "meanDelta": 0,
+    "controlDifferingRatio": 0,
+    "unexplainedChannels": 0,
+    "unexplainedRatio": 0
+  },
+  "speedup": {
+    "listP50": 3.11,
+    "listP95": 2.57,
+    "captureP50": 8.44,
+    "captureP95": 6.93,
+    "firstCaptureP95": 5.85
+  }
+}

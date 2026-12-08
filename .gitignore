@@ -29,6 +29,8 @@ native/clipboard/bin/
 /native/focused-window/bin/
 /native/window-frames/bin/
 /native/window-frames/target/
+/native/capture-helper/bin/
+/native/capture-helper/target/
 /native/device-battery/bin/
 test/native/selection-clipboard/build/
 

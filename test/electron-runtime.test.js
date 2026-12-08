@@ -57,6 +57,9 @@ test('Electron loads Node-API modules and resolves packaged native components', 
 
   if (process.env.HIGHLIGHTER_REQUIRE_CAPTURE_RUNTIME === '1') {
     assert.equal(probe.captureRuntime.required, true)
+    assert.equal(probe.captureRuntime.backend, 'rust-helper')
+    assert.equal(probe.captureRuntime.legacy.backend, 'screenshot-desktop')
+    assert.equal(probe.captureRuntime.legacy.nonBlank, true)
     assert.ok(probe.captureRuntime.nativeDisplayCount >= 1)
     assert.ok(probe.captureRuntime.width > 0)
     assert.ok(probe.captureRuntime.height > 0)
