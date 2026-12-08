@@ -530,3 +530,152 @@ test('main.js wires the recording-ended notification into the record domain', ()
   assert.match(main, /notifyRecordingEnded: \(\.\.\.args\) => mainWindowReclaim\.notifyRecordingEnded\(\.\.\.args\)/)
   assert.doesNotMatch(main, /function notifyRecordingEnded\(/)
 })
+
+// ------------------------------------------------------------------------------------------------
+// T-003 (2026-12-07 resource pass): capture, long capture and data-root migration have no
+// notification of their own. main.js sends one generic hint per window close, deferred one tick so
+// the owning domain clears its flag first. Only a `main-busy` miss may be revived; every other skip
+// still waits for the next hide, exactly as before.
+// ------------------------------------------------------------------------------------------------
+
+test('a work-idle hint reschedules a reclaim after a busy miss', () => {
+  let busy = true
+  const harness = createRescheduleHarness({ isBusy: () => busy })
+  harness.state.set({ route: 'history', dirty: false })
+  assert.equal(harness.reclaimer.arm(), true)
+  harness.clock.advance(5 * MINUTE)
+  assert.equal(harness.reclaimer.getLastOutcome(), 'skipped')
+  assert.equal(harness.reclaimer.isArmed(), false, 'a skipped fire leaves no timer behind')
+
+  busy = false
+  assert.equal(harness.reclaimer.notifyWorkIdle({ source: 'window-closed' }), true)
+  assert.equal(harness.reclaimer.isArmed(), true)
+  harness.clock.advance(5 * MINUTE - 1)
+  assert.equal(harness.win.destroyCount, 0, 'the full five minutes run again')
+  harness.clock.advance(1)
+  assert.equal(harness.win.destroyCount, 1)
+  assert.equal(harness.reclaimer.peekPendingRoute(), 'history')
+  assert.equal(harness.reclaimer.resolveInitialRoute('home'), 'history')
+})
+
+test('a work-idle hint never revives a skip that was not a busy signal', () => {
+  const harness = createRescheduleHarness()
+  harness.state.set({ route: 'settings-general', dirty: false })
+  assert.equal(harness.reclaimer.arm(), true)
+  harness.clock.advance(5 * MINUTE)
+  assert.equal(harness.reclaimer.getLastOutcome(), 'skipped')
+  assert.equal(harness.reclaimer.notifyWorkIdle({ source: 'window-closed' }), false)
+  assert.equal(harness.reclaimer.isArmed(), false)
+  harness.clock.advance(60 * MINUTE)
+  assert.equal(harness.win.destroyCount, 0, 'an unsafe route is never revived by a window close')
+
+  const dirty = createRescheduleHarness()
+  dirty.state.set({ route: 'home', dirty: true, dirtyReason: 'draft' })
+  dirty.reclaimer.arm()
+  dirty.clock.advance(5 * MINUTE)
+  assert.equal(dirty.reclaimer.notifyWorkIdle({ source: 'window-closed' }), false)
+  dirty.clock.advance(60 * MINUTE)
+  assert.equal(dirty.win.destroyCount, 0, 'a draft is never revived by a window close')
+})
+
+test('a work-idle hint without a pending miss never arms a timer', () => {
+  const harness = createRescheduleHarness()
+  assert.equal(harness.reclaimer.notifyWorkIdle({}), false)
+  assert.equal(harness.reclaimer.isArmed(), false)
+
+  assert.equal(harness.reclaimer.arm(), true)
+  assert.equal(harness.reclaimer.notifyWorkIdle({}), false, 'an armed timer is never reset or duplicated')
+  harness.clock.advance(5 * MINUTE)
+  assert.equal(harness.win.destroyCount, 1)
+})
+
+test('a work-idle hint is dropped when the missed window changed or was destroyed', () => {
+  let busy = true
+  const harness = createRescheduleHarness({ isBusy: () => busy })
+  harness.reclaimer.arm()
+  harness.clock.advance(5 * MINUTE)
+  busy = false
+
+  const replacement = createWindow()
+  harness.setWindow(replacement)
+  assert.equal(harness.reclaimer.notifyWorkIdle({ source: 'window-closed' }), false)
+  assert.equal(harness.reclaimer.isArmed(), false)
+  assert.equal(replacement.destroyCount, 0)
+
+  const original = harness.win
+  harness.setWindow(original)
+  original.destroyed = true
+  assert.equal(harness.reclaimer.notifyWorkIdle({ source: 'window-closed' }), false)
+  assert.equal(harness.reclaimer.isArmed(), false)
+})
+
+test('main.js hands the app to the reclaimer so the hide and work-idle hints are installed', () => {
+  const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8')
+  // The wiring lives in main/services/main-window-hints.js (main.js has a line ceiling),
+  // so main.js only has to pass the app in.
+  assert.match(main, /ipcMain: secureIpcMain, app,/)
+  assert.doesNotMatch(main, /win\.on\('hide'/)
+})
+
+test('the main-window hints arm on hide and send one deferred work-idle hint per close', () => {
+  const { installMainWindowHints } = require(path.join(ROOT, 'main/services/main-window-hints'))
+  const listeners = new Map()
+  const app = {
+    on: (event, handler) => listeners.set(event, handler),
+    removeListener: (event) => listeners.delete(event)
+  }
+  const makeWindow = () => {
+    const handlers = {}
+    return {
+      handlers,
+      destroyed: false,
+      on(name, handler) { handlers[name] = handler },
+      once(name, handler) { handlers[name] = handler },
+      isDestroyed() { return this.destroyed }
+    }
+  }
+  let mainWindow = makeWindow()
+  let armed = 0
+  const hints = []
+  const uninstall = installMainWindowHints({
+    app,
+    getMainWindow: () => mainWindow,
+    arm: () => { armed += 1 },
+    notify: (payload) => hints.push(payload),
+    schedule: (callback) => callback(),
+    log() {}
+  })
+
+  const created = makeWindow()
+  listeners.get('browser-window-created')({}, created)
+  created.handlers.hide()
+  assert.equal(armed, 0, 'another window hiding must never arm the main window reclaim')
+
+  listeners.get('browser-window-created')({}, mainWindow)
+  mainWindow.handlers.hide()
+  assert.equal(armed, 1)
+  mainWindow.destroyed = true
+  mainWindow.handlers.hide()
+  assert.equal(armed, 1, 'a destroyed window is not armed again')
+
+  mainWindow.handlers.closed()
+  assert.deepEqual(hints, [{ source: 'window-closed' }])
+
+  // A throwing arm/notify must never escape into the window lifecycle.
+  const failingWindow = makeWindow()
+  listeners.get('browser-window-created')({}, failingWindow)
+  mainWindow = failingWindow
+  const failing = installMainWindowHints({
+    app: { on: (event, handler) => listeners.set(`${event}:failing`, handler), removeListener() {} },
+    getMainWindow: () => failingWindow,
+    arm: () => { throw new Error('arm failed') },
+    notify: () => { throw new Error('notify failed') },
+    schedule: (callback) => callback(),
+    log() {}
+  })
+  listeners.get('browser-window-created:failing')({}, failingWindow)
+  assert.doesNotThrow(() => failingWindow.handlers.hide())
+  assert.doesNotThrow(() => failingWindow.handlers.closed())
+  failing()
+  uninstall()
+})

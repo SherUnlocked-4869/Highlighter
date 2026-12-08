@@ -91,6 +91,13 @@ allowDevOnly('glob', 'https://github.com/advisories/GHSA-c6wh-w8c3-cv3g',
 
 // tar 7.5.24 as pinned by app-builder-lib and node-gyp. Advisories from the
 // 2026-12 tar batch are all fixed in 8.0.2+, outside every consumer's `^7`.
+//
+// 2026-12-08: two more node-tar advisories (GHSA-5qxq-cgm8-6j7r and
+// GHSA-343g-5v7x-x325) were published on 2026-12-07T15:34Z, after the last
+// green master run, and turned PR #13's gate red with every test step green.
+// They are the same quadratic path-reservation DoS class on the same dev-only
+// tar 7.5.24, and npm's fix is tar 8.0.2 - outside the `^7` every consumer
+// declares - so they join the rows below instead of an out-of-range override.
 const TAR_ADVISORY_IDS = [
   'GHSA-25mm-r35j-6hgm',
   'GHSA-mhqm-9wj8-w7r4',
@@ -111,7 +118,9 @@ const TAR_ADVISORY_IDS = [
   'GHSA-72fp-85cc-g945',
   'GHSA-xm6h-2993-3ch9',
   'GHSA-9hmx-4f52-v64x',
-  'GHSA-9239-v992-p74f'
+  'GHSA-9239-v992-p74f',
+  'GHSA-5qxq-cgm8-6j7r',
+  'GHSA-343g-5v7x-x325'
 ]
 for (const id of TAR_ADVISORY_IDS) {
   allowDevOnly('tar', `https://github.com/advisories/${id}`, BUILD_TOOLCHAIN_REASON, '2027-01-31')

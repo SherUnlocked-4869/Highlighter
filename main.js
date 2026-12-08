@@ -487,7 +487,7 @@ const secureIpcMain = createSecureIpcMain({
 })
 
 const mainWindowReclaim = createMainWindowReclaim({
-  ipcMain: secureIpcMain,
+  ipcMain: secureIpcMain, app,
   getWindow: () => mainWindow,
   log,
   // A migration, a recording, a capture and a long capture all count as work the reclaimer

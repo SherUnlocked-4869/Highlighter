@@ -591,6 +591,11 @@ class EverythingService {
     }
     this.pending.clear()
     this.inFlight.clear()
+    // The sidecar is going away, so nothing in `resultCache` can be answered
+    // without starting it again: keeping up to 24 query results (and every row
+    // they hold) would pin that memory for an idle feature. The managed
+    // Everything.exe index stays warm, so the next query is still fast.
+    this.resultCache.clear()
     // Idle reclaim keeps the managed Everything.exe alive, so keep reporting the
     // ownership it still has; the next status probe re-confirms the rest.
     this.setStatus({
