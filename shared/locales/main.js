@@ -63,6 +63,7 @@
     'main.tray.tooltip-game-mode': 'Highlighter（游戏模式）',
     'main.tray.capture-history': '截图历史',
     'main.tray.show-main-window': '显示主界面',
+    'main.tray.hide-main-window-on-capture': '截图时隐藏主界面',
     'main.tray.quit': '退出',
     // A07: the per-display pin finder. The group label is built by
     // main/services/pin-geometry.js displayLabel(), the rest by main/services/tray-menu.js.
@@ -185,6 +186,7 @@
     'main.tray.tooltip-game-mode': 'Highlighter (Game Mode)',
     'main.tray.capture-history': 'Capture History',
     'main.tray.show-main-window': 'Show Main Window',
+    'main.tray.hide-main-window-on-capture': 'Hide main window while capturing',
     'main.tray.quit': 'Quit',
     // A07: the per-display pin finder (see the zh-CN table for the split of ownership).
     'main.tray.pinned-displays': 'Pinned Images ({count})',
@@ -306,6 +308,7 @@
     'main.tray.tooltip-game-mode': 'Highlighter（遊戲模式）',
     'main.tray.capture-history': '截圖歷史',
     'main.tray.show-main-window': '顯示主介面',
+    'main.tray.hide-main-window-on-capture': '截圖時隱藏主介面',
     'main.tray.quit': '結束',
     // A07: the per-display pin finder (see the zh-CN table for the split of ownership).
     'main.tray.pinned-displays': '貼圖（{count}）',

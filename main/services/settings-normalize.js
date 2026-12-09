@@ -153,6 +153,7 @@ function normalizeFrozenSettings(settings, log) {
   settings.pinned.clickThrough = normalizeToggle(settings.pinned.clickThrough)
   settings.pinned.zoomStep = normalizePinZoomStep(settings.pinned.zoomStep)
   settings.screenshot.captureCursor = normalizeToggle(settings.screenshot.captureCursor)
+  settings.screenshot.hideMainWindowOnCapture = normalizeToggle(settings.screenshot.hideMainWindowOnCapture)
   settings.screenshot.shutterSound = normalizeToggle(settings.screenshot.shutterSound)
   settings.screenshot.keepSerialAcrossCaptures = normalizeToggle(settings.screenshot.keepSerialAcrossCaptures)
   settings.screenshot.nameTemplate = normalizeText(settings.screenshot.nameTemplate)

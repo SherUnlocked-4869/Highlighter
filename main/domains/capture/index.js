@@ -20,6 +20,7 @@ const { resolveEditorLayout, scaleFactorFor } = require('../../../shared/editor-
 const { captureForeground } = require('../../services/focused-window-capture')
 const { physicalSelection, probeWindowFrames } = require('../../services/window-frames-probe')
 const { createClipboardImageWriter } = require('../../services/clipboard-publish')
+const { createCaptureMainWindowGate } = require('../../services/capture-main-window')
 // B01: the saved-path notice is the one main-process surface a skipped explicit save can
 // use after the overlay is closed. i18n-bootstrap itself is dependency-free.
 const { t } = require('../../services/i18n-bootstrap')
@@ -214,6 +215,8 @@ function createCaptureDomain(deps) {
     isWin,
     createLocalWindow,
     getSettings,
+    // Optional: unit tests and hosts without a main window simply never hide one.
+    getMainWindow = null,
     log,
     assertGameModeDisabled,
     // Lazy require: the legacy backend is only needed when the Rust helper is unavailable, and
@@ -231,6 +234,11 @@ function createCaptureDomain(deps) {
     pinDomain,
     createRecordWindow,
     createLongCaptureFromSelection,
+    // Optional: long capture/region recording close the capture window before
+    // their own overlay/controller, so the restore must wait for that session.
+    isLongCaptureActive = null,
+    // Same for a region recording started from the capture toolbar.
+    isRecordingActive = null,
     createRecognitionWindow,
     persistHistory,
     saveImageBuffer,
@@ -656,6 +664,18 @@ function createCaptureDomain(deps) {
   // 而不是"第几次截图"。窗口新建时下发这个值，渲染层每落一个序号就自增，并在完成动作时
   // 通过既有通道的 meta.serialNumber 回报（不新增通道）；这里只接受前进。
   let captureSerialSeq = 1
+
+  // Real screen captures hide the main window before the frame is grabbed and
+  // restore it when the editor closes. The setting is read at capture time, so a
+  // mid-session toggle applies to the next screenshot without a restart.
+  const captureMainWindow = typeof getMainWindow === 'function'
+    ? createCaptureMainWindowGate({
+        getMainWindow,
+        shouldHide: () => getSettings()?.screenshot?.hideMainWindowOnCapture !== false,
+        shouldHold: () => isLongCaptureActive?.() === true || isRecordingActive?.() === true,
+        log
+      })
+    : null
 
   // 渲染层回报的序号是本张图"下一个该用的号"，比当前值大才推进 —— 同一张图可能经多条
   // 路径回报（保存/贴图/导出 PDF/关窗），重复回报不会把计数推过头。
@@ -1142,6 +1162,11 @@ function createCaptureDomain(deps) {
       : options.imageDataUrl
         ? dataUrlToBuffer(options.imageDataUrl)
         : null
+    // Only a frame that is about to be grabbed from the screen needs the main
+    // window hidden. History re-edits and blank canvases already carry their
+    // pixels and must leave the window alone.
+    const realScreenCapture = !suppliedImageBuffer && mode !== 'canvas'
+    if (realScreenCapture) await captureMainWindow?.hide(createSeq)
     const rawCapturePromise = suppliedImageBuffer || options.mode === 'canvas'
       ? Promise.resolve({
           imageBuffer: suppliedImageBuffer || Buffer.alloc(0),
@@ -1175,37 +1200,47 @@ function createCaptureDomain(deps) {
     const smartSelectSession = await smartSelectPromise
     if (createSeq !== captureCreateSeq) {
       smartSelectSession?.dispose()
+      if (realScreenCapture) captureMainWindow?.restore(createSeq)
       return null
     }
     if (currentCaptureWindow && !currentCaptureWindow.isDestroyed()) currentCaptureWindow.close()
     const transparent = mode === 'canvas' || !!options.transparent
     const pagePath = path.join(rootDirectory, 'capture', 'capture.html')
-    const captureWindow = createLocalWindow(pagePath, {
-      role: 'capture-editor',
-      x: captureBounds.x,
-      y: captureBounds.y,
-      width: Math.min(captureBounds.width, 800),
-      height: Math.min(captureBounds.height, 600),
-      frame: false,
-      transparent,
-      backgroundColor: transparent ? '#00ffffff' : '#000000',
-      fullscreenable: true,
-      alwaysOnTop: true,
-      skipTaskbar: true,
-      show: false,
-      opacity: 0,
-      resizable: false,
-      movable: false,
-      hasShadow: !transparent,
-      webPreferences: {
-        preload: path.join(rootDirectory, 'preload-capture.js'),
-        backgroundThrottling: false,
-        // P0-7-T5：快门音由渲染层 play() 触发，截图窗口没有用户手势，
-        // 必须放开自动播放策略，否则 play() 会被 Autoplay Policy 拒绝。
-        autoplayPolicy: 'no-user-gesture-required'
-      }
-    })
+    let captureWindow
+    try {
+      captureWindow = createLocalWindow(pagePath, {
+        role: 'capture-editor',
+        x: captureBounds.x,
+        y: captureBounds.y,
+        width: Math.min(captureBounds.width, 800),
+        height: Math.min(captureBounds.height, 600),
+        frame: false,
+        transparent,
+        backgroundColor: transparent ? '#00ffffff' : '#000000',
+        fullscreenable: true,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        show: false,
+        opacity: 0,
+        resizable: false,
+        movable: false,
+        hasShadow: !transparent,
+        webPreferences: {
+          preload: path.join(rootDirectory, 'preload-capture.js'),
+          backgroundThrottling: false,
+          // P0-7-T5：快门音由渲染层 play() 触发，截图窗口没有用户手势，
+          // 必须放开自动播放策略，否则 play() 会被 Autoplay Policy 拒绝。
+          autoplayPolicy: 'no-user-gesture-required'
+        }
+      })
+    } catch (error) {
+      // The window never existed, so no 'closed' event will restore the main
+      // window; undo the hide before surfacing the failure.
+      if (realScreenCapture) captureMainWindow?.restore(createSeq)
+      throw error
+    }
     currentCaptureWindow = captureWindow
+    if (realScreenCapture) captureMainWindow?.markWindowCreated(createSeq)
     let windowClosing = false
     try {
       options.onWindowCreated?.(captureWindow)
@@ -1219,6 +1254,9 @@ function createCaptureDomain(deps) {
         smartSelectSession?.dispose()
         captureWindow._smartSelectContext = null
         if (currentCaptureWindow === captureWindow) currentCaptureWindow = null
+        // A superseded capture's token no longer matches, so this shows the main
+        // window only when the editor that hid it is the one closing.
+        if (realScreenCapture) captureMainWindow?.restore(createSeq)
         const pinWindow = captureWindow._pendingPinWindow || captureWindow._editingPinWindow
         if (!pinWindow?._pendingRecognition || pinWindow._pinVisible) setImmediate(() => pinDomain?.bringPinToFront(pinWindow))
       })
@@ -1328,6 +1366,7 @@ function createCaptureDomain(deps) {
       sendCaptureInit(captureWindow)
       return captureWindow
     } catch (error) {
+      if (realScreenCapture) captureMainWindow?.restore(createSeq)
       if (!captureWindow.isDestroyed()) captureWindow.close()
       throw error
     }

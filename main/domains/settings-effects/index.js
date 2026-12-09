@@ -49,6 +49,13 @@ function createSettingsEffects(deps) {
       run: () => createTrayIcon()
     },
     {
+      // The tray's capture auto-hide checkbox mirrors this setting, and the tray
+      // template resolves its checked state at build time.
+      id: 'screenshot.hideMainWindowOnCapture',
+      when: (patch) => patch.screenshot?.hideMainWindowOnCapture !== undefined,
+      run: () => createTrayIcon()
+    },
+    {
       id: 'system.updateChannel',
       when: (patch) => patch.system?.updateChannel !== undefined,
       run: (_patch, settings) => getUpdateService()?.setChannel(settings.system.updateChannel)
@@ -171,6 +178,9 @@ function createSettingsEffects(deps) {
     { id: 'language', run: (settings) => broadcastInterfaceLanguage?.(settings?.language) },
     // Same reason as the update path: the tray resolves its labels at build time.
     { id: 'language.tray', run: () => createTrayIcon() },
+    // Restoring the defaults turns the capture auto-hide switch back on, and the
+    // tray checkbox is a snapshot; rebuild it with the rest of the reset.
+    { id: 'screenshot.hideMainWindowOnCapture', run: () => createTrayIcon() },
     { id: 'system.updateChannel', run: (settings) => getUpdateService()?.setChannel(settings.system.updateChannel) },
     // D01 (plan item 03): restoring the defaults turns the scheduled check back off, so the
     // reset has to run the SAME arm/disarm logic as the switch. Without it the saved setting

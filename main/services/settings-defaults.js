@@ -76,6 +76,11 @@ const DEFAULT_SETTINGS = {
       blur: { color: '#ff3b30', width: 4 }
     },
     captureCursor: false,
+    // A screenshot started from the main window used to freeze that window into
+    // the captured frame. Hiding it before the grab and restoring it on close is
+    // the shipped behaviour; the switch exists because some users capture a
+    // window beside the main window and prefer it to stay visible.
+    hideMainWindowOnCapture: true,
     shutterSound: true,
     nameTemplate: '',
     lastSaveDirectory: '',

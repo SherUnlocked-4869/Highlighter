@@ -163,6 +163,7 @@ test('accepts every Wave 0 frozen settings key with its declared type', () => {
   const accepted = [
     ['language', 'en-US'],
     ['screenshot.captureCursor', true],
+    ['screenshot.hideMainWindowOnCapture', false],
     ['screenshot.shutterSound', false],
     ['screenshot.nameTemplate', '{date}-{time}'],
     ['screenshot.lastSaveDirectory', 'D:/shots'],
@@ -183,10 +184,23 @@ test('accepts every Wave 0 frozen settings key with its declared type', () => {
   }
 })
 
+test('the capture auto-hide switch ships on and stays a strict boolean', () => {
+  assert.equal(DEFAULT_SETTINGS.screenshot.hideMainWindowOnCapture, true)
+  assert.equal(
+    assertSettingsPatch({ screenshot: { hideMainWindowOnCapture: false } }, DEFAULT_SETTINGS).screenshot.hideMainWindowOnCapture,
+    false
+  )
+  assert.throws(
+    () => assertSettingsPatch({ screenshot: { hideMainWindowOnCapture: 'yes' } }, DEFAULT_SETTINGS),
+    /类型无效/
+  )
+})
+
 test('rejects a wrong type for every Wave 0 frozen settings key', () => {
   const rejected = [
     ['language', 1],
     ['screenshot.captureCursor', 'yes'],
+    ['screenshot.hideMainWindowOnCapture', 'yes'],
     ['screenshot.shutterSound', 1],
     ['screenshot.nameTemplate', false],
     ['screenshot.lastSaveDirectory', 5],

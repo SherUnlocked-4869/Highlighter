@@ -42,6 +42,21 @@ test('capture domain owns window lifecycle and smart-select helpers', () => {
   assert.match(smartSelectSource, /function convertSmartSelectRects/)
 })
 
+test('a real capture hides the main window and restores it when the editor closes', () => {
+  assert.match(captureDomainSource, /createCaptureMainWindowGate/)
+  assert.match(captureDomainSource, /const realScreenCapture = !suppliedImageBuffer && mode !== 'canvas'/)
+  assert.match(captureDomainSource, /captureMainWindow\?\.hide\(createSeq\)/)
+  assert.match(captureDomainSource, /captureMainWindow\?\.markWindowCreated\(createSeq\)/)
+  assert.match(captureDomainSource, /captureMainWindow\?\.restore\(createSeq\)/)
+  assert.match(captureDomainSource, /shouldHold: \(\) => isLongCaptureActive\?\.\(\) === true \|\| isRecordingActive\?\.\(\) === true/)
+  assert.match(main, /isLongCaptureActive: \(\) => longCaptureDomain\?\.isTaskActive\?\.\(\) === true/)
+  assert.match(main, /isRecordingActive: \(\) => recordDomain\?\.getActiveState\?\.\(\) != null/)
+  // A visible main window must be hidden before the frame is grabbed, not after.
+  const hideIndex = captureDomainSource.indexOf('captureMainWindow?.hide(createSeq)')
+  const captureIndex = captureDomainSource.indexOf('const rawCapturePromise')
+  assert.ok(hideIndex >= 0 && captureIndex > hideIndex)
+})
+
 test('capture domain factory tracks the current window and create sequence', () => {
   const handlers = {}
   const created = []
@@ -726,6 +741,113 @@ test('the cursor is only queried when screenshot.captureCursor is on, and only a
   off.close()
   on.close()
   noProviderWindow.close()
+})
+
+test('a region capture hides the visible main window and restores it when the window closes', async () => {
+  const calls = []
+  const mainWindow = {
+    visible: true,
+    focused: true,
+    isDestroyed: () => false,
+    isVisible () { return this.visible },
+    isMinimized: () => false,
+    isFocused () { return this.focused },
+    hide () { this.visible = false; calls.push('hide') },
+    show () { this.visible = true; calls.push('show') },
+    showInactive () { this.visible = true; calls.push('showInactive') },
+    focus () { calls.push('focus') }
+  }
+  const harness = createHarness({
+    screenshot: { hideMainWindowOnCapture: true },
+    getMainWindow: () => mainWindow,
+    ...regionCaptureDeps()
+  })
+
+  const win = await harness.domain.createCaptureWindow({ mode: 'region' })
+  assert.deepEqual(calls, ['hide'], 'the frame must be grabbed only after the main window is gone')
+  assert.equal(mainWindow.visible, false)
+
+  win.close()
+  assert.deepEqual(calls, ['hide', 'show', 'focus'])
+  assert.equal(mainWindow.visible, true)
+})
+
+test('a capture with supplied pixels or a canvas never touches the main window', async () => {
+  const calls = []
+  const mainWindow = {
+    visible: true,
+    focused: true,
+    isDestroyed: () => false,
+    isVisible () { return this.visible },
+    isMinimized: () => false,
+    isFocused () { return this.focused },
+    hide () { calls.push('hide') },
+    show () { calls.push('show') },
+    showInactive () { calls.push('showInactive') },
+    focus () { calls.push('focus') }
+  }
+  const harness = createHarness({
+    screenshot: { hideMainWindowOnCapture: true },
+    getMainWindow: () => mainWindow
+  })
+
+  const image = await harness.domain.createCaptureWindow({ mode: 'image', imageBuffer: Buffer.from([1]) })
+  const canvas = await harness.domain.createCaptureWindow({ mode: 'canvas' })
+  assert.deepEqual(calls, [])
+  image.close()
+  canvas.close()
+  assert.deepEqual(calls, [])
+})
+
+test('a window-creation failure restores the main window before surfacing the error', async () => {
+  const calls = []
+  const mainWindow = {
+    visible: true,
+    isDestroyed: () => false,
+    isVisible () { return this.visible },
+    isMinimized: () => false,
+    isFocused: () => false,
+    hide () { this.visible = false; calls.push('hide') },
+    show () { this.visible = true; calls.push('show') },
+    showInactive () { this.visible = true; calls.push('showInactive') },
+    focus () { calls.push('focus') }
+  }
+  const harness = createHarness({
+    screenshot: { hideMainWindowOnCapture: true },
+    getMainWindow: () => mainWindow,
+    createLocalWindow: () => { throw new Error('no window') },
+    ...regionCaptureDeps()
+  })
+
+  await assert.rejects(harness.domain.createCaptureWindow({ mode: 'region' }), /no window/)
+  assert.deepEqual(calls, ['hide', 'showInactive'])
+  assert.equal(mainWindow.visible, true)
+})
+
+test('turning the capture auto-hide switch off keeps the main window visible', async () => {
+  const calls = []
+  const mainWindow = {
+    visible: true,
+    isDestroyed: () => false,
+    isVisible () { return this.visible },
+    isMinimized: () => false,
+    isFocused: () => true,
+    hide () { calls.push('hide') },
+    show () { calls.push('show') },
+    showInactive () { calls.push('showInactive') },
+    focus () { calls.push('focus') }
+  }
+  const harness = createHarness({
+    screenshot: { hideMainWindowOnCapture: false },
+    getMainWindow: () => mainWindow,
+    ...regionCaptureDeps()
+  })
+
+  const win = await harness.domain.createCaptureWindow({ mode: 'region' })
+  assert.deepEqual(calls, [])
+  assert.equal(mainWindow.visible, true)
+  win.close()
+  assert.deepEqual(calls, [])
 })
 
 test('a cursor failure or timeout degrades to a null cursor without breaking the capture (P0-2/S9b)', async () => {

@@ -28,6 +28,7 @@ function createTrayController({
   t,
   log,
   getSettings,
+  updateSettings,
   isGameModeEnabled,
   createMainWindow,
   executeFunction,
@@ -73,10 +74,23 @@ function createTrayController({
     const recordDomain = getRecordDomain()
     const selectionDomain = getSelectionDomain()
     const exportResultService = getExportResultService()
+    const hideMainWindowOnCapture = settings.screenshot?.hideMainWindowOnCapture !== false
     return buildTrayMenuTemplate({
       gameMode,
       screenshotAccelerator: settings.shortcuts.screenshot,
       clipboardEnabled: settings.clipboard.enabled,
+      hideMainWindowOnCapture,
+      setHideMainWindowOnCapture: typeof updateSettings === 'function'
+        ? (enabled) => {
+            Promise.resolve()
+              .then(() => updateSettings({ screenshot: { hideMainWindowOnCapture: enabled === true } }))
+              .then(() => refresh())
+              .catch((error) => {
+                log('Tray capture-hide setting failed:', error.message)
+                refresh()
+              })
+          }
+        : null,
       translationProxy: proxyState,
       setTranslationProxyEnabled: (enabled) => proxyBridge.setEnabled(enabled),
       executeFunction: (name) => {
