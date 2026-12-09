@@ -38,6 +38,12 @@ function registerSelectionIpc({ ipcMain, controller }) {
   // handler only validates the action. Per-window serialization now lives in the
   // stream controllers keyed by window.
   ipcMain.on('toolbar:action', async (_event, { action, text } = {}) => {
+    // The domain owns one implementation shared with the native host's click
+    // frames. Controllers without it (older test fakes) keep the inline path.
+    if (typeof controller.performToolbarAction === 'function') {
+      await controller.performToolbarAction({ action, text })
+      return
+    }
     if (!text) return
     const toolbarConfig = getSettings().selectionToolbar
     const visibleActions = getVisibleToolbarActions(toolbarConfig)

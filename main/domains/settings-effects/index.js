@@ -1,6 +1,7 @@
 'use strict'
 
 const { loginItemSettings } = require('../../services/tray-only-launch')
+const { buildNativeToolbarConfig } = require('../../services/selection-toolbar-config')
 
 function createSettingsEffects(deps) {
   const {
@@ -46,6 +47,13 @@ function createSettingsEffects(deps) {
       id: 'system.enableTray',
       // gameMode already rebuilds the tray; avoid double work in the same update
       when: (patch) => patch.system?.gameMode === undefined && patch.system?.enableTray !== undefined,
+      run: () => createTrayIcon()
+    },
+    {
+      // The tray's capture auto-hide checkbox mirrors this setting, and the tray
+      // template resolves its checked state at build time.
+      id: 'screenshot.hideMainWindowOnCapture',
+      when: (patch) => patch.screenshot?.hideMainWindowOnCapture !== undefined,
       run: () => createTrayIcon()
     },
     {
@@ -143,9 +151,24 @@ function createSettingsEffects(deps) {
     {
       id: 'selectionToolbar.clipboardFallback',
       when: (patch) => patch.selectionToolbar?.clipboardFallback !== undefined,
-      run: (_patch, settings) => selectionHookServiceRef.get()?.updateStartOptions({
-        enableClipboard: settings.selectionToolbar.clipboardFallback
-      })
+      run: (_patch, settings) => {
+        selectionHookServiceRef.get()?.updateStartOptions({
+          enableClipboard: settings.selectionToolbar.clipboardFallback
+        })
+        // The native host serves the copy fallback itself now; a refresh keeps
+        // the two hosts' start options in sync without forcing a restart.
+        selectionHookServiceRef.refresh?.()
+      }
+    },
+    {
+      // Native backend: every patch that can change what the strip renders is
+      // pushed as a complete policy object. The legacy host ignores the key.
+      id: 'selectionToolbar.native',
+      when: (patch) => !!patch.selectionToolbar || patch.language !== undefined
+        || patch.theme !== undefined || patch.mainColor !== undefined || patch.borderRadius !== undefined,
+      run: (_patch, settings) => {
+        selectionHookServiceRef.get()?.syncNativeToolbarConfig?.(buildNativeToolbarConfig(settings))
+      }
     },
     {
       id: 'selectionToolbar.enabled',
@@ -171,6 +194,9 @@ function createSettingsEffects(deps) {
     { id: 'language', run: (settings) => broadcastInterfaceLanguage?.(settings?.language) },
     // Same reason as the update path: the tray resolves its labels at build time.
     { id: 'language.tray', run: () => createTrayIcon() },
+    // Restoring the defaults turns the capture auto-hide switch back on, and the
+    // tray checkbox is a snapshot; rebuild it with the rest of the reset.
+    { id: 'screenshot.hideMainWindowOnCapture', run: () => createTrayIcon() },
     { id: 'system.updateChannel', run: (settings) => getUpdateService()?.setChannel(settings.system.updateChannel) },
     // D01 (plan item 03): restoring the defaults turns the scheduled check back off, so the
     // reset has to run the SAME arm/disarm logic as the switch. Without it the saved setting
@@ -185,9 +211,18 @@ function createSettingsEffects(deps) {
     },
     {
       id: 'selectionToolbar.clipboardFallback',
-      run: (settings) => selectionHookServiceRef.get()?.updateStartOptions({
-        enableClipboard: settings.selectionToolbar.clipboardFallback
-      })
+      run: (settings) => {
+        selectionHookServiceRef.get()?.updateStartOptions({
+          enableClipboard: settings.selectionToolbar.clipboardFallback
+        })
+        selectionHookServiceRef.refresh?.()
+      }
+    },
+    {
+      id: 'selectionToolbar.native',
+      run: (settings) => {
+        selectionHookServiceRef.get()?.syncNativeToolbarConfig?.(buildNativeToolbarConfig(settings))
+      }
     },
     { id: 'selectionToolbar.enabled', run: () => deps.applySelectionEnabled?.() },
     { id: 'search', run: () => searchDomain?.notifySettingsChanged() }

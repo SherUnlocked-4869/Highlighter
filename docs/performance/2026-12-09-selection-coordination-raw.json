@@ -1,0 +1,44 @@
+{
+  "kind": "selection-clipboard-coordination",
+  "measuredAt": "2026-12-09T08:18:37.820Z",
+  "machine": {
+    "platform": "win32",
+    "node": "v24.15.0"
+  },
+  "samples": 200,
+  "legacy": {
+    "client": "legacy-cpp-addon",
+    "transport": "N-API async worker -> HLC1 named pipe",
+    "sidecarBuildId": "hl_dca852e3710d06c65e956412ba173567c79000ddae1f120cef23ff3b2a701698",
+    "samples": {
+      "count": 200,
+      "meanMicros": 137.1,
+      "p50Micros": 52.2,
+      "p90Micros": 93.2,
+      "p95Micros": 151.2,
+      "minMicros": 47.5,
+      "maxMicros": 13752.5
+    }
+  },
+  "native": {
+    "client": "native-rust-host",
+    "transport": "JSONL control frame -> lease worker -> HLC1 named pipe",
+    "sidecarBuildId": "hl_dca852e3710d06c65e956412ba173567c79000ddae1f120cef23ff3b2a701698",
+    "configureMicros": 464.8,
+    "samples": {
+      "count": 200,
+      "meanMicros": 124.1,
+      "p50Micros": 98.1,
+      "p90Micros": 175.4,
+      "p95Micros": 217.5,
+      "minMicros": 76.6,
+      "maxMicros": 1879
+    }
+  },
+  "speedup": {
+    "p50": 0.53,
+    "p95": 0.7,
+    "mean": 1.1
+  },
+  "note": "The legacy addon number is an in-process lower bound; the legacy product path adds main-process -> utility-process message hops. The native path includes the JSONL control frame, a lease worker thread and the same HLC1 pipe round trip."
+}

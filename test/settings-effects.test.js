@@ -158,7 +158,7 @@ test('reset reapplies the documented effect set', () => {
   // build time), so the reset path now records that call as well.
   // D01 (plan item 03): the reset also applies the auto-check switch, so restoring the
   // default (off) must reach the same service the switch does - peek only, never construct.
-  assert.deepEqual(calls.map((c) => c.name), ['gameMode', 'appearance', 'tray', 'channel', 'autoCheck', 'clipboard', 'search'])
+  assert.deepEqual(calls.map((c) => c.name), ['gameMode', 'appearance', 'tray', 'tray', 'channel', 'autoCheck', 'clipboard', 'search'])
 })
 
 test('update effect ids are stable for contract tests', () => {
@@ -168,6 +168,7 @@ test('update effect ids are stable for contract tests', () => {
     'system.autoStart',
     'system.gameMode',
     'system.enableTray',
+    'screenshot.hideMainWindowOnCapture',
     'system.updateChannel',
     // D01: opt-in scheduler switch, ordered with the other system.update* effects.
     'system.autoCheckUpdates',
@@ -183,9 +184,26 @@ test('update effect ids are stable for contract tests', () => {
     'clipboard',
     'clipboard.appearance',
     'selectionToolbar.clipboardFallback',
+    'selectionToolbar.native',
     'selectionToolbar.enabled',
     'selectionToolbar.conversation.persist'
   ])
+})
+
+test('the capture auto-hide switch rebuilds the tray checkbox', () => {
+  const { domain, calls } = createHarness()
+  domain.applyUpdate(
+    { screenshot: { hideMainWindowOnCapture: false } },
+    { screenshot: { hideMainWindowOnCapture: false } }
+  )
+  assert.equal(calls.filter((call) => call.name === 'tray').length, 1, 'the tray template is a snapshot and must be rebuilt')
+
+  calls.length = 0
+  domain.applyUpdate(
+    { screenshot: { captureCursor: true } },
+    { screenshot: { hideMainWindowOnCapture: false, captureCursor: true } }
+  )
+  assert.equal(calls.filter((call) => call.name === 'tray').length, 0, 'unrelated screenshot writes must not rebuild it')
 })
 
 // ---------------------------------------------------------------------------

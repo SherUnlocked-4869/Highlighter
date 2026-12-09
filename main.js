@@ -84,7 +84,7 @@ const { createFakeEverythingQuery } = require('./main/services/e2e-fake-everythi
 const { RecordingService } = require('./main/services/recording-service')
 const { LongCaptureSession } = require('./main/services/long-capture-session')
 const { findNativeDisplay, getNativeDisplayBounds, readPngSize } = require('./main/services/capture-geometry')
-const { listNativeDisplays } = require('./main/services/native-display-list')
+const { listNativeDisplays } = require('./main/services/native-display-list'); const { createNativeCapture } = require('./main/services/native-capture')
 const { buildTableFromOcr } = require('./capture/recognition-utils')
 const { createPinDomain } = require('./main/domains/pin')
 const { createCaptureDomain } = require('./main/domains/capture')
@@ -601,22 +601,22 @@ captureDomain = createCaptureDomain({
   getSettings,
   log,
   assertGameModeDisabled,
-  getScreenshotDesktop: () => require('screenshot-desktop'),
-  listNativeDisplays,
-  findNativeDisplay,
+  nativeCapture: createNativeCapture({ execFile }),
+  listNativeDisplays, findNativeDisplay,
   getNativeDisplayBounds,
   readPngSize,
   shouldFilterApp,
   pinDomain,
   createRecordWindow: (...args) => recordDomain.createRecordWindow(...args),
   createLongCaptureFromSelection: (...args) => longCaptureDomain.createLongCaptureFromSelection(...args),
+  isLongCaptureActive: () => longCaptureDomain?.isTaskActive?.() === true, isRecordingActive: () => recordDomain?.getActiveState?.() != null,
   createRecognitionWindow: (...args) => recognitionDomain.createRecognitionWindow(...args),
   persistHistory: (...args) => persistHistory(...args),
   saveImageBuffer: (...args) => saveImageBuffer(...args),
   imageDataToBuffer,
   dataUrlToBuffer,
   bufferToDataUrl,
-  performanceMonitor,
+  performanceMonitor, getMainWindow: () => mainWindow,
   cursorProvider,
   getCaptureDocumentService: () => captureDocumentService,
   // Feature A: the export-result registry is created inside initializeStore(), which runs after this
@@ -731,7 +731,7 @@ selectionDomain = createSelectionDomain({
   shell,
   nativeTheme,
   powerMonitor,
-  utilityProcess,
+  utilityProcess, enableNativeSelectionBackend: !e2eContext.enabled,
   createLocalWindow,
   rootDirectory: __dirname,
   isWin,
@@ -780,7 +780,7 @@ settingsEffects = createSettingsEffects({
   },
   searchDomain,
   selectionHookServiceRef: {
-    get: () => selectionDomain.hookService()
+    get: () => selectionDomain.hookService(), refresh: () => selectionDomain.refreshSelectionBackend()
   },
   syncConversationStore: () => selectionDomain.syncConversationStore(),
   applySelectionEnabled: () => { if (!e2eContext.enabled) selectionDomain.applySelectionEnabled() },
@@ -917,7 +917,7 @@ const trayController = createTrayController({
   nativeTheme,
   t,
   log,
-  getSettings,
+  getSettings, updateSettings: (patch) => settingsService.updateSettings(patch),
   isGameModeEnabled,
   createMainWindow,
   executeFunction: (name) => functionRouter.executeFunction(name),

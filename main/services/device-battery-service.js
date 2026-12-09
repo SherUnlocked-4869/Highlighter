@@ -49,15 +49,35 @@ function createDeviceBatteryService({
   // Last real reading, replayed on page re-entry so the panel never flashes empty.
   let lastReading = null
 
+  // The native helper settles every source before it reports ready, but it lists
+  // the devices it has found while its status is still 'loading'. Those snapshots
+  // are real readings, not a cold start: treating them like the empty first line
+  // kept the cached values (and the "updating" marker) on screen for as long as
+  // the slowest source took to enumerate.
+  function carriesReading(next) {
+    return next.devices.length > 0 || next.system.state !== 'unavailable'
+  }
+
   function publish(next, { updatedAt } = {}) {
-    const at = updatedAt !== undefined
-      ? updatedAt
-      : next.status === 'ready' || next.status === 'partial' ? now() : null
-    if (next.status === 'ready' || next.status === 'partial') {
+    const reading = next.status === 'ready' || next.status === 'partial' || carriesReading(next)
+    const at = updatedAt !== undefined ? updatedAt : reading ? now() : null
+    if (reading) {
       lastReading = { system: next.system, devices: next.devices, updatedAt: at }
     }
     snapshot = { ...next, updatedAt: at, revision: ++revision }
     onSnapshot(snapshot)
+  }
+
+  // Sources report one after another, so a settling snapshot can list only part of
+  // the cached devices. Keep the rows it has not listed again yet, flagged stale,
+  // rather than dropping devices the page was already showing.
+  function withCachedDevices(next) {
+    if (!lastReading) return next
+    const listed = new Set(next.devices.map((device) => device.id))
+    const carried = lastReading.devices
+      .filter((device) => !listed.has(device.id))
+      .map((device) => ({ ...device, stale: true }))
+    return carried.length ? { ...next, devices: [...next.devices, ...carried] } : next
   }
 
   // Republish the last real reading, flagged so the renderer can mark it cached.
@@ -136,9 +156,12 @@ function createDeviceBatteryService({
       } else if (run.sawResult) {
         throw new Error('battery-loading-after-result')
       }
-      // A cold sidecar reports loading first; keep showing the cached reading.
-      if (next.status === 'loading' && lastReading) replay('loading')
-      else publish(next)
+      // A cold-starting helper first reports an empty loading snapshot; keep showing
+      // the cached reading instead of flashing an empty panel. As soon as it reports
+      // a reading, publish that (keeping the cached devices it has not listed again
+      // yet) so the page stops presenting the old values as "still updating".
+      if (next.status === 'loading' && !carriesReading(next) && lastReading) replay('loading')
+      else publish(next.status === 'loading' ? withCachedDevices(next) : next)
       if (receipt && pendingRefresh?.run === run && pendingRefresh.id === receipt.id) {
         finishRefresh(next.status === 'partial' ? 'partial' : receipt.status)
       }

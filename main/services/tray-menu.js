@@ -52,6 +52,10 @@ function buildTrayMenuTemplate({
   setGameModeEnabled,
   openHistory,
   openMainWindow,
+  // The auto-hide preference is a capture setting, not a manual show/hide action.
+  // It only renders when the host can persist the new value.
+  hideMainWindowOnCapture = true,
+  setHideMainWindowOnCapture = null,
   showConversation,
   exitClickThrough,
   quit
@@ -258,6 +262,15 @@ function buildTrayMenuTemplate({
     ]
   }
 
+  const captureHideEntry = typeof setHideMainWindowOnCapture === 'function'
+    ? {
+        label: t('main.tray.hide-main-window-on-capture'),
+        type: 'checkbox',
+        checked: hideMainWindowOnCapture !== false,
+        click: () => setHideMainWindowOnCapture(hideMainWindowOnCapture !== true)
+      }
+    : null
+
   // A06: low-frequency tools. The parent stays enabled in game mode on purpose: the
   // click-through exit and the proxy toggle below are recovery/diagnostic entries that
   // must remain reachable while every summon item in this list is greyed out.
@@ -319,6 +332,7 @@ function buildTrayMenuTemplate({
       checked: gameMode === true,
       click: () => setGameModeEnabled(gameMode !== true)
     },
+    ...(captureHideEntry ? [captureHideEntry] : []),
     { label: t('main.tray.capture-history'), click: openHistory },
     { label: t('main.tray.show-main-window'), click: openMainWindow },
     { type: 'separator' },

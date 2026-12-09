@@ -1,6 +1,6 @@
 {
   "name": "highlighter-snowshot",
-  "version": "5.2.0",
+  "version": "5.2.1",
   "description": "Highlighter - 截图、标注、OCR、翻译与 AI 桌面效率工具",
   "main": "main.js",
   "author": "Highlighter",
@@ -31,9 +31,12 @@
     "build:shutter-sound": "node scripts/build-shutter-sound.js",
     "build:focused-window": "node scripts/build-focused-window.js",
     "build:window-frames": "node scripts/build-window-frames.js",
+    "build:capture-helper": "node scripts/build-capture-helper.js",
+    "build:selection-host": "node scripts/build-selection-host.js",
+    "build:matcher-wasm": "node scripts/build-matcher-wasm.js",
     "build:selection": "node node_modules/node-gyp/bin/node-gyp.js rebuild --directory vendor/selection-hook",
     "test:clipboard:native": "node scripts/test-selection-clipboard-native.js && cargo test --locked --manifest-path native/clipboard/Cargo.toml && node --test test/clipboard-*.test.js test/selection-native-build.test.js",
-    "build:native": "npm run stop:app && npm run build:smart-select && npm run build:ocr && npm run build:everything && npm run build:selection && npm run build:clipboard && npm run build:device-battery && npm run build:shutter-sound && npm run build:focused-window && npm run build:window-frames",
+    "build:native": "npm run stop:app && npm run build:smart-select && npm run build:ocr && npm run build:everything && npm run build:selection && npm run build:clipboard && npm run build:device-battery && npm run build:shutter-sound && npm run build:focused-window && npm run build:window-frames && npm run build:capture-helper && npm run build:selection-host",
     "check": "node scripts/check-js.js && npm run check:architecture && npm run check:i18n && npm run check:review-evidence",
     "check:review-evidence": "node scripts/check-review-evidence.js",
     "report:release-size": "node scripts/report-release-size.js",
@@ -120,6 +123,20 @@
         "to": "native/window-frames",
         "filter": [
           "HighlighterWindowFrames.exe"
+        ]
+      },
+      {
+        "from": "native/capture-helper/bin",
+        "to": "native/capture-helper",
+        "filter": [
+          "HighlighterCaptureHelper.exe"
+        ]
+      },
+      {
+        "from": "native/selection-host/bin",
+        "to": "native/selection-host",
+        "filter": [
+          "HighlighterSelectionHost.exe"
         ]
       },
       {

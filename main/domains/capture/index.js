@@ -20,6 +20,7 @@ const { resolveEditorLayout, scaleFactorFor } = require('../../../shared/editor-
 const { captureForeground } = require('../../services/focused-window-capture')
 const { physicalSelection, probeWindowFrames } = require('../../services/window-frames-probe')
 const { createClipboardImageWriter } = require('../../services/clipboard-publish')
+const { createCaptureMainWindowGate } = require('../../services/capture-main-window')
 // B01: the saved-path notice is the one main-process surface a skipped explicit save can
 // use after the overlay is closed. i18n-bootstrap itself is dependency-free.
 const { t } = require('../../services/i18n-bootstrap')
@@ -214,9 +215,17 @@ function createCaptureDomain(deps) {
     isWin,
     createLocalWindow,
     getSettings,
+    // Optional: unit tests and hosts without a main window simply never hide one.
+    getMainWindow = null,
     log,
     assertGameModeDisabled,
-    getScreenshotDesktop = () => deps.screenshotDesktop,
+    // Lazy require: the legacy backend is only needed when the Rust helper is unavailable, and
+    // the require itself (with its bundled helper discovery) is the expensive part at startup.
+    getScreenshotDesktop = () => deps.screenshotDesktop || require('screenshot-desktop'),
+    // 2026-12-08 Rust capture helper client (main/services/native-capture.js). Optional: unit
+    // tests and non-Windows hosts construct the domain without it, and every failure below
+    // falls back to the original screenshot-desktop path.
+    nativeCapture = null,
     listNativeDisplays,
     findNativeDisplay,
     getNativeDisplayBounds,
@@ -225,6 +234,11 @@ function createCaptureDomain(deps) {
     pinDomain,
     createRecordWindow,
     createLongCaptureFromSelection,
+    // Optional: long capture/region recording close the capture window before
+    // their own overlay/controller, so the restore must wait for that session.
+    isLongCaptureActive = null,
+    // Same for a region recording started from the capture toolbar.
+    isRecordingActive = null,
     createRecognitionWindow,
     persistHistory,
     saveImageBuffer,
@@ -651,6 +665,18 @@ function createCaptureDomain(deps) {
   // 通过既有通道的 meta.serialNumber 回报（不新增通道）；这里只接受前进。
   let captureSerialSeq = 1
 
+  // Real screen captures hide the main window before the frame is grabbed and
+  // restore it when the editor closes. The setting is read at capture time, so a
+  // mid-session toggle applies to the next screenshot without a restart.
+  const captureMainWindow = typeof getMainWindow === 'function'
+    ? createCaptureMainWindowGate({
+        getMainWindow,
+        shouldHide: () => getSettings()?.screenshot?.hideMainWindowOnCapture !== false,
+        shouldHold: () => isLongCaptureActive?.() === true || isRecordingActive?.() === true,
+        log
+      })
+    : null
+
   // 渲染层回报的序号是本张图"下一个该用的号"，比当前值大才推进 —— 同一张图可能经多条
   // 路径回报（保存/贴图/导出 PDF/关窗），重复回报不会把计数推过头。
   function reportCaptureSerial(meta) {
@@ -768,6 +794,53 @@ function createCaptureDomain(deps) {
     }
   }
 
+  // The Rust helper is a single executable with no daemon, so a missing/broken build must not
+  // cost a process spawn on every capture: the first "permanent" failure disables it for this
+  // session and the legacy path keeps working. Timeouts are not permanent and are retried.
+  let nativeCaptureHelperDisabled = !nativeCapture
+  const PERMANENT_HELPER_ERRORS = new Set(['helper-missing', 'helper-start-failed', 'helper-protocol'])
+
+  function disableNativeCaptureHelper(error) {
+    if (!error || !PERMANENT_HELPER_ERRORS.has(error.code)) return
+    nativeCaptureHelperDisabled = true
+    log('Native capture helper disabled:', error.message)
+  }
+
+  // Display discovery is cached for the life of the app. Prefer the Rust helper (one spawn,
+  // no csc.exe) and fall back to screenshot-desktop's cmd.exe helper.
+  async function resolveNativeDisplays(screenshotDesktop) {
+    if (!nativeCaptureHelperDisabled) {
+      const listed = await nativeCapture.listDisplays()
+      if (listed?.displays?.length) return listed.displays
+      const error = listed?.error || { code: 'helper-empty', message: 'empty display list' }
+      log('Native capture helper display list fallback:', error.message)
+      disableNativeCaptureHelper(error)
+    }
+    return listNativeDisplays(screenshotDesktop.parseDisplaysOutput)
+  }
+
+  // Returns the PNG buffer for one display. The helper already enforces its own timeout; the
+  // legacy cmd.exe pipeline has none of its own, so it keeps the original guard.
+  async function captureNativeDisplay(screenshotDesktop, nativeDisplay) {
+    if (!nativeCaptureHelperDisabled) {
+      const captured = await nativeCapture.capture(nativeDisplay.id)
+      if (captured?.imageBuffer) return captured.imageBuffer
+      const error = captured?.error || { code: 'helper-empty', message: 'empty capture' }
+      log('Native capture helper fallback:', error.message)
+      disableNativeCaptureHelper(error)
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`原生抓屏超时（${NATIVE_CAPTURE_TIMEOUT_MS}ms）`)),
+        NATIVE_CAPTURE_TIMEOUT_MS
+      )
+      screenshotDesktop({ format: 'png', screen: nativeDisplay.id }).then(
+        (result) => { clearTimeout(timer); resolve(result) },
+        (error) => { clearTimeout(timer); reject(error) }
+      )
+    })
+  }
+
   async function getDisplayCapture(display, isCurrent = () => true) {
     const scaleFactor = display.scaleFactor || 1
     let fallbackReason = null
@@ -775,7 +848,7 @@ function createCaptureDomain(deps) {
       try {
         fallbackReason = 'native-display-discovery'
         const screenshotDesktop = getScreenshotDesktop()
-        if (!nativeDisplayListPromise) nativeDisplayListPromise = listNativeDisplays(screenshotDesktop.parseDisplaysOutput)
+        if (!nativeDisplayListPromise) nativeDisplayListPromise = resolveNativeDisplays(screenshotDesktop)
         const nativeDisplays = await nativeDisplayListPromise
         const physicalBounds = screen.dipToScreenRect(null, display.bounds)
         const nativeDisplay = findNativeDisplay(
@@ -785,18 +858,7 @@ function createCaptureDomain(deps) {
         )
         if (nativeDisplay) {
           fallbackReason = 'native-capture-failed'
-          // The capture helper is an external cmd.exe pipeline with no timeout of
-          // its own; without this guard a hung spawn would wedge window creation.
-          const buffer = await new Promise((resolve, reject) => {
-            const timer = setTimeout(
-              () => reject(new Error(`原生抓屏超时（${NATIVE_CAPTURE_TIMEOUT_MS}ms）`)),
-              NATIVE_CAPTURE_TIMEOUT_MS
-            )
-            screenshotDesktop({ format: 'png', screen: nativeDisplay.id }).then(
-              (result) => { clearTimeout(timer); resolve(result) },
-              (error) => { clearTimeout(timer); reject(error) }
-            )
-          })
+          const buffer = await captureNativeDisplay(screenshotDesktop, nativeDisplay)
           const nativeBounds = getNativeDisplayBounds(nativeDisplay)
           // Read the dimensions straight out of the PNG IHDR chunk so a
           // wrong-sized capture fails without decoding a full-screen bitmap.
@@ -1100,6 +1162,11 @@ function createCaptureDomain(deps) {
       : options.imageDataUrl
         ? dataUrlToBuffer(options.imageDataUrl)
         : null
+    // Only a frame that is about to be grabbed from the screen needs the main
+    // window hidden. History re-edits and blank canvases already carry their
+    // pixels and must leave the window alone.
+    const realScreenCapture = !suppliedImageBuffer && mode !== 'canvas'
+    if (realScreenCapture) await captureMainWindow?.hide(createSeq)
     const rawCapturePromise = suppliedImageBuffer || options.mode === 'canvas'
       ? Promise.resolve({
           imageBuffer: suppliedImageBuffer || Buffer.alloc(0),
@@ -1133,37 +1200,47 @@ function createCaptureDomain(deps) {
     const smartSelectSession = await smartSelectPromise
     if (createSeq !== captureCreateSeq) {
       smartSelectSession?.dispose()
+      if (realScreenCapture) captureMainWindow?.restore(createSeq)
       return null
     }
     if (currentCaptureWindow && !currentCaptureWindow.isDestroyed()) currentCaptureWindow.close()
     const transparent = mode === 'canvas' || !!options.transparent
     const pagePath = path.join(rootDirectory, 'capture', 'capture.html')
-    const captureWindow = createLocalWindow(pagePath, {
-      role: 'capture-editor',
-      x: captureBounds.x,
-      y: captureBounds.y,
-      width: Math.min(captureBounds.width, 800),
-      height: Math.min(captureBounds.height, 600),
-      frame: false,
-      transparent,
-      backgroundColor: transparent ? '#00ffffff' : '#000000',
-      fullscreenable: true,
-      alwaysOnTop: true,
-      skipTaskbar: true,
-      show: false,
-      opacity: 0,
-      resizable: false,
-      movable: false,
-      hasShadow: !transparent,
-      webPreferences: {
-        preload: path.join(rootDirectory, 'preload-capture.js'),
-        backgroundThrottling: false,
-        // P0-7-T5：快门音由渲染层 play() 触发，截图窗口没有用户手势，
-        // 必须放开自动播放策略，否则 play() 会被 Autoplay Policy 拒绝。
-        autoplayPolicy: 'no-user-gesture-required'
-      }
-    })
+    let captureWindow
+    try {
+      captureWindow = createLocalWindow(pagePath, {
+        role: 'capture-editor',
+        x: captureBounds.x,
+        y: captureBounds.y,
+        width: Math.min(captureBounds.width, 800),
+        height: Math.min(captureBounds.height, 600),
+        frame: false,
+        transparent,
+        backgroundColor: transparent ? '#00ffffff' : '#000000',
+        fullscreenable: true,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        show: false,
+        opacity: 0,
+        resizable: false,
+        movable: false,
+        hasShadow: !transparent,
+        webPreferences: {
+          preload: path.join(rootDirectory, 'preload-capture.js'),
+          backgroundThrottling: false,
+          // P0-7-T5：快门音由渲染层 play() 触发，截图窗口没有用户手势，
+          // 必须放开自动播放策略，否则 play() 会被 Autoplay Policy 拒绝。
+          autoplayPolicy: 'no-user-gesture-required'
+        }
+      })
+    } catch (error) {
+      // The window never existed, so no 'closed' event will restore the main
+      // window; undo the hide before surfacing the failure.
+      if (realScreenCapture) captureMainWindow?.restore(createSeq)
+      throw error
+    }
     currentCaptureWindow = captureWindow
+    if (realScreenCapture) captureMainWindow?.markWindowCreated(createSeq)
     let windowClosing = false
     try {
       options.onWindowCreated?.(captureWindow)
@@ -1177,6 +1254,9 @@ function createCaptureDomain(deps) {
         smartSelectSession?.dispose()
         captureWindow._smartSelectContext = null
         if (currentCaptureWindow === captureWindow) currentCaptureWindow = null
+        // A superseded capture's token no longer matches, so this shows the main
+        // window only when the editor that hid it is the one closing.
+        if (realScreenCapture) captureMainWindow?.restore(createSeq)
         const pinWindow = captureWindow._pendingPinWindow || captureWindow._editingPinWindow
         if (!pinWindow?._pendingRecognition || pinWindow._pinVisible) setImmediate(() => pinDomain?.bringPinToFront(pinWindow))
       })
@@ -1286,6 +1366,7 @@ function createCaptureDomain(deps) {
       sendCaptureInit(captureWindow)
       return captureWindow
     } catch (error) {
+      if (realScreenCapture) captureMainWindow?.restore(createSeq)
       if (!captureWindow.isDestroyed()) captureWindow.close()
       throw error
     }

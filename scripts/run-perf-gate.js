@@ -22,7 +22,7 @@
 // no source change - see test/usage-query.test.js assertBudget).
 //
 // Usage
-//   node scripts/run-perf-gate.js                       # usage-query + capture-first-paint
+//   node scripts/run-perf-gate.js                       # usage-query + capture-first-paint + matcher
 //   node scripts/run-perf-gate.js --repeat 3            # repeat each file 3x
 //   node scripts/run-perf-gate.js --include-flake-check # also run clipboard-coordination x2
 //   node scripts/run-perf-gate.js --sandbox-hook <abs path to no-sandbox spawn hook>
@@ -38,7 +38,7 @@ const os = require('node:os')
 const path = require('node:path')
 
 const ROOT = path.resolve(__dirname, '..')
-const DEFAULT_FILES = ['test/usage-query.test.js', 'test/capture-first-paint.test.js']
+const DEFAULT_FILES = ['test/usage-query.test.js', 'test/capture-first-paint.test.js', 'test/f06-matcher-pruning.test.js']
 const FLAKE_FILES = ['test/clipboard-coordination.test.js']
 
 function parseArgs(argv) {

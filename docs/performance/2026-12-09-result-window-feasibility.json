@@ -1,0 +1,36 @@
+{
+  "kind": "result-window-migration-feasibility",
+  "capturedAt": "2026-12-09T09:55:00+08:00",
+  "question": "Should the 划词 result (action) window move from Electron BrowserWindow to a Rust-owned window hosting WebView2?",
+  "conditions": {
+    "machine": "Windows 11 26300, single 2240x1400 @150%",
+    "windows": "probe windows parked off-screen; Electron probe loaded the production action/action.html through SelectionWindowManager",
+    "runtime": "WebView2 Runtime 158.0.4370.x installed",
+    "probeCrate": "native/result-window-probe"
+  },
+  "electronResultWindow": {
+    "cold": { "count": 8, "p50": 179.7, "p90": 382.9, "p95": 382.9, "max": 382.9, "units": "ms, create+load+show -> renderer 2nd animation frame" },
+    "warm": { "count": 20, "p50": 29.6, "p90": 36.8, "p95": 38.3, "max": 40.7, "units": "ms, hidden->show + payload -> renderer 2nd animation frame" },
+    "processTree": { "processes": 4, "workingSetMiB": 352.1, "privateMiB": 161.4, "note": "standalone Electron probe process tree including the app main process" }
+  },
+  "rustWebView2": {
+    "firstWebViewCreateMs": 390.85,
+    "secondWebViewInSameProcessCreateMs": 82.68,
+    "firstWebViewCreateMsSecondRun": 421.02,
+    "actionHtmlWarmCreateMs": 76.99,
+    "processTree": { "processes": 9, "workingSetMiB": 408.4, "privateMiB": 361.7, "note": "probe process + 6 msedgewebview2 processes; includes a probe-only main process" },
+    "hiddenPaint": "not measured: off-screen hidden windows throttle requestAnimationFrame; a visible window would have added ~1 frame plus WebView compositor latency"
+  },
+  "decision": "Do not migrate the result window to Rust/WebView2 in this round.",
+  "reasons": [
+    "Cold creation is ~2.2-3x slower than the Electron window (390-540 ms first WebView2 environment vs 180 ms p50 Electron) unless pre-created at startup, which moves the cost to startup and keeps ~9 processes resident.",
+    "Process tree private bytes are ~2.2x higher (361.7 MiB vs 161.4 MiB) and the process count is more than doubled.",
+    "The result window is not the chain bottleneck: AI first-token latency dominates (hundreds of ms), and the window already shows before that.",
+    "Parity work is large: the action window owns pin/blur/size persistence/tray restore/IME/copy/export and a 18-channel preload contract; a Rust+WebView2 host would need a preload shim and another IPC bridge, i.e. a new regression surface."
+  ],
+  "ifRevisited": [
+    "Create the WebView2 environment once at process start and keep a hidden result window warm, then measure visible show->paint on a real monitor.",
+    "Reuse the existing action.html/locales/styling via a custom scheme + injected window.actionAPI shim over postMessage.",
+    "Keep the Electron path as default until pin/blur/IME/size/restore/export parity is proven on the real-device checklist."
+  ]
+}

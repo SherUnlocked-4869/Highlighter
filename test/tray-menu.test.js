@@ -165,6 +165,38 @@ test('the tools submenu groups the low-frequency entries and keeps the recovery 
   ])
 })
 
+test('the tray mirrors the auto-hide-on-capture switch and writes the opposite value', () => {
+  const calls = []
+  const template = buildTrayMenuTemplate({
+    hideMainWindowOnCapture: true,
+    setHideMainWindowOnCapture: (enabled) => calls.push(['set', enabled]),
+    executeFunction: () => {},
+    setGameModeEnabled: () => {},
+    openHistory: () => {},
+    openMainWindow: () => {},
+    showConversation: () => {},
+    quit: () => {}
+  })
+  const entry = template.find((item) => item.label === label('main.tray.hide-main-window-on-capture'))
+  assert.ok(entry, 'the tray carries the capture auto-hide switch')
+  assert.equal(entry.type, 'checkbox')
+  assert.equal(entry.checked, true)
+  entry.click()
+  assert.deepEqual(calls, [['set', false]])
+
+  // Without a persistence callback the row would be a dead checkbox, so it is absent.
+  const withoutSetter = buildTrayMenuTemplate({
+    hideMainWindowOnCapture: true,
+    executeFunction: () => {},
+    setGameModeEnabled: () => {},
+    openHistory: () => {},
+    openMainWindow: () => {},
+    showConversation: () => {},
+    quit: () => {}
+  })
+  assert.equal(withoutSetter.some((item) => item.label === label('main.tray.hide-main-window-on-capture')), false)
+})
+
 test('the click-through exit prefers the injected domain handler', () => {
   const calls = []
   const template = buildTrayMenuTemplate({
@@ -488,6 +520,15 @@ test('A07 (14): the tray template is rebuilt from the live pin layout, not a cac
   assert.match(pinDomain, /function notifyPinLayoutChanged/)
   assert.match(pinDomain, /onPinLayoutChange/)
   assert.match(pinDomain, /onRecoverableChange/)
+})
+
+test('the tray writes the capture auto-hide switch through the settings service', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8')
+  const tray = fs.readFileSync(path.join(__dirname, '..', 'main', 'domains', 'tray', 'index.js'), 'utf8')
+  assert.match(main, /getSettings, updateSettings: \(patch\) => settingsService\.updateSettings\(patch\)/)
+  assert.match(tray, /const hideMainWindowOnCapture = settings\.screenshot\?\.hideMainWindowOnCapture !== false/)
+  assert.match(tray, /setHideMainWindowOnCapture: typeof updateSettings === 'function'/)
+  assert.match(tray, /updateSettings\(\{ screenshot: \{ hideMainWindowOnCapture: enabled === true \} \}\)/)
 })
 
 test('D05 (18): retained pins get a recoverable submenu with restore, save and discard', () => {

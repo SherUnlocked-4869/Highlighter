@@ -1,0 +1,45 @@
+{
+  "kind": "selection-toolbar-native",
+  "capturedAt": "2026-12-09T08:37:00+08:00",
+  "capturedWith": "native/selection-host/bin/HighlighterSelectionHost.exe --benchmark-toolbar --samples 150",
+  "conditions": {
+    "display": "on",
+    "presentedComparable": true,
+    "idleDwmFlushMicros": 4385,
+    "machine": "Windows 11 26300, single 2240x1400 @150%, 60 Hz virtual display, software composition",
+    "host": "HighlighterSelectionHost.exe release build (623,104 B), no parallel load"
+  },
+  "coldMicros": {
+    "count": 12,
+    "max": 80131,
+    "min": 75375,
+    "p50": 76835,
+    "p90": 78052,
+    "p95": 80131
+  },
+  "host": {
+    "dpiScale": 1.5,
+    "samples": 150,
+    "toolbar": {
+      "height": 40.0,
+      "width": 359.0
+    },
+    "workArea": {
+      "height": 1352,
+      "width": 2240,
+      "x": 0,
+      "y": 0
+    }
+  },
+  "warm": {
+    "paintMicros": { "count": 150, "min": 0, "p50": 0, "p90": 0, "p95": 0, "max": 0 },
+    "presentedMicros": { "count": 150, "min": 5744, "p50": 7712, "p90": 8647, "p95": 8848, "max": 13721 },
+    "showMicros": { "count": 150, "min": 293, "p50": 585, "p90": 820, "p95": 912, "max": 1498 }
+  },
+  "notes": [
+    "warm paint is 0 because the layered surface is cached: a selection that shows the same action set/theme/scale only repositions and shows the existing composition.",
+    "showMicros is the full show call (paint when needed + UpdateLayeredWindow or SetWindowPos + ShowWindow), before any compositor wait.",
+    "presentedMicros adds DwmFlush, i.e. the compositor confirmed the frame; at 60 Hz the floor for any new frame is ~8.3 ms on average.",
+    "coldMicros is ToolbarWindow::create + first paint. The real host pays it once at process startup, never per selection; the legacy Electron path pays a comparable cost on every rebuild after its 5-minute idle reclaim."
+  ]
+}

@@ -105,6 +105,7 @@ test('supported languages survive; unsupported ones fall back to zh-CN', () => {
 test('the Wave 0 toggles are coerced to strict booleans', () => {
   const normalized = normalizeWith(makeSettings((settings) => {
     settings.screenshot.captureCursor = 'yes'
+    settings.screenshot.hideMainWindowOnCapture = 1
     settings.screenshot.shutterSound = true
     settings.screenshot.keepSerialAcrossCaptures = 1
     settings.record.audioSystem = true
@@ -112,11 +113,16 @@ test('the Wave 0 toggles are coerced to strict booleans', () => {
     settings.pinned.clickThrough = 1
   }))
   assert.equal(normalized.screenshot.captureCursor, false)
+  assert.equal(normalized.screenshot.hideMainWindowOnCapture, false)
   assert.equal(normalized.screenshot.shutterSound, true)
   assert.equal(normalized.screenshot.keepSerialAcrossCaptures, false)
   assert.equal(normalized.record.audioSystem, true)
   assert.equal(normalized.record.audioMicrophone, false)
   assert.equal(normalized.pinned.clickThrough, false)
+})
+
+test('the capture auto-hide switch stays on for a shipped store', () => {
+  assert.equal(normalizeWith(makeSettings()).screenshot.hideMainWindowOnCapture, true)
 })
 
 test('audio gains fall back to unity when they are not finite numbers', () => {

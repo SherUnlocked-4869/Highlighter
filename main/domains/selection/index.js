@@ -6,11 +6,15 @@ const {
   ACTION_WINDOW_MIN_HEIGHT,
   ACTION_WINDOW_MIN_WIDTH,
   DEFAULT_SELECTION_TOOLBAR,
+  buildOpenUrl,
+  buildSearchUrl,
   getToolbarActionDefinition,
   getToolbarActionThinking,
   getToolbarWidth,
   getVisibleToolbarActionDefinitions,
-  getVisibleToolbarActions
+  getVisibleToolbarActions,
+  isAiToolbarAction,
+  isLocalToolbarAction
 } = require('../../../toolbar/toolbar-utils')
 const { resolveToolbarAiProvider } = require('../../services/ai-providers')
 const {
@@ -24,6 +28,11 @@ const { ConversationStore } = require('../../services/conversation-store')
 const { SelectionHookService } = require('../../services/selection-hook-service')
 const { SelectionWindowManager } = require('../../services/selection-window-manager')
 const { ToolbarStreamSession } = require('../../services/toolbar-stream-session')
+const { buildNativeToolbarConfig } = require('../../services/selection-toolbar-config')
+const { resolveSelectionBackend } = require('../../services/selection-backend')
+const { createSelectionRustHost } = require('../../services/selection-rust-host')
+const { createNativeAiFetch } = require('../../services/selection-ai-transport')
+const { setNativeAiFetch } = require('../../services/ai')
 const { resolveSelectionAnchor } = require('./anchor')
 // P0-1-T5：`TOOLBAR_ACTION_META` 的 label/description 已改为 i18n 键，而窗口宽度是按
 // **渲染后的文本**估的（`getToolbarWidth` 量的是字符数）。所以测量前必须先把键解析成当前语言，
@@ -147,6 +156,17 @@ function createSelectionDomain(deps) {
   let hookService = null
   let unbindHookLifecycle = null
   let hookSuspendedForSettings = false
+  // Native backend: when the Rust sidecar owns the hook, the toolbar is painted
+  // by that process and the domain only records diagnostics and routes clicks.
+  let nativeToolbarActive = false
+  // WinHTTP-backed fetch installed into the AI client while the native host is
+  // serving this session (see services/selection-ai-transport.js).
+  let nativeAiTransport = null
+  // Host pid the current transport belongs to. A restarted sidecar loses the
+  // requests that were in flight, so they must fail instead of hanging forever.
+  let nativeAiHostPid = null
+  let lastNativeToolbarConfigKey = null
+  let lastNativeToolbarPlacement = null
   const powerListeners = []
   // U04 (docs/reviews/2026-11-26-code-review-and-optimization-report.md §4.4): a
   // round belongs to the window that owns it, not to the domain. The old single
@@ -323,6 +343,9 @@ function createSelectionDomain(deps) {
   })
 
   function createToolbarWindow() {
+    // Native backend: the sidecar owns its own toolbar window; creating the
+    // Electron one as well would waste a renderer and risk two strips.
+    if (nativeToolbarActive) return null
     return windowManager.createToolbarWindow()
   }
 
@@ -344,6 +367,9 @@ function createSelectionDomain(deps) {
 
   function broadcastActionAppearance(settings = getSettings()) {
     windowManager.broadcastAppearance(settings)
+    // The native strip renders its own surface, so a theme/accent change has to
+    // be pushed like any other policy change.
+    if (nativeToolbarActive) syncNativeToolbarConfig('appearance')
   }
 
   function ownsToolbarWindow(win) {
@@ -415,19 +441,207 @@ function createSelectionDomain(deps) {
     return true
   }
 
+  // -------------------------------------------------------------------------
+  // Native backend (native/selection-host, Rust)
+  // -------------------------------------------------------------------------
+
+  // Which host should serve the hook right now. The native Rust host serves the
+  // clipboard lease/copy-fallback configurations too, so only an explicit
+  // legacy override or a missing executable moves the hook back to the C++ host.
+  // The feature is opt-in at assembly (main.js) so unit tests and CI stay on the
+  // legacy path even on a developer machine that has the sidecar built.
+  function resolveBackendVariant() {
+    if (deps.enableNativeSelectionBackend !== true) {
+      return { backend: 'legacy', reason: 'disabled', executablePath: null }
+    }
+    if (typeof deps.resolveSelectionBackend === 'function') {
+      return deps.resolveSelectionBackend({ settings: getSettings(), rootDirectory })
+    }
+    return resolveSelectionBackend({
+      settings: getSettings(),
+      rootDirectory,
+      isPackaged: deps.isPackaged === true
+    })
+  }
+
+  function nativeToolbarConfig() {
+    return buildNativeToolbarConfig(getSettings())
+  }
+
+  // Pushes the current policy to the native host. Deduped: a settings effect may
+  // call this for a patch that did not change anything the strip renders.
+  function syncNativeToolbarConfig(reason = 'configuration-change') {
+    if (!nativeToolbarActive || !hookService || typeof hookService.updateStartOptions !== 'function') return false
+    const config = nativeToolbarConfig()
+    const key = JSON.stringify(config)
+    if (key === lastNativeToolbarConfigKey) return false
+    lastNativeToolbarConfigKey = key
+    try {
+      hookService.updateStartOptions({ toolbar: config }, `toolbar-config:${reason}`)
+      return true
+    } catch (error) {
+      log('Selection native toolbar config sync failed:', error?.message || String(error))
+      return false
+    }
+  }
+
+  // The settings layer calls this after any change that can flip the backend
+  // (clipboard history on/off, copy fallback on/off) or change the strip.
+  function refreshSelectionBackend(reason = 'configuration-change') {
+    const desired = resolveBackendVariant()
+    const desiredNative = desired.backend === 'rust'
+    if (desiredNative !== nativeToolbarActive) {
+      if (!hookService) return false
+      log('Selection backend switching:', {
+        from: nativeToolbarActive ? 'rust' : 'legacy',
+        to: desired.backend,
+        backendReason: desired.reason,
+        trigger: reason
+      })
+      disposeSelectionHook()
+      if (!needsSelectionHook()) return true
+      initSelectionHook(`backend-switch:${reason}`)
+      return true
+    }
+    if (!desiredNative) return false
+    const configChanged = syncNativeToolbarConfig(reason)
+    syncNativeAiTransport()
+    return configChanged
+  }
+
+  // The Rust host already filtered, anchored and painted. Keep the result window
+  // anchored where the strip actually appeared and keep the diagnostic trail the
+  // legacy path produced.
+  function handleNativeSelection(data) {
+    if (data.toolbar) {
+      lastNativeToolbarPlacement = data.toolbar
+      windowManager.setNativeToolbarPosition({ x: Math.round(data.toolbar.x), y: Math.round(data.toolbar.y) })
+    }
+    syncNativeToolbarConfig('selection')
+    logSelectionDiagnosticOnce('shown', data, {
+      native: true,
+      posLevel: Number(data.posLevel) || 0,
+      toolbarPosition: data.toolbar || null,
+      toolbarVisible: true,
+      showMicros: Number(data.showMicros) || 0,
+      trigger: data.trigger || 'unknown'
+    })
+    return true
+  }
+
+  // One implementation for both transports: the Electron toolbar's IPC channel
+  // and the native host's `toolbar-action` frame. Extracted from selection-ipc
+  // so the two paths cannot drift in which actions they accept.
+  async function performToolbarAction({ action, text } = {}) {
+    if (!text) return false
+    const toolbarConfig = getSettings().selectionToolbar
+    const visibleActions = getVisibleToolbarActions(toolbarConfig)
+    if (!visibleActions.includes(action)) return false
+    const actionDefinition = getToolbarActionDefinition(toolbarConfig, action)
+    if (!actionDefinition) return false
+    if (isLocalToolbarAction(action)) {
+      hideToolbar()
+      if (action === 'copy') clipboard.writeText(text)
+      else if (action === 'open') {
+        const target = buildOpenUrl(text)
+        if (!target) return true
+        try { await shell.openExternal(target) } catch (error) { log('Toolbar open failed:', error.message) }
+      } else {
+        const url = buildSearchUrl(getSettings().selectionToolbar.searchEngine, text)
+        try { await shell.openExternal(url) } catch (error) { log('Toolbar search failed:', error.message) }
+      }
+      return true
+    }
+    if (!isAiToolbarAction(action, toolbarConfig)) return false
+    hideToolbar()
+    await openToolbarAiAction(action, text)
+    return true
+  }
+
+  // Installs or clears the native AI fetch. The host advertises the capability
+  // in its ready frame, so an older sidecar silently keeps the SDK transport.
+  function syncNativeAiTransport() {
+    const disabled = process.env.HIGHLIGHTER_SELECTION_AI_TRANSPORT === 'legacy'
+    if (disabled || !nativeToolbarActive || !hookService) {
+      if (typeof setNativeAiFetch === 'function') setNativeAiFetch(null)
+      if (disabled) {
+        nativeAiTransport?.dispose('native AI transport disabled')
+        nativeAiTransport = null
+        nativeAiHostPid = null
+      }
+      return false
+    }
+    const supported = hookService.getHostFeatures?.()?.aiTransport === true
+    if (!supported) {
+      if (typeof setNativeAiFetch === 'function') setNativeAiFetch(null)
+      return false
+    }
+    // A replaced host cannot answer the requests the old one was streaming.
+    const hostPid = Number.isSafeInteger(hookService.getDiagnostics?.()?.hostPid) ? hookService.getDiagnostics().hostPid : null
+    if (nativeAiTransport && hostPid && nativeAiHostPid && hostPid !== nativeAiHostPid) {
+      log('Selection host restarted; failing in-flight native AI requests:', {
+        from: nativeAiHostPid,
+        to: hostPid,
+        pending: nativeAiTransport.pendingCount()
+      })
+      nativeAiTransport.dispose('selection host restarted')
+      nativeAiTransport = null
+      nativeAiHostPid = null
+    }
+    if (!nativeAiTransport) {
+      nativeAiHostPid = hostPid
+      nativeAiTransport = createNativeAiFetch({
+        send: (message) => {
+          const host = hookService?.host
+          if (!host || typeof host.postMessage !== 'function') return false
+          try {
+            return host.postMessage(message) !== false
+          } catch {
+            return false
+          }
+        },
+        log
+      })
+    }
+    setNativeAiFetch(nativeAiTransport.fetch)
+    return true
+  }
+
   function initSelectionHook(reason = 'startup') {
     if (!needsSelectionHook()) return false
     if (!hookService) {
       const clipboardCopyProtection = resolveClipboardCopyProtection(getSettings())
       lastClipboardCopyProtection = clipboardCopyProtection
-      hookService = createHookService({
-        createHost: SelectionHookService.createUtilityProcessHostFactory({
+      // The host is chosen here, per start: the native sidecar when the assembly
+      // opted in, its executable exists and the configuration is one it serves;
+      // the legacy utility process otherwise (see services/selection-backend.js).
+      const backend = resolveBackendVariant()
+      const useNative = backend.backend === 'rust'
+      const nativeConfig = useNative ? nativeToolbarConfig() : null
+      let createHost
+      if (useNative) {
+        const createNativeHost = createSelectionRustHost({ executablePath: backend.executablePath, log })
+        createHost = () => createNativeHost()
+      } else {
+        createHost = SelectionHookService.createUtilityProcessHostFactory({
           utilityProcess,
           hostPath: SelectionHookService.defaultHostPath()
-        }),
+        })
+      }
+      nativeToolbarActive = useNative
+      lastNativeToolbarConfigKey = nativeConfig ? JSON.stringify(nativeConfig) : null
+      log('Selection backend:', { backend: backend.backend, reason: backend.reason })
+      hookService = createHookService({
+        createHost,
         handlers: {
           textSelection: handleTextSelection,
+          // A click on the native strip; the Electron strip reaches the same
+          // implementation through the `toolbar:action` IPC channel.
+          toolbarAction: (payload) => { void performToolbarAction(payload) },
+          // WinHTTP AI transport frames; the fetch shim resolves/streams them.
+          aiFrame: (message) => { nativeAiTransport?.handleFrame(message) },
           mouseDown: (data) => {
+            if (nativeToolbarActive) return
             const toolbarWindow = windowManager.getToolbarWindow()
             if (!toolbarWindow || !toolbarWindow.isVisible()) return
             const bounds = toolbarWindow.getBounds()
@@ -446,18 +660,26 @@ function createSelectionDomain(deps) {
           clipboardCoordinationRequired: getSettings().clipboard?.enabled === true,
           // U04: the host mirrors this list into the native clipboard filter so a
           // blacklisted application / terminal never gets a synthesized Ctrl+C.
-          clipboardExcludedApps: clipboardCopyProtection
+          clipboardExcludedApps: clipboardCopyProtection,
+          // The native host needs the complete presentation policy up front; the
+          // legacy host ignores the extra key.
+          ...(nativeConfig ? { toolbar: nativeConfig } : {})
         },
         log
       })
       // A replacement host starts with the toolbar hidden; re-send the real state
       // whenever one becomes ready so a restart cannot silently freeze the input gate.
       if (typeof hookService.onLifecycle === 'function') {
-        unbindHookLifecycle = hookService.onLifecycle(() => resyncToolbarVisibility())
+        unbindHookLifecycle = hookService.onLifecycle(() => {
+          resyncToolbarVisibility()
+          // The ready frame carries the host's feature flags; install the native
+          // AI transport when the sidecar can proxy requests.
+          syncNativeAiTransport()
+        })
       }
     }
     hookSuspendedForSettings = false
-    if (getSettings().selectionToolbar.enabled !== false) registerSelectionDisplayEvents()
+    if (getSettings().selectionToolbar.enabled !== false && !nativeToolbarActive) registerSelectionDisplayEvents()
     if (isGameModeEnabled()) return hookService.suspend('game-mode')
     return hookService.start(reason)
   }
@@ -468,8 +690,11 @@ function createSelectionDomain(deps) {
       disposeSelectionDisplayEvents()
       windowManager.recycleToolbarWindow('toolbar-disabled')
     } else {
-      registerSelectionDisplayEvents()
+      if (!nativeToolbarActive) registerSelectionDisplayEvents()
     }
+    // A settings change can move the hook between the native and legacy hosts
+    // (clipboard history / copy fallback), and can change what the strip shows.
+    if (hookService) refreshSelectionBackend('selection-enabled')
     // Clipboard history uses the same host to authenticate its native lease.
     if (needsSelectionHook()) {
       if (!hookService || hookSuspendedForSettings) initSelectionHook('selection-required')
@@ -507,6 +732,12 @@ function createSelectionDomain(deps) {
     unbindHookLifecycle = null
     hookService?.dispose()
     hookService = null
+    nativeToolbarActive = false
+    lastNativeToolbarConfigKey = null
+    if (typeof setNativeAiFetch === 'function') setNativeAiFetch(null)
+    nativeAiTransport?.dispose('selection backend stopped')
+    nativeAiTransport = null
+    nativeAiHostPid = null
   }
 
   // The toolbar window is pre-created at startup when enabled and reused while active.
@@ -553,6 +784,22 @@ function createSelectionDomain(deps) {
   }
 
   function getToolbarPresentationReport() {
+    if (nativeToolbarActive) {
+      // Synthetic report with the shape the diagnostics log expects. The native
+      // host proves presentation with its `showMicros` in the selection event.
+      return lastNativeToolbarPlacement
+        ? {
+            ok: true,
+            reason: 'native',
+            requestedSize: [lastNativeToolbarPlacement.width, lastNativeToolbarPlacement.height],
+            actualSize: [lastNativeToolbarPlacement.width, lastNativeToolbarPlacement.height],
+            visible: true,
+            crashed: false,
+            ageMs: 0,
+            rebuilt: false
+          }
+        : null
+    }
     return typeof windowManager.getToolbarPresentationReport === 'function'
       ? windowManager.getToolbarPresentationReport()
       : null
@@ -587,6 +834,9 @@ function createSelectionDomain(deps) {
   }
 
   function handleTextSelection(data) {
+    // The native host presents the strip itself; by the time this event arrives
+    // the window is already on screen. Nothing in this handler may show it again.
+    if (data?.presentedByNative === true) return handleNativeSelection(data)
     if (isGameModeEnabled()) { logSelectionDiagnosticOnce('game-mode', data); return }
     syncClipboardCopyProtection()
     if (!data?.text) { logSelectionDiagnosticOnce('missing-text', data); return }
@@ -624,6 +874,10 @@ function createSelectionDomain(deps) {
   }
 
   function hideToolbar() {
+    // With the native backend there is no Electron toolbar window to hide; the
+    // same visibility frame the legacy host used now tells the sidecar to drop
+    // the strip (game mode, disabled, renderer shutdown, ...).
+    if (nativeToolbarActive) postToolbarVisibility(false)
     windowManager.hideToolbar()
   }
 
@@ -824,6 +1078,7 @@ function createSelectionDomain(deps) {
   // drops the toolbar and cancels every in-flight round; leaving it restarts the
   // hook only when it had been started.
   function applyGameMode(gameMode) {
+    if (nativeToolbarActive) syncNativeToolbarConfig('game-mode')
     if (gameMode) {
       hookService?.suspend('game-mode')
       hideToolbar()
@@ -843,6 +1098,9 @@ function createSelectionDomain(deps) {
       isProcessing: () => isProcessing(),
       hideToolbar,
       openToolbarAiAction,
+      // One action implementation for both the Electron toolbar IPC channel and
+      // the native host's click frames.
+      performToolbarAction,
       getPinDomain,
       streams: {
         // Kept for the pinned contract tests and the tray paths: the most recently
@@ -891,6 +1149,11 @@ function createSelectionDomain(deps) {
     handleTextSelection,
     initSelectionHook,
     applySelectionEnabled,
+    // Native backend controls (settings-effects and diagnostics).
+    refreshSelectionBackend,
+    syncNativeToolbarConfig,
+    isNativeToolbarActive: () => nativeToolbarActive,
+    performToolbarAction,
     registerSelectionPowerEvents,
     registerSelectionDisplayEvents,
     disposeSelectionDisplayEvents,

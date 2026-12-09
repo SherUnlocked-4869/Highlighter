@@ -7,7 +7,9 @@ const path = require('node:path')
 const { createLineReader, createSnapshotDecoder, MAX_LINE_BYTES } = require('../main/services/device-battery-protocol')
 const { createDeviceBatteryService, resolveDeviceBatteryExecutable } = require('../main/services/device-battery-service')
 
-const wire = (status = 'ready') => ({ schemaVersion: 1, status, system: { state: 'no-battery', percent: 15, acOnline: true }, devices: [] })
+const wire = (status = 'ready', overrides = {}) => ({
+  schemaVersion: 1, status, system: { state: 'no-battery', percent: 15, acOnline: true }, devices: [], ...overrides
+})
 const asBuffer = (value) => Buffer.from(JSON.stringify(value))
 const mouse = { id: 'mouse-1', name: 'Mouse', kind: 'mouse', source: 'hid', percent: 17 }
 const keyboard = { id: 'keyboard-1', name: 'Keyboard', kind: 'keyboard', source: 'bluetooth', percent: 63 }
@@ -123,7 +125,8 @@ test('does not spawn until demanded and resolves fixed paths inside resources', 
   assert.equal(run.opts.shell, false)
   assert.equal(run.opts.windowsHide, true)
   assert.equal(run.opts.cwd, path.dirname(run.executable))
-  run.report(wire('loading'))
+  // The empty first line of a cold helper: no device and no system reading yet.
+  run.report(wire('loading', { system: { state: 'unavailable' } }))
   assert.equal(service.getSnapshot().updatedAt, null)
   run.report(wire())
   assert.equal(service.getSnapshot().updatedAt, 10_000)
@@ -294,7 +297,7 @@ test('reopening the page replays the cached reading until a new result arrives',
   first.close()
   assert.equal(calls.length, 2, 'a fresh helper starts once the old one exits')
   const second = calls[1]
-  second.report(wire('loading'))
+  second.report(wire('loading', { system: { state: 'unavailable' } }))
   const stillCached = service.getSnapshot()
   assert.equal(stillCached.status, 'loading')
   assert.equal(stillCached.cached, true, 'the cold-start loading snapshot does not drop the cache')
@@ -310,6 +313,55 @@ test('reopening the page replays the cached reading until a new result arrives',
   assert.equal(fresh.devices[0].name, 'Keyboard')
   assert.equal(fresh.updatedAt, 10_300, 'a real result uses the current clock again')
   assert.ok(fresh.revision > stillCached.revision)
+  service.dispose()
+  second.close()
+})
+
+test('a loading snapshot that already carries a reading replaces the cached values', () => {
+  const { service, calls, tickTo } = harness()
+  const headset = { id: 'headset-1', name: 'Headset', kind: 'headphones', source: 'gatt', percent: 80 }
+  const changed = { ...mouse, percent: 41 }
+  service.setActive(true)
+  const [first] = calls
+  first.report({ ...wire(), devices: [mouse, headset] })
+  tickTo(300)
+  service.setActive(false)
+  service.setActive(true)
+  assert.equal(service.getSnapshot().cached, true, 're-entry replays the cache first')
+  first.close()
+  const second = calls[1]
+
+  // The helper lists the mouse with a new reading while it is still settling. That
+  // is real progress: publish it instead of holding the cached values back until
+  // the slowest source finally reports ready.
+  second.report({ ...wire('loading'), devices: [changed] })
+  const fresh = service.getSnapshot()
+  assert.equal(fresh.status, 'loading')
+  assert.equal(fresh.cached, undefined, 'a snapshot carrying a reading is not the cached one')
+  assert.equal(fresh.updatedAt, 10_300, 'a reading taken now is timestamped now')
+  assert.equal(fresh.devices.length, 2, 'the cached headset stays visible until its source reports')
+  assert.equal(fresh.devices[0].percent, 41)
+  const carried = fresh.devices.find((device) => device.name === 'Headset')
+  assert.equal(carried.stale, true, 'a device not listed again yet is marked stale')
+  assert.equal(carried.percent, 80)
+
+  // The system reading alone is progress too: the cached rows stay, all stale.
+  second.report({ ...wire('loading'), devices: [] })
+  const systemOnly = service.getSnapshot()
+  assert.equal(systemOnly.status, 'loading')
+  assert.equal(systemOnly.cached, undefined)
+  assert.equal(systemOnly.devices.length, 2)
+  assert.ok(systemOnly.devices.every((device) => device.stale === true))
+  assert.ok(systemOnly.revision > fresh.revision)
+
+  // Ready is authoritative: a device that is really gone disappears.
+  second.report({ ...wire(), devices: [changed] })
+  const done = service.getSnapshot()
+  assert.equal(done.status, 'ready')
+  assert.equal(done.cached, undefined)
+  assert.equal(done.devices.length, 1)
+  assert.equal(done.devices[0].percent, 41)
+  assert.ok(done.revision > systemOnly.revision)
   service.dispose()
   second.close()
 })

@@ -561,6 +561,10 @@ actionBridge.onActionStart(function(data) {
   conversation.labelSource = data.label || ''
   if (data.followUp) conversation.followUp = data.followUp
   el.sourceText.textContent = data.text
+  // The source preview is capped at four lines and scrolls. This window is
+  // reused across selections, so reset it or the next long selection opens
+  // wherever the previous one was left.
+  el.sourceText.scrollTop = 0
   renderHeader()
   createAssistantTurn()
   renderComposer()

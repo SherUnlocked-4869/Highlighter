@@ -1,0 +1,16 @@
+[package]
+name = "highlighter-matcher-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Rust/WASM port of the long-capture scroll matcher (no external dependencies)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+strip = true
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

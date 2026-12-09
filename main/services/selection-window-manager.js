@@ -730,6 +730,15 @@ class SelectionWindowManager {
     return wasVisible
   }
 
+  // The native backend paints the strip itself; the result window still anchors
+  // to wherever that strip appeared, so the domain feeds the placement in DIP
+  // here instead of relying on lastToolbarPosition from applyToolbarGeometry.
+  setNativeToolbarPosition(position) {
+    if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return false
+    this.lastToolbarPosition = { x: Math.round(position.x), y: Math.round(position.y) }
+    return true
+  }
+
   getToolbarWindow() {
     return this.toolbarWindow
   }

@@ -1,0 +1,71 @@
+[package]
+name = "highlighter-selection-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Rust sidecar for the 划词工具栏 (selection toolbar) hot path.
+#
+# One long-lived process owns the global input hooks, the UIA selection
+# acquisition and the native toolbar window. The Electron main process keeps the
+# control plane (settings, AI, history) and talks to this process over a JSONL
+# pipe; see main/services/selection-rust-host.js for the other end.
+#
+# Dependencies deliberately stay on crates already vendored for native/clipboard
+# (serde, serde_json) plus png for the rasterised toolbar icons, so the build
+# works offline exactly like the other native sidecars.
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+png = "0.18.1"
+windows-numerics = "0.3.1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct2D",
+  "Win32_Graphics_Direct2D_Common",
+  "Win32_Graphics_DirectWrite",
+  "Win32_Graphics_Dxgi_Common",
+  "Foundation_Numerics",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_Storage_FileSystem",
+  "Win32_Globalization",
+  "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_IO",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_Pipes",
+  "Win32_System_ProcessStatus",
+  "Win32_System_SystemInformation",
+  "Win32_Security",
+  "Win32_Networking_WinHttp",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Accessibility",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging"
+] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[lib]
+name = "highlighter_selection_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "highlighter-selection-host"
+path = "src/main.rs"
+
+

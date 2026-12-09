@@ -178,6 +178,7 @@
     { route: 'settings-function', tab: 'capture', key: 'config.function-settings.auto-save-on-copy', target: '[data-switch="autoSaveOnCopy"]', keywords: ['config.function-settings.fast-save'] },
     { route: 'settings-function', tab: 'capture', key: 'config.function-settings.shutter-sound', target: '[data-switch="shutterSound"]', keywords: ['config.function-settings.shutter-sound-hint'] },
     { route: 'settings-function', tab: 'capture', key: 'config.function-settings.capture-cursor', target: '[data-switch="captureCursor"]', keywords: ['config.function-settings.capture-cursor-hint'] },
+    { route: 'settings-function', tab: 'capture', key: 'config.function-settings.hide-main-window-on-capture', target: '[data-switch="hideMainWindowOnCapture"]', keywords: ['config.function-settings.hide-main-window-on-capture-hint'] },
     { route: 'settings-function', tab: 'capture', key: 'config.function-settings.long-capture-direction', target: 'longCaptureDirection', keywords: ['config.function-settings.vertical', 'config.function-settings.horizontal'] },
     { route: 'settings-function', tab: 'capture', key: 'config.function-settings.save-directory', target: 'saveDirectory', keywords: [] },
     { route: 'settings-function', tab: 'capture', key: 'config.function-settings.name-template', target: 'nameTemplate', keywords: ['config.function-settings.name-template-placeholder'] },

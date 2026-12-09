@@ -1,0 +1,1 @@
+{"ok":true,"results":[{"scenario":"uncoordinated","ok":true,"fallbackMicros":74176.5,"method":99,"textLength":41},{"scenario":"coordinated","ok":true,"fallbackMicros":82811.1,"method":99,"textLength":41,"leaseGeneration":4,"anchors":[2025,2026,2031,2031,2037],"baseline":2037},{"scenario":"protected-app","ok":true,"clipboardUntouched":true}]}

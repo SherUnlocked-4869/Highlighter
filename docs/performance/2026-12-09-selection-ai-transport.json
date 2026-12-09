@@ -1,0 +1,31 @@
+{
+  "url": "https://api.deepseek.com/models",
+  "rounds": [
+    {
+      "label": "first (cold DNS/TCP/TLS)",
+      "headersMs": 321.3163,
+      "doneMs": 321.4288,
+      "status": 401,
+      "error": null
+    },
+    {
+      "label": "second (reused WinHTTP session)",
+      "headersMs": 133.0283,
+      "doneMs": 133.1359,
+      "status": 401,
+      "error": null
+    },
+    {
+      "label": "third (after 6 s idle, SDK window is 4 s)",
+      "headersMs": 241.2093,
+      "doneMs": 241.4379,
+      "status": 401,
+      "error": null
+    }
+  ],
+  "note": "invalid bearer token: measures connection/TLS, not completion",
+  "reusedSessionSavesMs": [
+    188,
+    188
+  ]
+}

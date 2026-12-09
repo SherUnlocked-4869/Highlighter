@@ -34,7 +34,12 @@
   </div>
 </div>
 <div class="content" id="content">
-  <div class="source" id="sourceText"></div>
+  <!-- The plate and its padding belong to the wrapper: padding inside a
+       scroll container is part of the scrollport, so a capped scroller would
+       paint the next line into its bottom padding. -->
+  <div class="source-box">
+    <div class="source" id="sourceText"></div>
+  </div>
   <div class="transcript" id="transcript"></div>
   <div id="scrollSentinel" class="scroll-sentinel"></div>
   <div class="loading" id="loading">
