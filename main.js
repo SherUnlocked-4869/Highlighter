@@ -731,7 +731,7 @@ selectionDomain = createSelectionDomain({
   shell,
   nativeTheme,
   powerMonitor,
-  utilityProcess,
+  utilityProcess, enableNativeSelectionBackend: !e2eContext.enabled,
   createLocalWindow,
   rootDirectory: __dirname,
   isWin,
@@ -780,7 +780,7 @@ settingsEffects = createSettingsEffects({
   },
   searchDomain,
   selectionHookServiceRef: {
-    get: () => selectionDomain.hookService()
+    get: () => selectionDomain.hookService(), refresh: () => selectionDomain.refreshSelectionBackend()
   },
   syncConversationStore: () => selectionDomain.syncConversationStore(),
   applySelectionEnabled: () => { if (!e2eContext.enabled) selectionDomain.applySelectionEnabled() },
