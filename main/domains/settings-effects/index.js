@@ -155,8 +155,8 @@ function createSettingsEffects(deps) {
         selectionHookServiceRef.get()?.updateStartOptions({
           enableClipboard: settings.selectionToolbar.clipboardFallback
         })
-        // The copy fallback is one of the two configurations the native host
-        // refuses, so flipping it moves the hook between hosts.
+        // The native host serves the copy fallback itself now; a refresh keeps
+        // the two hosts' start options in sync without forcing a restart.
         selectionHookServiceRef.refresh?.()
       }
     },

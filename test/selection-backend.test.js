@@ -37,25 +37,35 @@ test('the native host is selected when the executable exists and the config is s
   assert.equal(path.resolve(result.executablePath), path.resolve(target))
 })
 
-test('clipboard lease users keep the legacy host', () => {
-  const result = resolveSelectionBackend({
-    settings: toolSettings(),
-    clipboardNeedsSelectionHook: true,
-    rootDirectory: ROOT,
-    env: { HIGHLIGHTER_SELECTION_HOST: '' }
-  })
-  assert.equal(result.backend, BACKEND_LEGACY)
-  assert.equal(result.reason, 'clipboard-leases')
+test('clipboard-history lease users are served by the native host too', () => {
+  const { root } = tempRootWithHost()
+  try {
+    const result = resolveSelectionBackend({
+      settings: toolSettings(),
+      clipboardNeedsSelectionHook: true,
+      rootDirectory: root,
+      env: { HIGHLIGHTER_SELECTION_HOST: '' }
+    })
+    assert.equal(result.backend, BACKEND_RUST)
+    assert.equal(result.reason, 'native')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })
 
-test('copy-fallback users keep the legacy host', () => {
-  const result = resolveSelectionBackend({
-    settings: toolSettings({ selectionToolbar: { clipboardFallback: true } }),
-    rootDirectory: ROOT,
-    env: {}
-  })
-  assert.equal(result.backend, BACKEND_LEGACY)
-  assert.equal(result.reason, 'clipboard-fallback')
+test('copy-fallback users are served by the native host too', () => {
+  const { root } = tempRootWithHost()
+  try {
+    const result = resolveSelectionBackend({
+      settings: toolSettings({ selectionToolbar: { clipboardFallback: true } }),
+      rootDirectory: root,
+      env: {}
+    })
+    assert.equal(result.backend, BACKEND_RUST)
+    assert.equal(result.reason, 'native')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('a missing executable falls back to the legacy host', () => {

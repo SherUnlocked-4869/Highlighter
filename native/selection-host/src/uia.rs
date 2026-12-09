@@ -2,8 +2,8 @@
 //!
 //! OWNERSHIP: implemented by the hook/UIA workstream. The contract:
 //!   * create one `UiaClient` on the acquisition thread (MTA) and reuse it;
-//!   * `acquire(hwnd, &gesture)` runs the UIA TextPattern pipeline ported from
-//!     `vendor/selection-hook/src/windows/core/engine.cc:569-668`:
+//!   * `acquire(hwnd, &gesture, &fallback)` runs the UIA TextPattern pipeline
+//!     ported from `vendor/selection-hook/src/windows/core/engine.cc:569-668`:
 //!     `ElementFromHandle`, `GetFocusedElement`, TextPattern `GetSelection`,
 //!     first/last line bounding rectangles, the LegacyIAccessible bridge and an
 //!     ancestor walk (max 10, TextPattern only, for Chromium/Edge where a
@@ -11,11 +11,14 @@
 //!     selection — issue #18);
 //!   * falls back to MSAA (`AccessibleObjectFromWindow(hwnd, OBJID_CLIENT)`)
 //!     for legacy applications, exactly like engine.cc:671-688;
+//!   * the clipboard copy fallback is the last resort, ported from
+//!     `engine.cc:765-989` (see [`crate::fallback`] and
+//!     [`crate::clipboard_transaction`]);
 //!   * NEVER probes DocumentRange (it froze Chromium for ~30 s per call — see
 //!     engine.cc:554-563 and issue #25). Only `GetSelection()` is used;
-//!   * returns `None` when nothing usable was selected; the caller decides
-//!     whether the clipboard fallback would apply (the native host does not
-//!     implement that fallback; that configuration stays on the legacy host).
+//!   * returns `None` when nothing usable was selected or the selection is a
+//!     non-text UI object (the legacy `NonTextSelection` short-circuit, which
+//!     prevents the clipboard fallback from copying an object).
 //!
 //! Coordinates are physical screen pixels, like the legacy addon: the
 //! `pos_level = 3` triangle of points is
@@ -38,14 +41,19 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::{VariantClear, VARIANT, VT_ARRAY, VT_BSTR, VT_DISPATCH, VT_I4, VT_UNKNOWN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_CONTROL};
 use windows::Win32::UI::Accessibility::{
     AccessibleObjectFromWindow, IAccessible, IUIAutomation, IUIAutomationElement,
     IUIAutomationLegacyIAccessiblePattern, IUIAutomationTextPattern, IUIAutomationTextRange,
     CUIAutomation, ROLE_SYSTEM_OUTLINEBUTTON, ROLE_SYSTEM_TEXT, ROLE_SYSTEM_TITLEBAR,
     UIA_LegacyIAccessiblePatternId, UIA_TextPatternId,
 };
-use windows::Win32::UI::WindowsAndMessaging::OBJID_CLIENT;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, OBJID_CLIENT};
 
+use crate::clipboard;
+use crate::clipboard_transaction::ClipboardTransaction;
+use crate::copy_guard::{self, ClipboardCopyGuardEvidence};
+use crate::fallback::{self, ClipboardFallbackConfig};
 use crate::protocol::Point;
 use crate::selection::{Gesture, SelectionData};
 
@@ -57,6 +65,15 @@ const METHOD_ACCESSIBLE: u32 = 3;
 const MAX_ANCESTOR_LEVELS: usize = 10;
 /// `SelectionPositionLevel::Full`: UIA supplied first/last line rectangles.
 const POS_LEVEL_FULL: u32 = 3;
+
+/// Outcome of one retrieval method. `NonTextSelection` is the legacy
+/// short-circuit: the user selected UI objects, not text, so the clipboard
+/// fallback must not inject a copy shortcut for it.
+enum TextRetrievalResult {
+    Text(SelectionData),
+    NonTextSelection,
+    Unavailable,
+}
 
 /// A selection rectangle as returned by UIA `GetBoundingRectangles`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -224,11 +241,16 @@ impl UiaClient {
         uia_trace(&format!("prewarm took {}us", started.elapsed().as_micros()));
     }
 
-    /// Query the selection of `hwnd`. Runs UIA first and MSAA second, matching
-    /// the legacy compatibility order (`engine.cc:259-363`). The mouse positions
-    /// of `gesture` are copied into the result and upgrade `pos_level` when UIA
-    /// produced no rectangles.
-    pub fn acquire(&mut self, hwnd: HWND, gesture: &Gesture) -> Option<SelectionData> {
+    /// Query the selection of `hwnd`. Runs UIA first and MSAA second, then the
+    /// guarded clipboard copy fallback, matching the legacy compatibility order
+    /// (`engine.cc:259-363`). The mouse positions of `gesture` are copied into
+    /// the result and upgrade `pos_level` when UIA produced no rectangles.
+    pub fn acquire(
+        &mut self,
+        hwnd: HWND,
+        gesture: &Gesture,
+        fallback: &ClipboardFallbackConfig<'_>,
+    ) -> Option<SelectionData> {
         // The legacy engine resets controlType_ at the start of every retrieval;
         // keep that so the reserved copy-guard value never goes stale.
         self.last_control_type = None;
@@ -241,11 +263,50 @@ impl UiaClient {
         // native host has no global filter mode — the main process filters by
         // program name after the event).
         let program_name = crate::proc_name::program_name_from_hwnd(hwnd).unwrap_or_default();
+        let foreground_at_start = unsafe { GetForegroundWindow() };
+        let target_process_id = clipboard::window_process_id(hwnd);
 
-        let mut data = self
-            .try_uia(hwnd, &program_name, gesture)
-            .or_else(|| self.try_accessible(hwnd, &program_name))?;
+        // UIA -> MSAA, preserving the NonTextSelection short-circuit.
+        let mut non_text_selection = false;
+        let mut data = match self.try_uia(hwnd, &program_name, gesture) {
+            TextRetrievalResult::Text(found) => Some(found),
+            TextRetrievalResult::NonTextSelection => {
+                non_text_selection = true;
+                None
+            }
+            TextRetrievalResult::Unavailable => None,
+        };
+        if data.is_none() {
+            match self.try_accessible(hwnd, &program_name) {
+                TextRetrievalResult::Text(found) => data = Some(found),
+                TextRetrievalResult::NonTextSelection => non_text_selection = true,
+                TextRetrievalResult::Unavailable => {}
+            }
+        }
 
+        // Clipboard copy is the last resort. A selected UI object is never
+        // turned into a text copy, so a NonTextSelection skips it entirely.
+        if data.is_none() && !non_text_selection {
+            let control_type =
+                self.last_control_type.unwrap_or(copy_guard::DEFAULT_CONTROL_TYPE);
+            if let Some(text) = self.try_clipboard_fallback(
+                hwnd,
+                &program_name,
+                gesture,
+                foreground_at_start,
+                target_process_id,
+                control_type,
+                fallback,
+            ) {
+                data = Some(SelectionData::new(
+                    text,
+                    program_name.clone(),
+                    fallback::METHOD_CLIPBOARD,
+                ));
+            }
+        }
+
+        let mut data = data?;
         // The legacy worker drops whitespace-only results before emitting
         // (`worker.cc:401`, `IsTrimmedEmpty`); the toolbar would only flash.
         if data.text.trim().is_empty() {
@@ -258,8 +319,10 @@ impl UiaClient {
 
     /// UIA path: TextPattern on the focused element, then the UIA
     /// LegacyIAccessible bridge, then the ancestor walk (Chromium/Edge).
-    fn try_uia(&mut self, hwnd: HWND, program_name: &str, gesture: &Gesture) -> Option<SelectionData> {
-        let automation = self.automation.as_ref()?;
+    fn try_uia(&mut self, hwnd: HWND, program_name: &str, gesture: &Gesture) -> TextRetrievalResult {
+        let Some(automation) = self.automation.as_ref() else {
+            return TextRetrievalResult::Unavailable;
+        };
 
         // Legacy probes ElementFromHandle first but does not treat a failure as
         // fatal: some providers expose nothing for the focused-element path when
@@ -278,7 +341,7 @@ impl UiaClient {
             Ok(element) => element,
             Err(error) => {
                 uia_trace(&format!("GetFocusedElement failed: {error}"));
-                return None;
+                return TextRetrievalResult::Unavailable;
             }
         };
 
@@ -293,7 +356,7 @@ impl UiaClient {
 
         if let Some(selection) = text_from_subtree(automation, &focused, MAX_ANCESTOR_LEVELS) {
             uia_trace(&format!("focused subtree TextPattern selection: {} chars", selection.text.len()));
-            return Some(data_from_selection(selection, program_name, METHOD_UIA));
+            return TextRetrievalResult::Text(data_from_selection(selection, program_name, METHOD_UIA));
         }
         uia_trace("focused element had no TextPattern selection");
         // The window element itself is a cheap single query and covers providers
@@ -301,7 +364,7 @@ impl UiaClient {
         if let Some(element) = window_element.as_ref() {
             if let Some(selection) = text_from_subtree(automation, element, 0) {
                 uia_trace(&format!("window element TextPattern selection: {} chars", selection.text.len()));
-                return Some(data_from_selection(selection, program_name, METHOD_UIA));
+                return TextRetrievalResult::Text(data_from_selection(selection, program_name, METHOD_UIA));
             }
         }
         // WinUI/Chromium hosts can put the document in a child island while focus
@@ -318,7 +381,7 @@ impl UiaClient {
                     uia_trace(&format!("ElementFromPoint({}, {}) control type {}", point.x, point.y, control_type));
                     if let Some(selection) = text_from_subtree(automation, &element, 4) {
                         uia_trace(&format!("point subtree TextPattern selection: {} chars", selection.text.len()));
-                        return Some(data_from_selection(selection, program_name, METHOD_UIA));
+                        return TextRetrievalResult::Text(data_from_selection(selection, program_name, METHOD_UIA));
                     }
                 }
                 Err(error) => uia_trace(&format!("ElementFromPoint failed: {error}")),
@@ -326,39 +389,299 @@ impl UiaClient {
         }
 
         // UIA's LegacyIAccessible bridge: legacy treats text found here as UIA
-        // (`engine.cc:609-629`), not as `SelectionMethod::Accessible`.
+        // (`engine.cc:609-629`), not as `SelectionMethod::Accessible`. A non-text
+        // object selection is propagated so the clipboard fallback is skipped.
         if let Ok(pattern) = unsafe {
             focused.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
                 UIA_LegacyIAccessiblePatternId,
             )
         } {
             if let Ok(accessible) = unsafe { pattern.GetIAccessible() } {
-                if let Some(text) = accessible_selection_text(&accessible) {
-                    return Some(SelectionData::new(text, program_name.to_string(), METHOD_UIA));
+                match accessible_selection_outcome(&accessible) {
+                    AccessibleSelection::Text(text) => {
+                        return TextRetrievalResult::Text(SelectionData::new(
+                            text,
+                            program_name.to_string(),
+                            METHOD_UIA,
+                        ));
+                    }
+                    AccessibleSelection::NonText => return TextRetrievalResult::NonTextSelection,
+                    AccessibleSelection::Unavailable => {}
                 }
             }
         }
 
-        None
+        TextRetrievalResult::Unavailable
     }
 
     /// MSAA path for legacy applications: the window's `OBJID_CLIENT`
     /// `IAccessible` selection. Only a `VT_BSTR` selection yields text; object
-    /// selections are deliberately never turned into text (the legacy engine
-    /// classifies them as non-text so no simulated copy is ever injected).
-    fn try_accessible(&self, hwnd: HWND, program_name: &str) -> Option<SelectionData> {
+    /// selections are classified as non-text so no simulated copy is ever
+    /// injected for them.
+    fn try_accessible(&self, hwnd: HWND, program_name: &str) -> TextRetrievalResult {
         let mut raw: *mut core::ffi::c_void = std::ptr::null_mut();
         let result = unsafe {
             AccessibleObjectFromWindow(hwnd, OBJID_CLIENT.0 as u32, &IAccessible::IID, &mut raw)
         };
         if result.is_err() || raw.is_null() {
-            return None;
+            return TextRetrievalResult::Unavailable;
         }
         // SAFETY: a successful AccessibleObjectFromWindow returns an owned
         // IAccessible reference for the requested IID.
         let accessible = unsafe { IAccessible::from_raw(raw) };
-        let text = accessible_selection_text(&accessible)?;
-        Some(SelectionData::new(text, program_name.to_string(), METHOD_ACCESSIBLE))
+        match accessible_selection_outcome(&accessible) {
+            AccessibleSelection::Text(text) => TextRetrievalResult::Text(SelectionData::new(
+                text,
+                program_name.to_string(),
+                METHOD_ACCESSIBLE,
+            )),
+            AccessibleSelection::NonText => TextRetrievalResult::NonTextSelection,
+            AccessibleSelection::Unavailable => TextRetrievalResult::Unavailable,
+        }
+    }
+
+    /// Gather the DEV-10 evidence about the target of the synthesized copy
+    /// shortcut. Runs only on the clipboard-fallback path, never on a successful
+    /// UIA/MSAA read, so the extra probes do not affect the hot selection path.
+    fn copy_guard_evidence(
+        &self,
+        hwnd: HWND,
+        program_name: &str,
+        foreground_at_start: HWND,
+    ) -> ClipboardCopyGuardEvidence {
+        let mut evidence = ClipboardCopyGuardEvidence {
+            program_name: program_name.to_string(),
+            program_is_clipboard_copy_protected: copy_guard::is_protected_program(program_name),
+            foreground_matches_retrieval_start: unsafe { GetForegroundWindow() }
+                == foreground_at_start,
+            target_process_id: clipboard::window_process_id(hwnd),
+            target_window_class: clipboard::window_class_name(hwnd),
+            ..Default::default()
+        };
+        if let Some(automation) = self.automation.as_ref() {
+            if let Ok(focused) = unsafe { automation.GetFocusedElement() } {
+                evidence.has_uia_focus = true;
+                if let Ok(control_type) = unsafe { focused.CurrentControlType() } {
+                    evidence.uia_control_type = control_type.0;
+                }
+                if let Ok(process_id) = unsafe { focused.CurrentProcessId() } {
+                    evidence.uia_process_id = process_id.max(0) as u32;
+                }
+                if let Ok(class_name) = unsafe { focused.CurrentClassName() } {
+                    evidence.uia_class_name = class_name.to_string();
+                }
+                if let Ok(localized) = unsafe { focused.CurrentLocalizedControlType() } {
+                    evidence.uia_localized_control_type = localized.to_string();
+                }
+            }
+        }
+        if !evidence.has_uia_focus {
+            if let Some(role) = probe_msaa_focus_role(hwnd) {
+                evidence.has_msaa_role = true;
+                evidence.msaa_role = role;
+            }
+        }
+        evidence
+    }
+
+    /// Last-resort retrieval through a synthesized copy shortcut, ported from
+    /// `SelectionEngine::GetTextViaClipboard` (`engine.cc:765-989`). Returns the
+    /// copied text only when the entire guarded transaction succeeded.
+    #[allow(clippy::too_many_arguments)]
+    fn try_clipboard_fallback(
+        &mut self,
+        hwnd: HWND,
+        program_name: &str,
+        gesture: &Gesture,
+        foreground_at_start: HWND,
+        target_process_id: u32,
+        control_type: i32,
+        config: &ClipboardFallbackConfig<'_>,
+    ) -> Option<String> {
+        if hwnd.0.is_null() || (config.stopping)() {
+            return None;
+        }
+        // A target owned by this thread would have to dispatch the synthesized
+        // key while this thread blocks in the poll loops: refuse before touching
+        // the clipboard (legacy engine.cc:777-787).
+        if clipboard::window_is_on_calling_thread(hwnd) {
+            return None;
+        }
+        if !fallback::should_process_via_clipboard(program_name, gesture, control_type, config) {
+            uia_trace(&format!(
+                "clipboard fallback refused by policy: program={program_name} controlType={control_type} downCursor={} upCursor={}",
+                gesture.down_cursor, gesture.up_cursor
+            ));
+            return None;
+        }
+
+        // DEV-10 preflight: refuse before any clipboard mutation when the target
+        // is (or may be) a terminal surface.
+        let preflight = self.copy_guard_evidence(hwnd, program_name, foreground_at_start);
+        let preflight_decision = copy_guard::classify(&preflight);
+        copy_guard::record_decision(preflight_decision, Some(&preflight));
+        uia_trace(&format!(
+            "clipboard fallback preflight: program={program_name} verdict={:?} reason={} foregroundStable={} targetPid={} uiaPid={} uiaControlType={} windowClass={}",
+            preflight_decision.verdict,
+            preflight_decision.reason.key(),
+            preflight.foreground_matches_retrieval_start,
+            preflight.target_process_id,
+            preflight.uia_process_id,
+            preflight.uia_control_type,
+            preflight.target_window_class
+        ));
+        if preflight_decision.verdict == copy_guard::ClipboardCopyGuardVerdict::Skip {
+            return None;
+        }
+
+        // A sequence change since mouse-down means the application (or the user)
+        // already copied the selection; read it directly without injecting a key.
+        if clipboard::clipboard_sequence() != gesture.clipboard_sequence {
+            return clipboard::read_text(false).filter(|text| !text.is_empty());
+        }
+
+        // Avoid interfering with a user's Ctrl+C / Ctrl+X / Ctrl+V already in
+        // progress. Five 40 ms polls retain the historical ~200 ms window.
+        let mut ctrl_pressed = false;
+        let mut letter_pressed = false;
+        let mut checks = 0;
+        while checks < 5 {
+            if (config.stopping)() {
+                return None;
+            }
+            if clipboard::clipboard_sequence() != gesture.clipboard_sequence {
+                return clipboard::read_text(false).filter(|text| !text.is_empty());
+            }
+            let ctrl = fallback::key_pressed(VK_CONTROL);
+            let c = fallback::key_pressed(VIRTUAL_KEY(b'C' as u16));
+            let x = fallback::key_pressed(VIRTUAL_KEY(b'X' as u16));
+            let v = fallback::key_pressed(VIRTUAL_KEY(b'V' as u16));
+            if !ctrl && !c && !x && !v {
+                break;
+            }
+            ctrl_pressed |= ctrl;
+            letter_pressed |= c || x || v;
+            checks += 1;
+            if !fallback::sleep_interruptibly(40, config.stopping) {
+                return None;
+            }
+        }
+        if checks >= 5 || (ctrl_pressed && letter_pressed) {
+            return None;
+        }
+
+        let mut transaction = ClipboardTransaction::new(
+            hwnd,
+            config.coordinator.clone(),
+            true,
+            config.stopping,
+        );
+        if !transaction.ready() {
+            uia_trace("clipboard fallback transaction not ready (focus/lease/backup)");
+            return None;
+        }
+        uia_trace("clipboard fallback transaction ready; trying Ctrl+Insert");
+
+        // Ctrl+Insert is tried first because it is less likely to collide with
+        // application shortcuts, though some applications do not support it.
+        if !transaction.ready()
+            || (config.stopping)()
+            || fallback::should_key_interrupt()
+            || !fallback::verify_focus(hwnd, foreground_at_start, target_process_id, program_name)
+        {
+            uia_trace(&format!(
+                "clipboard fallback Ctrl+Insert guard failed: ready={} stopping={} interrupt={} foreground={:?} target={:?}",
+                transaction.ready(),
+                (config.stopping)(),
+                fallback::should_key_interrupt(),
+                unsafe { GetForegroundWindow() },
+                hwnd
+            ));
+            transaction.complete();
+            return None;
+        }
+        let sequence = clipboard::clipboard_sequence();
+        fallback::send_copy_key(true);
+        let mut has_new_content = false;
+        for _ in 0..20 {
+            if (config.stopping)() {
+                break;
+            }
+            if clipboard::clipboard_sequence() != sequence {
+                has_new_content = true;
+                transaction.observe(clipboard::clipboard_sequence());
+                break;
+            }
+            if !fallback::sleep_interruptibly(5, config.stopping) {
+                break;
+            }
+        }
+        if has_new_content {
+            if !fallback::sleep_interruptibly(10, config.stopping) {
+                transaction.complete();
+                return None;
+            }
+            let text = transaction.read();
+            transaction.complete();
+            uia_trace(&format!(
+                "clipboard fallback Ctrl+Insert read: {} chars, sequence after complete={}",
+                text.as_ref().map(|value| value.len()).unwrap_or(0),
+                crate::clipboard::clipboard_sequence()
+            ));
+            return text;
+        }
+        uia_trace("clipboard fallback Ctrl+Insert produced no clipboard change; trying Ctrl+C");
+
+        if !transaction.ready()
+            || (config.stopping)()
+            || fallback::should_key_interrupt()
+            || !fallback::verify_focus(hwnd, foreground_at_start, target_process_id, program_name)
+        {
+            transaction.complete();
+            return None;
+        }
+
+        // Ctrl+C is the shortcut a terminal resolves as SIGINT: re-classify the
+        // focused target immediately before injecting it.
+        let final_evidence = self.copy_guard_evidence(hwnd, program_name, foreground_at_start);
+        let final_decision = copy_guard::classify(&final_evidence);
+        if final_decision.verdict == copy_guard::ClipboardCopyGuardVerdict::Skip {
+            copy_guard::record_decision(final_decision, Some(&final_evidence));
+            transaction.complete();
+            return None;
+        }
+
+        let sequence = clipboard::clipboard_sequence();
+        fallback::send_copy_key(false);
+        let mut has_new_content = false;
+        for _ in 0..36 {
+            if (config.stopping)() {
+                break;
+            }
+            if clipboard::clipboard_sequence() != sequence {
+                has_new_content = true;
+                transaction.observe(clipboard::clipboard_sequence());
+                break;
+            }
+            if !fallback::sleep_interruptibly(5, config.stopping) {
+                break;
+            }
+        }
+        if !has_new_content || (config.stopping)() {
+            transaction.complete();
+            return None;
+        }
+        if !fallback::sleep_interruptibly(10, config.stopping) || fallback::should_key_interrupt() {
+            transaction.complete();
+            return None;
+        }
+        let text = transaction.read();
+        transaction.complete();
+        uia_trace(&format!(
+            "clipboard fallback Ctrl+C read: {} chars",
+            text.as_ref().map(|value| value.len()).unwrap_or(0)
+        ));
+        text
     }
 
     #[cfg(test)]
@@ -553,52 +876,144 @@ fn coords_from_range(range: &IUIAutomationTextRange) -> Option<(Point, Point, Po
     points
 }
 
+/// Outcome of one MSAA selection query.
+enum AccessibleSelection {
+    Text(String),
+    NonText,
+    Unavailable,
+}
+
 /// Interpret the VARIANT returned by `IAccessible::accSelection`
-/// (`engine.cc:449-498`). Only `VT_BSTR` carries text; any object/enumerated
-/// selection is non-text and produces `None` (no clipboard fallback exists in
-/// this host, so the distinction only matters for future copy-guard work).
-fn accessible_selection_text(accessible: &IAccessible) -> Option<String> {
+/// (`engine.cc:449-498`). Only `VT_BSTR` carries text; an object/enumerated
+/// selection is classified as non-text so the clipboard fallback never injects a
+/// copy for it.
+fn accessible_selection_outcome(accessible: &IAccessible) -> AccessibleSelection {
     let mut selection: VARIANT = match unsafe { accessible.accSelection() } {
         Ok(selection) => selection,
-        Err(_) => return None,
+        Err(_) => return AccessibleSelection::Unavailable,
     };
-    let text = unsafe { selection_text(accessible, &selection) };
+    let outcome = unsafe { selection_outcome(accessible, &selection) };
     unsafe {
         let _ = VariantClear(&mut selection);
     }
-    text
+    outcome
 }
 
-unsafe fn selection_text(accessible: &IAccessible, selection: &VARIANT) -> Option<String> {
+unsafe fn selection_outcome(accessible: &IAccessible, selection: &VARIANT) -> AccessibleSelection {
     let variant_type = selection.Anonymous.Anonymous.vt;
 
     if variant_type == VT_BSTR {
         let bstr = &selection.Anonymous.Anonymous.Anonymous.bstrVal;
         let text = remove_object_replacement_chars(String::from_utf16_lossy(bstr));
-        return if text.is_empty() { None } else { Some(text) };
+        return if text.is_empty() {
+            AccessibleSelection::Unavailable
+        } else {
+            AccessibleSelection::Text(text)
+        };
     }
 
     if variant_type == VT_UNKNOWN || (variant_type.0 & VT_ARRAY.0) != 0 {
         // Object or enumerated selection: not text.
-        return None;
+        return AccessibleSelection::NonText;
     }
 
     if variant_type == VT_I4 {
-        // A child id was returned: classify the object role so a future copy
-        // guard can distinguish text from a selected UI object. No text is
+        // A child id was returned: classify the object role. No text is
         // retrievable from this variant either way.
-        let _non_text_selection = unsafe { classify_accessible_role(accessible, selection) };
-        return None;
+        return if unsafe { classify_accessible_role(accessible, selection) } {
+            AccessibleSelection::NonText
+        } else {
+            AccessibleSelection::Unavailable
+        };
     }
 
     if variant_type == VT_DISPATCH {
-        // TODO(copy-guard): QI the IDispatch to IAccessible and classify
-        // CHILDID_SELF, mirroring engine.cc:487-497. Both outcomes produce no
-        // text and this host has no copy-injection fallback yet.
-        return None;
+        // QI the IDispatch to IAccessible and classify CHILDID_SELF
+        // (engine.cc:487-497). No text is retrievable from this variant.
+        let dispatch = &selection.Anonymous.Anonymous.Anonymous.pdispVal;
+        if let Some(dispatch) = dispatch.as_ref() {
+            if let Ok(selected) = dispatch.cast::<IAccessible>() {
+                let child_self = child_id_self();
+                return if unsafe { classify_accessible_role(&selected, &child_self) } {
+                    AccessibleSelection::NonText
+                } else {
+                    AccessibleSelection::Unavailable
+                };
+            }
+        }
     }
 
+    AccessibleSelection::Unavailable
+}
+
+/// VARIANT carrying `VT_I4` / `CHILDID_SELF`.
+fn child_id_self() -> VARIANT {
+    let mut value = VARIANT::default();
+    unsafe {
+        // ManuallyDrop's DerefMut needs the explicit dereference.
+        (*value.Anonymous.Anonymous).vt = VT_I4;
+        (*value.Anonymous.Anonymous).Anonymous.lVal = 0;
+    }
+    value
+}
+
+/// Probe the MSAA focus owner role of a window's client accessible object. This
+/// is DEV-10 evidence only; no MSAA role distinguishes an integrated terminal
+/// from editor content, so the classifier records the value but never permits
+/// injection because of it.
+fn probe_msaa_focus_role(hwnd: HWND) -> Option<i32> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let mut raw: *mut core::ffi::c_void = std::ptr::null_mut();
+    let result = unsafe {
+        AccessibleObjectFromWindow(hwnd, OBJID_CLIENT.0 as u32, &IAccessible::IID, &mut raw)
+    };
+    if result.is_err() || raw.is_null() {
+        return None;
+    }
+    let accessible = unsafe { IAccessible::from_raw(raw) };
+    let mut focus = match unsafe { accessible.accFocus() } {
+        Ok(focus) => focus,
+        Err(_) => return None,
+    };
+    let role = unsafe { role_from_focus(&accessible, &focus) };
+    unsafe {
+        let _ = VariantClear(&mut focus);
+    }
+    role
+}
+
+unsafe fn role_from_focus(accessible: &IAccessible, focus: &VARIANT) -> Option<i32> {
+    let variant_type = focus.Anonymous.Anonymous.vt;
+    if variant_type == VT_I4 {
+        return unsafe { role_of(accessible, focus) };
+    }
+    if variant_type == VT_DISPATCH {
+        let dispatch = &focus.Anonymous.Anonymous.Anonymous.pdispVal;
+        if let Some(dispatch) = dispatch.as_ref() {
+            if let Ok(focused) = dispatch.cast::<IAccessible>() {
+                let child_self = child_id_self();
+                return unsafe { role_of(&focused, &child_self) };
+            }
+        }
+    }
     None
+}
+
+unsafe fn role_of(accessible: &IAccessible, child: &VARIANT) -> Option<i32> {
+    let mut role: VARIANT = unsafe { accessible.get_accRole(child) }.ok()?;
+    let value = unsafe {
+        if role.Anonymous.Anonymous.vt == VT_I4 {
+            Some(role.Anonymous.Anonymous.Anonymous.lVal)
+        } else {
+            None
+        }
+    };
+    unsafe {
+        let _ = VariantClear(&mut role);
+    }
+    value
 }
 
 /// Legacy `ClassifyAccessibleRole`: returns `true` when the selected object's
@@ -738,9 +1153,23 @@ mod tests {
             kind: GestureKind::DoubleClick,
             mouse_start: point(10, 10),
             mouse_end: point(12, 11),
+            down_cursor: 0,
+            up_cursor: 0,
+            clipboard_sequence: 0,
         };
-        assert!(client.acquire(HWND::default(), &gesture).is_none());
+        let coordinator = crate::transient::Coordinator::new();
+        let config = ClipboardFallbackConfig {
+            enabled: true,
+            excluded_apps: &[],
+            coordinator: coordinator.snapshot(),
+            stopping: &never_stopping,
+        };
+        assert!(client.acquire(HWND::default(), &gesture, &config).is_none());
         // A null handle never reaches UIA, so no control type was recorded.
         assert_eq!(client.last_control_type(), None);
+    }
+
+    fn never_stopping() -> bool {
+        false
     }
 }

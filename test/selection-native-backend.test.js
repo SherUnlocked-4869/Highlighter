@@ -156,10 +156,9 @@ function createHarness(overrides = {}) {
     createHookService: hook.createHookService,
     clipboardNeedsSelectionHook: () => clipboardNeedsHook,
     enableNativeSelectionBackend: true,
-    // Mirrors services/selection-backend.js: a legacy-only setting moves the host.
-    resolveSelectionBackend: () => (clipboardNeedsHook
-      ? { backend: 'legacy', reason: 'clipboard-leases', executablePath: null }
-      : backend),
+    // Mirrors services/selection-backend.js: only a forced/missing host moves
+    // the hook back to the legacy path; clipboard configurations stay native.
+    resolveSelectionBackend: () => backend,
     ...overrides
   })
   return {
@@ -239,16 +238,26 @@ test('settings changes push a new policy and are deduped', () => {
   assert.equal(services[0].updatePatches.at(-1).patch.toolbar.gameMode, true)
 })
 
-test('flipping a legacy-only setting restarts the hook on the legacy host', () => {
-  const { domain, services, setClipboardNeedsHook } = createHarness()
+test('clipboard history and the copy fallback stay on the native host', () => {
+  const { domain, state, services, setClipboardNeedsHook } = createHarness()
+  state.settings.clipboard = { enabled: true, excludedApps: [] }
+  state.settings.selectionToolbar = { ...state.settings.selectionToolbar, clipboardFallback: true }
+  setClipboardNeedsHook(true)
   domain.initSelectionHook('test')
   assert.equal(domain.isNativeToolbarActive(), true)
-  setClipboardNeedsHook(true)
-  assert.equal(domain.refreshSelectionBackend('clipboard-moved'), true)
-  assert.equal(services.length, 2, 'the native host was disposed and the legacy one created')
-  assert.equal(services[0].disposed, true)
-  assert.equal(domain.isNativeToolbarActive(), false)
-  assert.equal(services[1].options.startOptions.toolbar, undefined, 'the legacy host does not receive the policy')
+  assert.equal(services.length, 1)
+  assert.equal(services[0].options.startOptions.enableClipboard, true)
+  assert.equal(services[0].options.startOptions.clipboardCoordinationRequired, true)
+  // The native host receives the copy-protection list so its fallback can never
+  // synthesize Ctrl+C for a terminal or a user-excluded application.
+  assert.ok(Array.isArray(services[0].options.startOptions.clipboardExcludedApps))
+  assert.ok(services[0].options.startOptions.clipboardExcludedApps.includes('windowsterminal.exe'))
+  // Flipping the setting no longer disposes the host; the settings effect pushes
+  // the new `enableClipboard` value over the existing channel.
+  state.settings.selectionToolbar = { ...state.settings.selectionToolbar, clipboardFallback: false }
+  assert.equal(domain.refreshSelectionBackend('clipboard-flipped'), false)
+  assert.equal(services.length, 1, 'the native host is kept')
+  assert.equal(domain.isNativeToolbarActive(), true)
 })
 
 test('a native backend whose executable disappears falls back on the next start', () => {

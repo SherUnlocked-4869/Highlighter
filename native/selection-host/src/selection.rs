@@ -28,6 +28,15 @@ pub struct Gesture {
     /// Physical screen pixels at mouse-down / mouse-up.
     pub mouse_start: Point,
     pub mouse_end: Point,
+    /// `HCURSOR` handle observed at mouse-down / mouse-up (event-time). The
+    /// clipboard fallback's cursor heuristic uses it to tell a text selection
+    /// from a selected UI object.
+    pub down_cursor: isize,
+    pub up_cursor: isize,
+    /// Clipboard sequence number observed at mouse-down. A change before the
+    /// fallback runs means the application (or the user) already copied the
+    /// selection, so the host reads the clipboard instead of injecting a copy.
+    pub clipboard_sequence: u32,
 }
 
 /// Result of one acquisition attempt. Coordinates are physical screen pixels,

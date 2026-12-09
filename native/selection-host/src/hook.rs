@@ -36,20 +36,22 @@ use std::cell::RefCell;
 use std::sync::mpsc::{self, Sender};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetDoubleClickTime, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowRect,
-    KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
-    PeekMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_SYSKEYDOWN, WM_USER, WindowFromPoint, HC_ACTION,
+    CallNextHookEx, DispatchMessageW, GetCursorInfo, GetForegroundWindow, GetMessageW,
+    GetWindowRect, CURSORINFO, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG,
+    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_USER, WindowFromPoint, HC_ACTION,
 };
 
 use crate::protocol::Point;
 use crate::selection::{Gesture, GestureKind};
+use crate::transient;
 
 /// Maximum mouse-down → mouse-up delay that still counts as a drag (ms).
 pub const MAX_DRAG_TIME_MS: u32 = 8000;
@@ -135,6 +137,18 @@ fn to_point(position: POINT) -> Point {
     Point { x: position.x, y: position.y }
 }
 
+/// Current cursor handle (`HCURSOR`) as an integer. Captured in the hook
+/// callback so the value is the event-time cursor, like the legacy addon's
+/// `MSLLHOOKSTRUCT` companion data.
+fn current_cursor() -> isize {
+    let mut info = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+    if unsafe { GetCursorInfo(&mut info) }.is_ok() {
+        info.hCursor.0 as isize
+    } else {
+        0
+    }
+}
+
 fn point_distance(a: Point, b: Point) -> f64 {
     let dx = f64::from(a.x - b.x);
     let dy = f64::from(a.y - b.y);
@@ -174,6 +188,10 @@ struct GestureDetector {
     down_active: bool,
     /// The current gesture already emitted DragStarted.
     drag_reported: bool,
+    /// Event-time cursor handle at mouse-down.
+    down_cursor: isize,
+    /// Clipboard sequence observed at mouse-down.
+    down_sequence: u32,
 }
 
 impl GestureDetector {
@@ -189,6 +207,8 @@ impl GestureDetector {
             last_click_valid: false,
             down_active: false,
             drag_reported: false,
+            down_cursor: 0,
+            down_sequence: 0,
         }
     }
 
@@ -209,17 +229,28 @@ impl GestureDetector {
     }
 
     /// Record an event-time left-button-down snapshot.
-    fn on_left_down(&mut self, position: Point, event_time: u32, window: HWND, rect: RECT) {
+    fn on_left_down(
+        &mut self,
+        position: Point,
+        event_time: u32,
+        window: HWND,
+        rect: RECT,
+        cursor: isize,
+        clipboard_sequence: u32,
+    ) {
         self.down_pos = position;
         self.down_time = event_time;
         self.down_window = window;
         self.down_rect = rect;
         self.down_active = true;
         self.drag_reported = false;
+        self.down_cursor = cursor;
+        self.down_sequence = clipboard_sequence;
     }
 
     /// Feed an event-time left-button-up snapshot and classify the completed
     /// gesture. Returns `None` when the click/drag does not select text.
+    #[allow(clippy::too_many_arguments)]
     fn on_left_up(
         &mut self,
         position: Point,
@@ -229,6 +260,7 @@ impl GestureDetector {
         shift: bool,
         ctrl: bool,
         alt: bool,
+        cursor: isize,
     ) -> Option<Gesture> {
         // Legacy uses the raw DWORD difference; wrapping_sub keeps the same
         // behavior when the two event timestamps are out of order.
@@ -265,7 +297,14 @@ impl GestureDetector {
         self.up_pos = position;
         self.up_time = event_time;
 
-        kind.map(|kind| Gesture { kind, mouse_start: self.down_pos, mouse_end: position })
+        kind.map(|kind| Gesture {
+            kind,
+            mouse_start: self.down_pos,
+            mouse_end: position,
+            down_cursor: self.down_cursor,
+            up_cursor: cursor,
+            clipboard_sequence: self.down_sequence,
+        })
     }
 }
 
@@ -341,12 +380,19 @@ impl HookRuntime {
                 if hook_trace_enabled() {
                     eprintln!("hook: down at ({}, {}) hwnd={:?} t={}", position.x, position.y, window, info.time);
                 }
-                self.detector.on_left_down(position, info.time, window, rect);
+                // Event-time snapshots for the clipboard fallback: the cursor
+                // tells a text selection from a UI-object selection, and the
+                // clipboard sequence tells whether the application already
+                // copied the selection before the retrieval started.
+                let cursor = current_cursor();
+                let clipboard_sequence = unsafe { GetClipboardSequenceNumber() };
+                self.detector.on_left_down(position, info.time, window, rect, cursor, clipboard_sequence);
                 self.send(HookEvent::MouseDown { x: position.x, y: position.y });
             }
             WM_LBUTTONUP => {
                 let (window, rect) = window_snapshot(info.pt);
                 let modifiers = read_modifiers();
+                let cursor = current_cursor();
                 let gesture = self.detector.on_left_up(
                     position,
                     info.time,
@@ -355,6 +401,7 @@ impl HookRuntime {
                     modifiers.shift,
                     modifiers.ctrl,
                     modifiers.alt,
+                    cursor,
                 );
                 if hook_trace_enabled() {
                     eprintln!("hook: up at ({}, {}) hwnd={:?} t={} gesture={:?}", position.x, position.y, window, info.time, gesture);
@@ -374,6 +421,10 @@ impl HookRuntime {
     }
 
     fn on_keyboard(&mut self, message: u32, info: &KBDLLHOOKSTRUCT) {
+        // The clipboard lease/guardrail input serial counts physical key-downs
+        // before any event filtering; only this process's own injected copy
+        // shortcut is ignored (matched by dwExtraInfo in transient.rs).
+        transient::observe_input(message, info.flags, info.dwExtraInfo);
         if info.flags.contains(LLKHF_INJECTED) && !allow_injected_input() {
             return;
         }
@@ -511,22 +562,22 @@ mod tests {
     #[test]
     fn drag_start_hint_fires_once_after_the_threshold() {
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
-        detector.on_left_down(point(100, 100), 1_000, window(1), standard_rect());
+        detector.on_left_down(point(100, 100), 1_000, window(1), standard_rect(), 0, 0);
         // Below the 8 px threshold: no hint yet.
         assert!(!detector.maybe_start_drag(point(104, 100), 1_010));
         // At the threshold the hint fires exactly once for this gesture.
         assert!(detector.maybe_start_drag(point(108, 100), 1_020));
         assert!(!detector.maybe_start_drag(point(140, 100), 1_030));
         // A new gesture re-arms it.
-        let _ = detector.on_left_up(point(140, 100), 1_040, window(1), standard_rect(), false, false, false);
-        detector.on_left_down(point(200, 200), 2_000, window(1), standard_rect());
+        let _ = detector.on_left_up(point(140, 100), 1_040, window(1), standard_rect(), false, false, false, 0);
+        detector.on_left_down(point(200, 200), 2_000, window(1), standard_rect(), 0, 0);
         assert!(detector.maybe_start_drag(point(210, 200), 2_010));
     }
 
     #[test]
     fn drag_start_hint_ignores_a_long_press() {
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
-        detector.on_left_down(point(0, 0), 1_000, window(1), standard_rect());
+        detector.on_left_down(point(0, 0), 1_000, window(1), standard_rect(), 0, 0);
         // Longer than MAX_DRAG_TIME_MS: the gesture cannot become a drag.
         assert!(!detector.maybe_start_drag(point(40, 0), 1_000 + MAX_DRAG_TIME_MS + 1));
         // ... and it stays disarmed for the rest of the gesture.
@@ -563,9 +614,9 @@ mod tests {
     #[test]
     fn drag_is_detected_with_event_time_positions() {
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
-        detector.on_left_down(point(100, 100), 1_000, window(1), standard_rect());
+        detector.on_left_down(point(100, 100), 1_000, window(1), standard_rect(), 0, 0);
         let gesture = detector
-            .on_left_up(point(120, 108), 1_100, window(1), standard_rect(), false, false, false)
+            .on_left_up(point(120, 108), 1_100, window(1), standard_rect(), false, false, false, 0)
             .expect("drag gesture");
         assert_eq!(gesture.kind, GestureKind::Drag);
         assert_eq!(gesture.mouse_start, point(100, 100));
@@ -575,10 +626,10 @@ mod tests {
     #[test]
     fn drag_slightly_over_the_minimum_distance_is_a_drag() {
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
-        detector.on_left_down(point(0, 0), 1_000, window(1), standard_rect());
+        detector.on_left_down(point(0, 0), 1_000, window(1), standard_rect(), 0, 0);
         // Exactly 8 px: the legacy rule is `distance >= MIN_DRAG_DISTANCE`.
         let gesture = detector
-            .on_left_up(point(8, 0), 1_200, window(1), standard_rect(), false, false, false)
+            .on_left_up(point(8, 0), 1_200, window(1), standard_rect(), false, false, false, 0)
             .expect("drag gesture");
         assert_eq!(gesture.kind, GestureKind::Drag);
     }
@@ -586,39 +637,39 @@ mod tests {
     #[test]
     fn drag_is_rejected_when_it_takes_too_long() {
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
-        detector.on_left_down(point(0, 0), 1_000, window(1), standard_rect());
+        detector.on_left_down(point(0, 0), 1_000, window(1), standard_rect(), 0, 0);
         // 8001 ms > MAX_DRAG_TIME_MS.
         assert!(detector
-            .on_left_up(point(100, 0), 9_001, window(1), standard_rect(), false, false, false)
+            .on_left_up(point(100, 0), 9_001, window(1), standard_rect(), false, false, false, 0)
             .is_none());
     }
 
     #[test]
     fn short_slow_movement_is_not_a_drag() {
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
-        detector.on_left_down(point(0, 0), 1_000, window(1), standard_rect());
+        detector.on_left_down(point(0, 0), 1_000, window(1), standard_rect(), 0, 0);
         // 5 px < 8 px.
         assert!(detector
-            .on_left_up(point(5, 0), 1_200, window(1), standard_rect(), false, false, false)
+            .on_left_up(point(5, 0), 1_200, window(1), standard_rect(), false, false, false, 0)
             .is_none());
     }
 
     #[test]
     fn drag_is_rejected_when_the_window_moved() {
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
-        detector.on_left_down(point(0, 0), 1_000, window(1), standard_rect());
+        detector.on_left_down(point(0, 0), 1_000, window(1), standard_rect(), 0, 0);
         let moved = rect(3, 0, 1920, 1080); // left edge moved by 3 px
         assert!(detector
-            .on_left_up(point(100, 0), 1_200, window(1), moved, false, false, false)
+            .on_left_up(point(100, 0), 1_200, window(1), moved, false, false, false, 0)
             .is_none());
     }
 
     #[test]
     fn drag_is_rejected_for_a_different_window() {
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
-        detector.on_left_down(point(0, 0), 1_000, window(1), standard_rect());
+        detector.on_left_down(point(0, 0), 1_000, window(1), standard_rect(), 0, 0);
         assert!(detector
-            .on_left_up(point(100, 0), 1_200, window(2), standard_rect(), false, false, false)
+            .on_left_up(point(100, 0), 1_200, window(2), standard_rect(), false, false, false, 0)
             .is_none());
     }
 
@@ -626,14 +677,14 @@ mod tests {
     fn double_click_is_detected() {
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
         // First click.
-        detector.on_left_down(point(200, 200), 1_000, window(1), standard_rect());
+        detector.on_left_down(point(200, 200), 1_000, window(1), standard_rect(), 0, 0);
         assert!(detector
-            .on_left_up(point(200, 200), 1_050, window(1), standard_rect(), false, false, false)
+            .on_left_up(point(200, 200), 1_050, window(1), standard_rect(), false, false, false, 0)
             .is_none());
         // Second click within the double-click window and distance budget.
-        detector.on_left_down(point(201, 200), 1_200, window(1), standard_rect());
+        detector.on_left_down(point(201, 200), 1_200, window(1), standard_rect(), 0, 0);
         let gesture = detector
-            .on_left_up(point(201, 200), 1_250, window(1), standard_rect(), false, false, false)
+            .on_left_up(point(201, 200), 1_250, window(1), standard_rect(), false, false, false, 0)
             .expect("double-click gesture");
         assert_eq!(gesture.kind, GestureKind::DoubleClick);
         assert_eq!(gesture.mouse_start, point(201, 200));
@@ -643,33 +694,33 @@ mod tests {
     #[test]
     fn double_click_is_rejected_when_the_gap_between_clicks_is_too_long() {
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
-        detector.on_left_down(point(200, 200), 1_000, window(1), standard_rect());
-        detector.on_left_up(point(200, 200), 1_050, window(1), standard_rect(), false, false, false);
+        detector.on_left_down(point(200, 200), 1_000, window(1), standard_rect(), 0, 0);
+        detector.on_left_up(point(200, 200), 1_050, window(1), standard_rect(), false, false, false, 0);
         // up -> down gap of 600 ms > 500 ms.
-        detector.on_left_down(point(200, 200), 1_650, window(1), standard_rect());
+        detector.on_left_down(point(200, 200), 1_650, window(1), standard_rect(), 0, 0);
         assert!(detector
-            .on_left_up(point(200, 200), 1_700, window(1), standard_rect(), false, false, false)
+            .on_left_up(point(200, 200), 1_700, window(1), standard_rect(), false, false, false, 0)
             .is_none());
     }
 
     #[test]
     fn double_click_is_rejected_when_the_second_click_moved_too_far() {
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
-        detector.on_left_down(point(200, 200), 1_000, window(1), standard_rect());
-        detector.on_left_up(point(200, 200), 1_050, window(1), standard_rect(), false, false, false);
+        detector.on_left_down(point(200, 200), 1_000, window(1), standard_rect(), 0, 0);
+        detector.on_left_up(point(200, 200), 1_050, window(1), standard_rect(), false, false, false, 0);
         // 4 px > DOUBLE_CLICK_MAX_DISTANCE (3 px), still < MIN_DRAG_DISTANCE.
-        detector.on_left_down(point(204, 200), 1_200, window(1), standard_rect());
+        detector.on_left_down(point(204, 200), 1_200, window(1), standard_rect(), 0, 0);
         assert!(detector
-            .on_left_up(point(204, 200), 1_250, window(1), standard_rect(), false, false, false)
+            .on_left_up(point(204, 200), 1_250, window(1), standard_rect(), false, false, false, 0)
             .is_none());
     }
 
     #[test]
     fn shift_click_is_detected() {
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
-        detector.on_left_down(point(300, 300), 1_000, window(1), standard_rect());
+        detector.on_left_down(point(300, 300), 1_000, window(1), standard_rect(), 0, 0);
         let gesture = detector
-            .on_left_up(point(300, 300), 1_100, window(1), standard_rect(), true, false, false)
+            .on_left_up(point(300, 300), 1_100, window(1), standard_rect(), true, false, false, 0)
             .expect("shift-click gesture");
         assert_eq!(gesture.kind, GestureKind::ShiftClick);
     }
@@ -677,26 +728,26 @@ mod tests {
     #[test]
     fn shift_click_with_ctrl_or_alt_is_not_a_selection() {
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
-        detector.on_left_down(point(300, 300), 1_000, window(1), standard_rect());
+        detector.on_left_down(point(300, 300), 1_000, window(1), standard_rect(), 0, 0);
         assert!(detector
-            .on_left_up(point(300, 300), 1_100, window(1), standard_rect(), true, true, false)
+            .on_left_up(point(300, 300), 1_100, window(1), standard_rect(), true, true, false, 0)
             .is_none());
 
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
-        detector.on_left_down(point(300, 300), 2_000, window(1), standard_rect());
+        detector.on_left_down(point(300, 300), 2_000, window(1), standard_rect(), 0, 0);
         assert!(detector
-            .on_left_up(point(300, 300), 2_100, window(1), standard_rect(), true, false, true)
+            .on_left_up(point(300, 300), 2_100, window(1), standard_rect(), true, false, true, 0)
             .is_none());
     }
 
     #[test]
     fn shift_click_still_applies_after_a_too_slow_hold() {
         let mut detector = GestureDetector::new(DOUBLE_CLICK_MS);
-        detector.on_left_down(point(300, 300), 1_000, window(1), standard_rect());
+        detector.on_left_down(point(300, 300), 1_000, window(1), standard_rect(), 0, 0);
         // The drag branch is skipped for a slow hold, but the Shift fallback
         // still fires, mirroring the legacy classifier.
         let gesture = detector
-            .on_left_up(point(300, 300), 10_500, window(1), standard_rect(), true, false, false)
+            .on_left_up(point(300, 300), 10_500, window(1), standard_rect(), true, false, false, 0)
             .expect("shift-click gesture");
         assert_eq!(gesture.kind, GestureKind::ShiftClick);
     }

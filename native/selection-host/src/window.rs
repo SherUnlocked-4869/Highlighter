@@ -334,21 +334,23 @@ impl ToolbarWindow {
         if mem_dc.is_invalid() {
             return Err("CreateCompatibleDC failed".to_string());
         }
-        let mut info = BITMAPINFO::default();
-        info.bmiHeader = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width_px as i32,
-            // Negative height: top-down rows, so D2D's premultiplied BGRA can be
-            // read back in the same order the layered surface expects.
-            biHeight: -(height_px as i32),
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: 0, // BI_RGB
-            biSizeImage: 0,
-            biXPelsPerMeter: 0,
-            biYPelsPerMeter: 0,
-            biClrUsed: 0,
-            biClrImportant: 0,
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width_px as i32,
+                // Negative height: top-down rows, so D2D's premultiplied BGRA can be
+                // read back in the same order the layered surface expects.
+                biHeight: -(height_px as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: 0, // BI_RGB
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            ..Default::default()
         };
         let mut bits: *mut c_void = std::ptr::null_mut();
         let dib = unsafe { CreateDIBSection(Some(mem_dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) }
@@ -537,10 +539,10 @@ impl ToolbarWindow {
                 self.dwrite
                     .CreateTextLayout(&wide, format, available.max(1.0), button.height as f32)
                     .ok()
-                    .and_then(|text_layout: IDWriteTextLayout| {
+                    .map(|text_layout: IDWriteTextLayout| {
                         let mut metrics = Default::default();
                         let _ = text_layout.GetMetrics(&mut metrics);
-                        Some(metrics.width.min(available))
+                        metrics.width.min(available)
                     })
                     .unwrap_or(available)
             };

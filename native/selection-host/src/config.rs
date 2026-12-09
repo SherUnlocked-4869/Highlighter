@@ -11,31 +11,48 @@ use crate::protocol::{StartOptions, ToolbarConfig};
 pub struct RuntimeConfig {
     pub toolbar: Option<ToolbarConfig>,
     pub debug: bool,
+    enable_clipboard: bool,
+    clipboard_coordination_required: bool,
+    clipboard_excluded_apps: Vec<String>,
     pub start_options: StartOptions,
 }
 
 impl RuntimeConfig {
-    /// Applies a start/update-options message. Returns an error for
-    /// configurations this host deliberately does not serve; the JS bridge then
-    /// keeps the proven legacy host instead of degrading behaviour.
+    /// Applies a start/update-options message. The host serves every
+    /// configuration now: the clipboard lease and copy fallback are native
+    /// implementations, not legacy-host-only features.
     pub fn apply(&mut self, options: StartOptions) -> Result<(), String> {
-        if options.enable_clipboard {
-            return Err("clipboard fallback is served by the legacy hook host".to_string());
-        }
-        if options.clipboard_coordination_required {
-            return Err("clipboard lease coordination is served by the legacy hook host".to_string());
-        }
         if let Some(toolbar) = options.toolbar.as_ref() {
             validate_toolbar(toolbar)?;
         }
         self.debug = options.debug;
         self.toolbar = options.toolbar.clone();
+        self.enable_clipboard = options.enable_clipboard;
+        self.clipboard_coordination_required = options.clipboard_coordination_required;
+        self.clipboard_excluded_apps = sanitize_excluded_apps(&options.clipboard_excluded_apps);
         self.start_options = options;
         Ok(())
     }
 
     pub fn toolbar(&self) -> Option<&ToolbarConfig> {
         self.toolbar.as_ref()
+    }
+
+    /// The copy fallback is opt-in and injected by the native host itself.
+    pub fn enable_clipboard(&self) -> bool {
+        self.enable_clipboard
+    }
+
+    /// Clipboard history enabled: the host must register an HLC1 coordinator
+    /// and fail closed until the parent configures one.
+    pub fn clipboard_coordination_required(&self) -> bool {
+        self.clipboard_coordination_required
+    }
+
+    /// Lowercase, bounded application blacklist (terminals/self plus the user's
+    /// clipboard exclusion list, resolved by the main process).
+    pub fn clipboard_excluded_apps(&self) -> &[String] {
+        &self.clipboard_excluded_apps
     }
 
     /// True when the hot path can present a strip for this selection. Mirrors
@@ -51,6 +68,25 @@ impl RuntimeConfig {
         let program = program.to_ascii_lowercase();
         !toolbar.filters.iter().any(|filter| !filter.is_empty() && program.contains(&filter.to_ascii_lowercase()))
     }
+}
+
+/// Bounded, lowercase, de-duplicated copy-protection list. Malformed entries are
+/// dropped rather than failing the whole start, mirroring the legacy host's
+/// `sanitizeClipboardExcludedApps`.
+fn sanitize_excluded_apps(list: &[String]) -> Vec<String> {
+    let mut apps: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for entry in list {
+        let name: String = entry.trim().to_lowercase().chars().take(128).collect();
+        if name.is_empty() || !seen.insert(name.clone()) {
+            continue;
+        }
+        apps.push(name);
+        if apps.len() >= 128 {
+            break;
+        }
+    }
+    apps
 }
 
 fn validate_toolbar(toolbar: &ToolbarConfig) -> Result<(), String> {
@@ -101,15 +137,41 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_configurations_are_refused_so_the_legacy_host_keeps_them() {
+    fn clipboard_configurations_are_served_by_this_host() {
         let mut config = RuntimeConfig::default();
         let mut with_fallback = options(toolbar(true, false));
         with_fallback.enable_clipboard = true;
-        assert!(config.apply(with_fallback).is_err());
+        assert!(config.apply(with_fallback).is_ok());
+        assert!(config.enable_clipboard());
+        assert!(!config.clipboard_coordination_required());
+
         let mut with_leases = options(toolbar(true, false));
         with_leases.clipboard_coordination_required = true;
-        assert!(config.apply(with_leases).is_err());
-        assert!(config.apply(options(toolbar(true, false))).is_ok());
+        assert!(config.apply(with_leases).is_ok());
+        assert!(config.clipboard_coordination_required());
+        assert!(!config.enable_clipboard());
+    }
+
+    #[test]
+    fn the_copy_protection_list_is_sanitized_and_bounded() {
+        let mut config = RuntimeConfig::default();
+        let mut start = options(toolbar(true, false));
+        start.clipboard_excluded_apps = vec![
+            "  Cmd.EXE  ".to_string(),
+            "cmd.exe".to_string(),
+            String::new(),
+            "x".repeat(400),
+        ];
+        config.apply(start).unwrap();
+        let apps = config.clipboard_excluded_apps();
+        assert_eq!(apps.len(), 2, "duplicates and empty entries are dropped");
+        assert_eq!(apps[0], "cmd.exe");
+        assert_eq!(apps[1].chars().count(), 128, "entries are truncated");
+        // More than 128 entries are capped instead of failing the start.
+        let mut many = options(toolbar(true, false));
+        many.clipboard_excluded_apps = (0..200).map(|index| format!("app{index}.exe")).collect();
+        config.apply(many).unwrap();
+        assert_eq!(config.clipboard_excluded_apps().len(), 128);
     }
 
     #[test]

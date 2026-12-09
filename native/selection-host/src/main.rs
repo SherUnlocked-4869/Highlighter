@@ -11,10 +11,12 @@
 //!   * stdin reader: protocol frames -> AppEvent;
 //!   * hook thread: low-level input hooks -> HookEvent;
 //!   * acquisition thread: serialized UIA/MSAA text retrieval.
+//!
 //! Only the UI thread touches the window; only the acquisition thread touches
 //! COM, mirroring the isolation the legacy utility-process host provided.
 
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::thread;
@@ -22,6 +24,7 @@ use std::time::Instant;
 
 use highlighter_selection_host::ai::{AiRequest as AiRequestSpec, AiTransport};
 use highlighter_selection_host::config::RuntimeConfig;
+use highlighter_selection_host::fallback::ClipboardFallbackConfig;
 use highlighter_selection_host::geometry::{self, RectI};
 use highlighter_selection_host::hook::{self, HookEvent, HookHandle};
 use highlighter_selection_host::protocol::{
@@ -29,6 +32,9 @@ use highlighter_selection_host::protocol::{
 };
 use highlighter_selection_host::selection::{Gesture, SelectionData};
 use highlighter_selection_host::theme;
+use highlighter_selection_host::transient::{
+    diagnostics_json, Coordinator, CoordinatorSnapshot, Endpoint, TransientLease,
+};
 use highlighter_selection_host::uia::UiaClient;
 use highlighter_selection_host::window::{drain_events, ShowPayload, ToolbarWindow, WindowEvent};
 
@@ -71,7 +77,22 @@ impl Waker {
 #[derive(Debug)]
 enum AcquireCommand {
     Warm,
-    Acquire(Gesture),
+    Acquire(AcquireRequest),
+}
+
+/// One retrieval request. The policy snapshot is taken when the gesture is
+/// dispatched so a settings change cannot alter a retrieval already in flight.
+#[derive(Debug)]
+struct AcquireRequest {
+    gesture: Gesture,
+    fallback: FallbackOptions,
+}
+
+#[derive(Debug)]
+struct FallbackOptions {
+    enabled: bool,
+    excluded_apps: Vec<String>,
+    coordinator: CoordinatorSnapshot,
 }
 
 #[derive(Debug)]
@@ -145,6 +166,15 @@ struct App {
     /// Channel/waker used by AI worker threads to deliver frames to the UI thread.
     event_tx: Sender<AppEvent>,
     wake: Waker,
+    /// HLC1 coordinator configuration shared with the acquisition and health
+    /// threads. The UI thread owns every write.
+    coordinator: Arc<Coordinator>,
+    /// Serialized lease-health worker: one thread serves every configure/check
+    /// round trip so a health check costs a pipe round trip, not a thread spawn.
+    lease_tx: Sender<u64>,
+    /// Set while the host is stopping; in-flight clipboard transactions abort
+    /// between their bounded waits.
+    stopping: Arc<AtomicBool>,
     started: bool,
     last_input_at: u64,
     acquiring: bool,
@@ -159,6 +189,7 @@ struct App {
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         outbox: Outbox,
         window: Box<ToolbarWindow>,
@@ -166,6 +197,9 @@ impl App {
         wake: Waker,
         event_tx: Sender<AppEvent>,
         ai: Option<Arc<AiTransport>>,
+        coordinator: Arc<Coordinator>,
+        lease_tx: Sender<u64>,
+        stopping: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let (hook_tx, hook_rx) = channel::<HookEvent>();
         // The hook thread only knows about HookEvent; this bridge puts its events
@@ -195,6 +229,9 @@ impl App {
             ai,
             event_tx,
             wake,
+            coordinator,
+            lease_tx,
+            stopping,
             started: false,
             last_input_at: 0,
             acquiring: false,
@@ -214,6 +251,7 @@ impl App {
             AppEvent::Peer(message) => self.handle_peer(message),
             AppEvent::PeerEof => {
                 trace("stdin closed; shutting down");
+                self.stopping.store(true, Ordering::Release);
                 self.quitting = true;
             }
             AppEvent::Hook(event) => self.handle_hook(event),
@@ -248,16 +286,18 @@ impl App {
                     hook_running: self.started,
                     last_input_at: self.last_input_at,
                     pid: std::process::id(),
-                    clipboard_coordinator: None,
+                    clipboard_coordinator: Some(diagnostics_json(self.coordinator.required())),
                 });
             }
             PeerMessage::Stop { reason } => {
                 let _ = reason;
+                self.stopping.store(true, Ordering::Release);
                 self.stop_hooks();
                 self.window.hide();
                 self.outbox.status("stopped", false, Some("peer-stop".into()));
             }
             PeerMessage::Dispose => {
+                self.stopping.store(true, Ordering::Release);
                 self.stop_hooks();
                 self.window.hide();
                 self.outbox.status("stopped", false, Some("dispose".into()));
@@ -303,14 +343,55 @@ impl App {
                     ai.cancel(request_id);
                 }
             }
-            PeerMessage::SetClipboardCoordinator { request_id, .. } => {
-                let _ = self.outbox.send(&HostMessage::ClipboardCoordinatorAck {
-                    request_id,
-                    ok: false,
-                    code: "COORDINATOR_UNAVAILABLE".to_string(),
-                });
+            PeerMessage::SetClipboardCoordinator { request_id, endpoint } => {
+                self.set_clipboard_coordinator(request_id, endpoint);
+            }
+            PeerMessage::CheckClipboardCoordinator { request_id } => {
+                if !self.coordinator.required() {
+                    let _ = self.outbox.send(&HostMessage::ClipboardCoordinatorAck {
+                        request_id,
+                        ok: false,
+                        code: "COORDINATOR_UNAVAILABLE".to_string(),
+                    });
+                    return;
+                }
+                self.spawn_lease_health(request_id);
             }
         }
+    }
+
+    /// Apply a private HLC1 endpoint and acknowledge only after a real lease
+    /// handshake succeeded. Credentials never reach logs or diagnostics; a bad
+    /// endpoint fails closed (`required` stays true until a valid one arrives).
+    fn set_clipboard_coordinator(&mut self, request_id: u64, endpoint: serde_json::Value) {
+        let ack = |ok: bool, code: &str| HostMessage::ClipboardCoordinatorAck {
+            request_id,
+            ok,
+            code: code.to_string(),
+        };
+        if self.acquiring {
+            // The legacy addon also refuses while a retrieval is in flight.
+            let _ = self.outbox.send(&ack(false, "SELECTION_BUSY"));
+            return;
+        }
+        if endpoint.is_null() {
+            self.coordinator.set_endpoint(None);
+            let _ = self.outbox.send(&ack(true, "APPLIED"));
+            return;
+        }
+        let Some(parsed) = Endpoint::from_json(&endpoint, std::process::id()) else {
+            let _ = self.outbox.send(&ack(false, "INVALID_COORDINATOR"));
+            return;
+        };
+        self.coordinator.set_endpoint(Some(parsed));
+        self.spawn_lease_health(request_id);
+    }
+
+    /// Run one begin+end lease round trip on the shared health worker and
+    /// acknowledge the pending request. Blocking pipe I/O (up to ~200 ms worst
+    /// case) must not block the UI thread that also serves heartbeats.
+    fn spawn_lease_health(&mut self, request_id: u64) {
+        let _ = self.lease_tx.send(request_id);
     }
 
     fn start(&mut self, options: StartOptions) {
@@ -320,6 +401,11 @@ impl App {
             self.outbox.status("start-failed", false, Some(message));
             return;
         }
+        // Clipboard history enabled means the host must hold HLC1 leases: fail
+        // closed until the parent configures an endpoint.
+        self.coordinator
+            .set_required(self.config.clipboard_coordination_required());
+        self.stopping.store(false, Ordering::Release);
         if let Some(toolbar) = self.config.toolbar() {
             if let Err(message) = self.window.apply_config(toolbar) {
                 eprintln!("selection-host: toolbar config failed: {message}");
@@ -355,6 +441,9 @@ impl App {
             let _ = self.outbox.send(&HostMessage::Error { message });
             return;
         }
+        self.coordinator
+            .set_required(self.config.clipboard_coordination_required());
+        self.stopping.store(false, Ordering::Release);
         let Some(toolbar) = self.config.toolbar().cloned() else { return };
         if toolbar_before.as_ref().map(|before| before.width != toolbar.width || before.actions != toolbar.actions)
             == Some(true)
@@ -398,7 +487,15 @@ impl App {
                 self.acquire_started = Some(Instant::now());
                 self.acquire_started_for_log = Some(Instant::now());
                 self.candidate_at = Some(Instant::now());
-                if self.acquire_tx.send(AcquireCommand::Acquire(gesture)).is_err() {
+                let request = AcquireRequest {
+                    gesture,
+                    fallback: FallbackOptions {
+                        enabled: self.config.enable_clipboard(),
+                        excluded_apps: self.config.clipboard_excluded_apps().to_vec(),
+                        coordinator: self.coordinator.snapshot(),
+                    },
+                };
+                if self.acquire_tx.send(AcquireCommand::Acquire(request)).is_err() {
                     self.acquiring = false;
                     self.acquire_started = None;
                     self.candidate_at = None;
@@ -612,7 +709,11 @@ fn spawn_stdin_reader(tx: Sender<AppEvent>, wake: Waker) {
         .expect("stdin reader thread");
 }
 
-fn spawn_acquisition(tx: Sender<AppEvent>, wake: Waker) -> Sender<AcquireCommand> {
+fn spawn_acquisition(
+    tx: Sender<AppEvent>,
+    wake: Waker,
+    stopping: Arc<AtomicBool>,
+) -> Sender<AcquireCommand> {
     let (gesture_tx, gesture_rx) = channel::<AcquireCommand>();
     thread::Builder::new()
         .name("selection-host-uia".into())
@@ -620,8 +721,7 @@ fn spawn_acquisition(tx: Sender<AppEvent>, wake: Waker) -> Sender<AcquireCommand
             // COM MTA lives for the whole thread; the client is reused so the
             // CUIAutomation instance is built once, like the legacy worker.
             let mut client: Option<UiaClient> = None;
-            loop {
-                let Ok(command) = gesture_rx.recv() else { break };
+            while let Ok(command) = gesture_rx.recv() {
                 if client.is_none() {
                     match UiaClient::new() {
                         Ok(created) => client = Some(created),
@@ -639,8 +739,20 @@ fn spawn_acquisition(tx: Sender<AppEvent>, wake: Waker) -> Sender<AcquireCommand
                             client.warm(hwnd);
                         }
                     }
-                    AcquireCommand::Acquire(gesture) => {
-                        let result = client.as_mut().and_then(|client| client.acquire(hwnd, &gesture));
+                    AcquireCommand::Acquire(request) => {
+                        let AcquireRequest { gesture, fallback } = request;
+                        let FallbackOptions { enabled, excluded_apps, coordinator } = fallback;
+                        let flag = stopping.clone();
+                        let stopping_closure = move || flag.load(Ordering::Acquire);
+                        let config = ClipboardFallbackConfig {
+                            enabled,
+                            excluded_apps: &excluded_apps,
+                            coordinator,
+                            stopping: &stopping_closure,
+                        };
+                        let result = client
+                            .as_mut()
+                            .and_then(|client| client.acquire(hwnd, &gesture, &config));
                         if tx.send(AppEvent::Acquired(result)).is_err() {
                             break;
                         }
@@ -651,6 +763,35 @@ fn spawn_acquisition(tx: Sender<AppEvent>, wake: Waker) -> Sender<AcquireCommand
         })
         .expect("acquisition thread");
     gesture_tx
+}
+
+fn spawn_lease_worker(
+    coordinator: Arc<Coordinator>,
+    tx: Sender<AppEvent>,
+    wake: Waker,
+) -> Sender<u64> {
+    let (job_tx, job_rx) = channel::<u64>();
+    thread::Builder::new()
+        .name("selection-host-lease".into())
+        .spawn(move || {
+            while let Ok(request_id) = job_rx.recv() {
+                let snapshot = coordinator.snapshot();
+                let mut lease = TransientLease::new(snapshot.clone(), true);
+                let available = lease.valid() && lease.finish([0; 5], 2);
+                drop(lease);
+                let ok = available && snapshot.current();
+                let message = HostMessage::ClipboardCoordinatorAck {
+                    request_id,
+                    ok,
+                    code: if ok { "APPLIED" } else { "COORDINATOR_UNAVAILABLE" }.to_string(),
+                };
+                if tx.send(AppEvent::HostFrame(message)).is_ok() {
+                    wake.signal();
+                }
+            }
+        })
+        .expect("lease worker thread");
+    job_tx
 }
 
 fn install_dpi_awareness() {
@@ -685,7 +826,10 @@ fn main() {
     };
     let (event_tx, event_rx) = channel::<AppEvent>();
     let waker = Waker(wake);
-    let acquire_tx = spawn_acquisition(event_tx.clone(), waker);
+    let coordinator = Coordinator::new();
+    let lease_tx = spawn_lease_worker(coordinator.clone(), event_tx.clone(), waker);
+    let stopping = Arc::new(AtomicBool::new(false));
+    let acquire_tx = spawn_acquisition(event_tx.clone(), waker, stopping.clone());
     spawn_stdin_reader(event_tx.clone(), waker);
     let ai = match AiTransport::new() {
         Ok(transport) => {
@@ -698,7 +842,7 @@ fn main() {
         }
     };
     let outbox = Outbox::new();
-    let mut app = match App::new(outbox, window, acquire_tx, waker, event_tx, ai) {
+    let mut app = match App::new(outbox, window, acquire_tx, waker, event_tx, ai, coordinator, lease_tx, stopping) {
         Ok(app) => app,
         Err(message) => {
             eprintln!("selection-host: startup failed: {message}");

@@ -127,8 +127,8 @@ Electron 主进程（控制面：设置 / AI / 历史 / 会话）              H
 | 配置 | 使用的宿主 | 原因 |
 | --- | --- | --- |
 | 默认（工具栏开、剪贴板历史关、复制兜底关） | **Rust** | 主路径 |
-| 剪贴板历史开启 | 旧 C++ 钩子 | 剪贴板租约是 HLC1 命名管道协议（nonce/hostEpoch/128B 包/失败关闭），未移植 |
-| 划词复制兜底开启 | 旧 C++ 钩子 | Ctrl+C 注入 + 全格式备份/恢复事务是安全关键路径，未移植 |
+| 剪贴板历史开启 | **Rust**（2026-12-09 起） | HLC1 租约已移植，见 [本轮记录](2026-12-09-selection-clipboard-rust.md) |
+| 划词复制兜底开启 | **Rust**（2026-12-09 起） | Ctrl+C 兜底事务已移植，见 [本轮记录](2026-12-09-selection-clipboard-rust.md) |
 | 二进制缺失 / 非 Windows / E2E 模式 / `HIGHLIGHTER_SELECTION_BACKEND=legacy` | 旧 C++ 钩子 | 自动回退，`e2e` 下显式关闭保证 Electron 渲染器契约测试确定 |
 
 ## 7. AI 段：网络传输已 Rust 化（WinHTTP），语义仍留在 JS
@@ -183,8 +183,9 @@ Electron 主进程（控制面：设置 / AI / 历史 / 会话）              H
 
 1. **UIA 覆盖**：Rust 侧实现了 UIA TextPattern（含祖先遍历）与 MSAA `VT_BSTR` 回退；旧 C++
    实现还有 `NonTextSelection` 短路、`VT_I4/VT_DISPATCH` 角色分类、剪贴板兜底的完整语义。未覆盖
-   的部分只会让某些应用走回退（工具条不出现），不会误注入按键。移植剪贴板兜底 + HLC1 租约后
-   可移除「剪贴板历史/兜底用户走旧宿主」这两条限制。
+   的部分只会让某些应用走回退（工具条不出现），不会误注入按键。**2026-12-09 更新：剪贴板兜底 +
+   HLC1 租约已移植，`NonTextSelection` 与角色分类也已补齐，两条宿主限制已移除；见
+   [剪贴板协作 Rust 化记录](2026-12-09-selection-clipboard-rust.md)。**
 2. **Chromium 首次无障碍查询**：已按 §5.5 用 drag-start 预热解决；真实值仍需按应用矩阵复采
    （不同应用/版本的 AX 建树成本不同，cold tree 时预热本身会占满一段拖动时间，但仍在
    mouse-up 之前完成）。
@@ -228,7 +229,7 @@ Electron 主进程（控制面：设置 / AI / 历史 / 会话）              H
 
 | 段 | 实现 | 状态 |
 | --- | --- | --- |
-| 全局选择钩子 | `native/selection-host/src/hook.rs`（WH_MOUSE_LL/WH_KEYBOARD_LL、拖动/双击/Shift 手势、注入过滤） | 默认配置全量启用；剪贴板历史/复制兜底配置仍回退旧宿主（HLC1 租约未移植，见 §6） |
+| 全局选择钩子 | `native/selection-host/src/hook.rs`（WH_MOUSE_LL/WH_KEYBOARD_LL、拖动/双击/Shift 手势、注入过滤） | 默认配置全量启用；**2026-12-09 起剪贴板历史/复制兜底配置也走此宿主**（HLC1 租约 + Ctrl+C 兜底事务已移植） |
 | 取词 | `src/uia.rs`（UIA TextPattern + 祖先/点查询 + MSAA 回退）、拖拽期预热 | 真机通过：取词 3.8–6.5 ms（预热后） |
 | 工具栏窗口 | `src/window.rs` + `src/theme.rs`/`icons.rs`/`geometry.rs`（Direct2D/DirectWrite 分层窗口、表层缓存、预绘制） | 真机通过：呈现 7.6–21.5 ms（含取词） |
 | AI 调用传输 | `src/ai.rs`（进程级 WinHTTP 会话 + 流式帧） + `main/services/selection-ai-transport.js`（SDK fetch shim） | 真实宿主 + 真实 SDK + 本地 SSE：流式/非流式/401/重启失败在途请求全通过 |
@@ -249,7 +250,8 @@ Electron 主进程（控制面：设置 / AI / 历史 / 会话）              H
 
 **可选后续（不属于本轮验收）：**
 
-1. 把 HLC1 租约与 Ctrl+C 兜底事务移植进 Rust，使剪贴板历史/复制兜底用户也走原生钩子；
+1. ~~把 HLC1 租约与 Ctrl+C 兜底事务移植进 Rust，使剪贴板历史/复制兜底用户也走原生钩子~~
+   —— **2026-12-09 已完成**，见 [剪贴板协作 Rust 化记录](2026-12-09-selection-clipboard-rust.md)；
 2. 按 §8.3 的 WebView2 路线重做结果窗（需要独立的真机验收批次）；
 3. 若产品接受「选词即预连接」，可用 `ai.rs` 的会话做 TLS 预热，进一步压缩首 token 的客户端段。
 

@@ -37,8 +37,7 @@ impl Point {
 pub struct SelectionEventData {
     pub text: String,
     pub program_name: String,
-    /// 1 = UIA, 3 = IAccessible/MSAA. The clipboard fallback (99) is not
-    /// implemented by the native host; that configuration keeps the legacy host.
+    /// 1 = UIA, 3 = IAccessible/MSAA, 99 = synthesized clipboard copy fallback.
     pub method: u32,
     /// 0 none, 1 mouse single, 2 mouse dual, 3 full (UIA rectangles).
     pub pos_level: u32,
@@ -147,7 +146,19 @@ pub enum PeerMessage {
     UpdateOptions { options: StartOptions },
     Ping,
     ToolbarVisibility { #[serde(default)] visible: bool },
-    SetClipboardCoordinator { #[serde(default)] request_id: u64, #[serde(default)] endpoint: serde_json::Value },
+    SetClipboardCoordinator {
+        #[serde(default, rename = "requestId")]
+        request_id: u64,
+        #[serde(default)]
+        endpoint: serde_json::Value,
+    },
+    /// Run one lease round trip against the configured coordinator (diagnostic
+    /// health check, same semantics as the legacy addon's
+    /// `checkClipboardCoordinator`).
+    CheckClipboardCoordinator {
+        #[serde(default, rename = "requestId")]
+        request_id: u64,
+    },
     /// Proxy one AI HTTP request through this host's WinHTTP session.
     AiRequest {
         #[serde(default, rename = "requestId")]
@@ -231,6 +242,23 @@ mod tests {
         assert!(matches!(update, PeerMessage::UpdateOptions { options } if options.toolbar.is_some()));
         assert!(matches!(serde_json::from_str::<PeerMessage>(r#"{"type":"ping"}"#).unwrap(), PeerMessage::Ping));
         assert!(matches!(serde_json::from_str::<PeerMessage>(r#"{"type":"dispose"}"#).unwrap(), PeerMessage::Dispose));
+        // The coordinator frame carries the bridge's camelCase request id and
+        // the private endpoint object; a missing id would acknowledge a stale
+        // request, so it must deserialize exactly.
+        let coordinator: PeerMessage = serde_json::from_str(
+            r#"{"type":"set-clipboard-coordinator","requestId":41,"endpoint":{"pipeName":"x"}}"#,
+        )
+        .unwrap();
+        match coordinator {
+            PeerMessage::SetClipboardCoordinator { request_id, endpoint } => {
+                assert_eq!(request_id, 41);
+                assert_eq!(endpoint["pipeName"], "x");
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+        let health: PeerMessage =
+            serde_json::from_str(r#"{"type":"check-clipboard-coordinator","requestId":42}"#).unwrap();
+        assert!(matches!(health, PeerMessage::CheckClipboardCoordinator { request_id } if request_id == 42));
     }
 
     #[test]

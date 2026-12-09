@@ -1,0 +1,42 @@
+{
+  "kind": "selection-coordination-product-path",
+  "measuredAt": "2026-12-09T08:19:20.673Z",
+  "samples": 200,
+  "electron": "43.8.3",
+  "chrome": "150.0.7871.250",
+  "node": "24.22.0",
+  "legacy": {
+    "host": "legacy-utility-process",
+    "sidecarBuildId": "hl_dca852e3710d06c65e956412ba173567c79000ddae1f120cef23ff3b2a701698",
+    "hostPid": 4680,
+    "samples": {
+      "count": 200,
+      "meanMicros": 172.3,
+      "p50Micros": 154,
+      "p90Micros": 230.6,
+      "p95Micros": 271.7,
+      "minMicros": 119.6,
+      "maxMicros": 577.4
+    }
+  },
+  "native": {
+    "host": "native-rust-host",
+    "sidecarBuildId": "hl_dca852e3710d06c65e956412ba173567c79000ddae1f120cef23ff3b2a701698",
+    "hostPid": 7512,
+    "samples": {
+      "count": 200,
+      "meanMicros": 124.4,
+      "p50Micros": 108.5,
+      "p90Micros": 152.1,
+      "p95Micros": 214.4,
+      "minMicros": 84.4,
+      "maxMicros": 460.8
+    }
+  },
+  "speedup": {
+    "p50": 1.42,
+    "p95": 1.27,
+    "mean": 1.39
+  },
+  "note": "Measured operation is SelectionHookService.configureClipboardCoordinator(): set endpoint + one authenticated HLC1 lease round trip, including the production transport (utility-process message port for the legacy host, JSONL stdin/stdout for the native host)."
+}

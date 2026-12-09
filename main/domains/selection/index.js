@@ -445,11 +445,11 @@ function createSelectionDomain(deps) {
   // Native backend (native/selection-host, Rust)
   // -------------------------------------------------------------------------
 
-  // Which host should serve the hook right now. The legacy C++ host keeps the
-  // clipboard lease/copy-fallback configurations it implements; everything else
-  // gets the native hot path when its executable is present. The feature is
-  // opt-in at assembly (main.js) so unit tests and CI stay on the legacy path
-  // even on a developer machine that has the sidecar built.
+  // Which host should serve the hook right now. The native Rust host serves the
+  // clipboard lease/copy-fallback configurations too, so only an explicit
+  // legacy override or a missing executable moves the hook back to the C++ host.
+  // The feature is opt-in at assembly (main.js) so unit tests and CI stay on the
+  // legacy path even on a developer machine that has the sidecar built.
   function resolveBackendVariant() {
     if (deps.enableNativeSelectionBackend !== true) {
       return { backend: 'legacy', reason: 'disabled', executablePath: null }
@@ -459,7 +459,6 @@ function createSelectionDomain(deps) {
     }
     return resolveSelectionBackend({
       settings: getSettings(),
-      clipboardNeedsSelectionHook: deps.clipboardNeedsSelectionHook?.() === true,
       rootDirectory,
       isPackaged: deps.isPackaged === true
     })
