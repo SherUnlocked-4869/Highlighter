@@ -4,8 +4,8 @@
 
 | 文件 | 大小 | SHA-256（前缀） |
 | --- | ---: | --- |
-| `Highlighter-Setup-5.2.1-rust-selection.exe` | 154.42 MiB | `dcae493a5c09…` |
-| `Highlighter-5.2.1-rust-selection-portable.exe` | 142.01 MiB | `4575aef28955…` |
+| `Highlighter-Setup-5.2.1-rust-selection.exe` | 154.42 MiB | `8eeb650dae70…` |
+| `Highlighter-5.2.1-rust-selection-portable.exe` | 142.01 MiB | `17929bf922cf…` |
 
 完整校验和见同目录 `SHA256SUMS.txt`，构建信息见 `BUILD-INFO.txt`。版本号仍为 5.2.1（同版本覆盖安装即可；
 安装器允许修改安装目录）。静态发布校验已通过：`verify-release.ps1 -SkipFuseVerification -SkipSbom`。
@@ -19,6 +19,15 @@ Get-Item "dist\win-unpacked\resources\native\selection-host\HighlighterSelection
 ```
 
 应为约 660 KiB 的 Rust 可执行文件（本次打包内为 675,840 B）。若不存在，说明是旧包。
+
+## 0.5 先做这一步：关闭「剪贴板历史」，并重启应用
+
+当前回退矩阵里，**开启剪贴板历史（或划词复制兜底）会主动走旧 C++ 宿主**（日志 reason 会是
+`clipboard-leases` / `clipboard-fallback`），这不是 Rust 后端失败。要验证 Rust 链路：
+
+1. 设置 → 剪贴板 → 关闭「剪贴板历史」（如果开着）；
+2. 设置 → 划词 → 确认「复制兜底」关闭；
+3. 完全退出应用再启动（托盘退出），或等一次划词让后端自动切换后看日志。
 
 ## 1. 启动后确认原生宿主在运行
 
@@ -41,8 +50,11 @@ Get-Process HighlighterSelectionHost -ErrorAction SilentlyContinue |
 Selection backend: {"backend":"rust","reason":"native"}
 ```
 
-若看到 `{"backend":"legacy"...}`，看 `reason`：`host-missing`（安装包缺文件）、`clipboard-leases`（开了剪贴板历史）、
-`clipboard-fallback`（开了划词复制兜底）——后两种是**预期回退**，不是缺陷。
+若看到 `{"backend":"legacy"...}`，看 `reason`：`host-missing`（安装包缺文件）、`disabled`（安装包里
+`main.js` 缺装配，说明装到了旧包）、`clipboard-leases`（剪贴板历史还开着）、`clipboard-fallback`
+（划词复制兜底还开着）——后两种是**预期回退**，不是缺陷。日志里还应出现
+`Selection host stderr: ... WinHTTP AI transport ready`（AI 传输就绪）与
+`selection-host: hook started`。
 
 ## 2. 划词工具栏（主路径）
 
