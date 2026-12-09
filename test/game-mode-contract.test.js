@@ -37,5 +37,6 @@ test('game mode guards every feature dispatch and passive summon entry point', (
   assert.match(captureDomain, /async function createCaptureWindow\(options = \{\}\) \{\s*assertGameModeDisabled\(\)/)
   assert.match(searchDomain, /function createSearchWindow\(\) \{\s*assertGameModeDisabled\(\)/)
   assert.match(recordDomain, /async function createRecordWindow\(options = \{\}\) \{\s*assertGameModeDisabled\(\)/)
-  assert.match(selectionDomain, /function handleTextSelection\(data\) \{\s*if \(isGameModeEnabled\(\)\)/)
+  assert.match(selectionDomain, /function handleTextSelection\(data\) \{[\s\S]*?if \(isGameModeEnabled\(\)\) \{ logSelectionDiagnosticOnce\('game-mode', data\); return \}/)
 })
+

@@ -95,6 +95,22 @@ function normalizeProviderInput(provider) {
   }
 }
 
+// The selection host can proxy AI HTTP requests through its process-wide
+// WinHTTP session (native/selection-host/src/ai.rs), which keeps connections and
+// TLS sessions alive across toolbar rounds. The openai SDK still builds every
+// request and parses every stream; only its transport is replaced. Null means
+// "use the SDK's own network stack", which is the behaviour everywhere else.
+let nativeFetch = null
+
+function setNativeAiFetch(fetchImplementation) {
+  nativeFetch = typeof fetchImplementation === 'function' ? fetchImplementation : null
+  return nativeFetch
+}
+
+function getNativeAiFetch() {
+  return nativeFetch
+}
+
 function createClient(provider, { timeoutMs = 60000 } = {}) {
   const config = normalizeProviderInput(provider)
   if (!config.enabled) throw new Error('该模型供应商已禁用，请先在“模型”设置中启用')
@@ -107,6 +123,9 @@ function createClient(provider, { timeoutMs = 60000 } = {}) {
     apiKey: config.apiKey,
     timeout: timeoutMs,
     maxRetries: 0,
+    // Custom transport (see setNativeAiFetch). The SDK passes a Request and an
+    // AbortSignal; the shim returns a streaming Response.
+    ...(nativeFetch ? { fetch: nativeFetch } : {}),
     ...(Object.keys(defaultHeaders).length ? { defaultHeaders } : {})
   })
 }
@@ -847,6 +866,8 @@ async function createFollowUpStream(provider, messages, requestOptions = {}) {
 }
 
 module.exports = {
+  setNativeAiFetch,
+  getNativeAiFetch,
   buildToolbarStreamRequest,
   buildTranslationOnlyPromptForLanguages,
   composeTranslateSystemPrompt,

@@ -26,6 +26,10 @@ function createFakeRelease(version = '2.1.0-beta.0') {
   const clipboardDir = path.join(dist, 'win-unpacked', 'resources', 'native', 'clipboard')
   fs.mkdirSync(clipboardDir, { recursive: true })
   fs.writeFileSync(path.join(clipboardDir, 'HighlighterClipboard.exe'), 'sidecar')
+  // The Rust selection host is part of the packaged native payload (verify-release.ps1).
+  const selectionHostDir = path.join(dist, 'win-unpacked', 'resources', 'native', 'selection-host')
+  fs.mkdirSync(selectionHostDir, { recursive: true })
+  fs.writeFileSync(path.join(selectionHostDir, 'HighlighterSelectionHost.exe'), 'sidecar')
   fs.writeFileSync(path.join(clipboardDir, 'build-info.json'), JSON.stringify({ version }))
   const batteryDir = path.join(dist, 'win-unpacked', 'resources', 'native', 'device-battery')
   fs.mkdirSync(batteryDir, { recursive: true })

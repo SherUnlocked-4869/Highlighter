@@ -65,8 +65,10 @@ function runStaticVerifier(t, { missingExe = false, staleRuntimeFile = '', machi
   const unpacked = path.join(dist, 'win-unpacked')
   const clipboard = path.join(unpacked, 'resources', 'native', 'clipboard')
   const battery = path.join(unpacked, 'resources', 'native', 'device-battery')
+  const selectionHost = path.join(unpacked, 'resources', 'native', 'selection-host')
   fs.mkdirSync(clipboard, { recursive: true })
   fs.mkdirSync(battery, { recursive: true })
+  fs.mkdirSync(selectionHost, { recursive: true })
   const setup = 'Highlighter-Setup-1.0.0.exe'
   for (const file of [
     path.join(dist, setup),
@@ -74,7 +76,8 @@ function runStaticVerifier(t, { missingExe = false, staleRuntimeFile = '', machi
     path.join(dist, 'Highlighter-1.0.0-portable.exe'),
     path.join(unpacked, 'Highlighter.exe'),
     path.join(clipboard, 'HighlighterClipboard.exe'),
-    path.join(clipboard, 'build-info.json')
+    path.join(clipboard, 'build-info.json'),
+    path.join(selectionHost, 'HighlighterSelectionHost.exe')
   ]) fs.writeFileSync(file, 'fixture')
 
   // Only the verifier's static checks are under test: no fake binary is ever run.

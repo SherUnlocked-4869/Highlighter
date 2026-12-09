@@ -116,6 +116,9 @@ $blockmap = Require-File (Join-Path $distPath "$setupName.blockmap") 'NSIS block
 $mainExecutable = Require-File (Join-Path $distPath 'win-unpacked/Highlighter.exe') 'Packaged application executable'
 $null = Require-File (Join-Path $distPath 'win-unpacked/resources/native/clipboard/HighlighterClipboard.exe') 'Clipboard sidecar'
 $null = Require-File (Join-Path $distPath 'win-unpacked/resources/native/clipboard/build-info.json') 'Clipboard build identity'
+# The Rust selection host is the packaged home of the 划词 toolbar hot path; a
+# package without it silently falls back to the legacy utility-process host.
+$null = Require-File (Join-Path $distPath 'win-unpacked/resources/native/selection-host/HighlighterSelectionHost.exe') 'Selection host sidecar'
 
 # Both x64 targets are built from win-unpacked. Verify this shared payload rather
 # than launching the installer or depending on where the portable wrapper extracts.

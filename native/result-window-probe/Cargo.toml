@@ -1,0 +1,16 @@
+[package]
+name = "result-window-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Feasibility probe for a Rust-owned result window (native window + WebView2).
+# Not part of the product build: native/selection-host owns the hot path today;
+# this measures what the next step would cost before committing to it.
+
+[dependencies]
+tao = "0.37.2"
+wry = "0.57.2"
+
+[profile.release]
+strip = true

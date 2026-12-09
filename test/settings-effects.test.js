@@ -184,6 +184,7 @@ test('update effect ids are stable for contract tests', () => {
     'clipboard',
     'clipboard.appearance',
     'selectionToolbar.clipboardFallback',
+    'selectionToolbar.native',
     'selectionToolbar.enabled',
     'selectionToolbar.conversation.persist'
   ])

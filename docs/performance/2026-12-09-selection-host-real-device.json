@@ -1,0 +1,61 @@
+{
+  "kind": "selection-host-real-device",
+  "capturedAt": "2026-12-09T01:10:06.669Z",
+  "conditions": {
+    "machine": "Windows 11 26300, single 2240x1400 @150%, 60 Hz",
+    "desktop": "interactive, unlocked",
+    "app": "DeepSeek Harness (Chromium/Electron) — a real third-party application window",
+    "probe": "node scripts/probe-selection-host-runtime.js"
+  },
+  "result": {
+    "ok": true,
+    "steps": [
+      "host-ready",
+      "hook-started",
+      "selection-presented",
+      "toolbar-action"
+    ],
+    "selection": {
+      "text": "运行命令\nRepeat E2E measurements and save ev",
+      "textLength": 40,
+      "programName": "deepseek harness.exe",
+      "method": 1,
+      "posLevel": 3,
+      "trigger": "drag",
+      "presentedByNative": true,
+      "toolbar": {
+        "x": 866,
+        "y": 409.3333333333333,
+        "width": 359,
+        "height": 40
+      },
+      "showMicros": 12023
+    },
+    "action": {
+      "action": "copy",
+      "text": "运行命令\nRepeat E2E measurements and save ev",
+      "programName": "deepseek harness.exe"
+    },
+    "actionMirrorsSelection": true,
+    "hookPreflight": true
+  },
+  "runs": [
+    {
+      "totalMicros": 21476,
+      "acquisitionMicros": 6450
+    },
+    {
+      "totalMicros": 7603,
+      "acquisitionMicros": 3838
+    },
+    {
+      "totalMicros": 12023,
+      "acquisitionMicros": 4988
+    }
+  ],
+  "notes": [
+    "totalMicros is hook mouse-up -> toolbar frame confirmed by the compositor (DwmFlush), i.e. the whole native hot path including UIA acquisition.",
+    "acquisitionMicros is the UIA/MSAA retrieval inside that total; the drag-start prewarm and the ahead-of-time surface paint are what keep the first selection of a session out of the legacy cold path.",
+    "The probe has no Electron main process: it verifies the toolbar-action frame and that its text equals the selection. Clipboard writing / AI dispatch is the main process job (performToolbarAction) and is covered by test/selection-native-backend.test.js."
+  ]
+}

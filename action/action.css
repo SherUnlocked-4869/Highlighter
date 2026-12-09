@@ -64,17 +64,37 @@ body {
 /* ---------- content ---------- */
 .content { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 16px; line-height: 1.8; font-size: 14px; }
 /* Source keeps a hairline rule rather than a colored bar: one accent per
-   surface, and here the accent belongs to the primary action. */
-.content .source {
+   surface, and here the accent belongs to the primary action.
+
+   The plate and its padding live on .source-box, while .source is the capped
+   scroller. Padding inside a scroll container is part of the scrollport, so a
+   single element with padding would paint the fifth line into its bottom
+   padding. With the wrapper, four line boxes are exactly what is shown. */
+.content .source-box {
   background: var(--surface-2);
-  padding: 12px 14px;
+  padding: 12px 0;
   border-radius: var(--radius-sm);
   margin-bottom: 18px;
+  border: 1px solid var(--line);
+}
+.content .source {
+  padding: 0 14px;
   font-size: 13px;
   color: var(--muted);
-  border: 1px solid var(--line);
   white-space: pre-wrap;
   word-break: break-word;
+  /*
+   * The selection is context, not the answer. A whole paragraph in this block
+   * used to push the result below the fold, so the preview is capped at four
+   * lines by default; the rest stays reachable by scrolling inside the block.
+   * The height is derived from the line box (4 x 1.8 line-height) rather than a
+   * pixel guess, so a type-scale change cannot silently show three or five
+   * lines. There is no padding or border on this element, so box-sizing is
+   * irrelevant here.
+   */
+  line-height: 1.8;
+  max-height: calc(4 * 1.8em);
+  overflow-y: auto;
 }
 .content .transcript { word-break: break-word; line-height: 1.7; }
 
@@ -224,7 +244,7 @@ body {
 .composer .ghost-btn:disabled { opacity: .5; cursor: not-allowed; }
 
 /* ---------- scrollbar ---------- */
-.content, .answer pre, .reasoning-preview, .composer textarea {
+.content, .content .source, .answer pre, .reasoning-preview, .composer textarea {
   scrollbar-width: thin;
   scrollbar-color: var(--muted) transparent;
 }

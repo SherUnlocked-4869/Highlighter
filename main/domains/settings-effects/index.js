@@ -1,6 +1,7 @@
 'use strict'
 
 const { loginItemSettings } = require('../../services/tray-only-launch')
+const { buildNativeToolbarConfig } = require('../../services/selection-toolbar-config')
 
 function createSettingsEffects(deps) {
   const {
@@ -150,9 +151,24 @@ function createSettingsEffects(deps) {
     {
       id: 'selectionToolbar.clipboardFallback',
       when: (patch) => patch.selectionToolbar?.clipboardFallback !== undefined,
-      run: (_patch, settings) => selectionHookServiceRef.get()?.updateStartOptions({
-        enableClipboard: settings.selectionToolbar.clipboardFallback
-      })
+      run: (_patch, settings) => {
+        selectionHookServiceRef.get()?.updateStartOptions({
+          enableClipboard: settings.selectionToolbar.clipboardFallback
+        })
+        // The copy fallback is one of the two configurations the native host
+        // refuses, so flipping it moves the hook between hosts.
+        selectionHookServiceRef.refresh?.()
+      }
+    },
+    {
+      // Native backend: every patch that can change what the strip renders is
+      // pushed as a complete policy object. The legacy host ignores the key.
+      id: 'selectionToolbar.native',
+      when: (patch) => !!patch.selectionToolbar || patch.language !== undefined
+        || patch.theme !== undefined || patch.mainColor !== undefined || patch.borderRadius !== undefined,
+      run: (_patch, settings) => {
+        selectionHookServiceRef.get()?.syncNativeToolbarConfig?.(buildNativeToolbarConfig(settings))
+      }
     },
     {
       id: 'selectionToolbar.enabled',
@@ -195,9 +211,18 @@ function createSettingsEffects(deps) {
     },
     {
       id: 'selectionToolbar.clipboardFallback',
-      run: (settings) => selectionHookServiceRef.get()?.updateStartOptions({
-        enableClipboard: settings.selectionToolbar.clipboardFallback
-      })
+      run: (settings) => {
+        selectionHookServiceRef.get()?.updateStartOptions({
+          enableClipboard: settings.selectionToolbar.clipboardFallback
+        })
+        selectionHookServiceRef.refresh?.()
+      }
+    },
+    {
+      id: 'selectionToolbar.native',
+      run: (settings) => {
+        selectionHookServiceRef.get()?.syncNativeToolbarConfig?.(buildNativeToolbarConfig(settings))
+      }
     },
     { id: 'selectionToolbar.enabled', run: () => deps.applySelectionEnabled?.() },
     { id: 'search', run: () => searchDomain?.notifySettingsChanged() }

@@ -84,6 +84,7 @@ class SelectionHookService {
     this.heartbeatFailureCount = 0
     this.lastRecreateReason = null
     this.hostPid = null
+    this.hostFeatures = null
     this.lifecycleListeners = new Set()
     this.retiredHosts = new Set()
   }
@@ -120,6 +121,10 @@ class SelectionHookService {
 
   static defaultHostPath() {
     return path.join(__dirname, 'selection-hook-host.js')
+  }
+
+  getHostFeatures() {
+    return this.hostFeatures ? { ...this.hostFeatures } : null
   }
 
   isRunning() {
@@ -250,8 +255,16 @@ class SelectionHookService {
     return true
   }
 
-  updateStartOptions(patch, reason = 'configuration-change') {
-    if (!patch || typeof patch !== 'object') throw new TypeError('Selection hook options require an object')
+  // Native host only: pushes the complete presentation policy (resolved labels,
+  // width, theme, game mode, filters) so the sidecar can present a selection
+  // without asking the main process anything. Sent on the existing
+  // update-options channel; the legacy host ignores the extra `toolbar` key.
+  syncNativeToolbarConfig(config) {
+    if (!config || typeof config !== 'object') return false
+    return this.updateStartOptions({ toolbar: config }, 'toolbar-config')
+  }
+
+  updateStartOptions(patch, reason = 'configuration-change') {    if (!patch || typeof patch !== 'object') throw new TypeError('Selection hook options require an object')
     const nextOptions = { ...this.startOptions, ...patch }
     const changed = Object.keys(nextOptions).some((key) => nextOptions[key] !== this.startOptions[key])
     if (!changed) return false
@@ -403,6 +416,11 @@ class SelectionHookService {
       }
       case 'ready':
         this.hostReady = true
+        this.hostFeatures = {
+          // Newer hosts advertise the AI transport in the ready frame; the
+          // boolean field is kept for hosts that only report that.
+          aiTransport: message.aiTransport === true || message.features?.aiTransport === true
+        }
         if (Number.isSafeInteger(message.pid) && message.pid > 0) this.hostPid = message.pid
         this.notifyLifecycle()
         break
@@ -423,6 +441,25 @@ class SelectionHookService {
         break
       case 'event':
         this.handleHostEvent(message)
+        break
+      case 'ai-headers':
+      case 'ai-chunk':
+      case 'ai-done':
+      case 'ai-error':
+        // WinHTTP transport frames (native host only): routed to the main
+        // process's fetch shim, which resolves/streams the matching request.
+        if (typeof this.handlers.aiFrame === 'function') this.handlers.aiFrame(message)
+        break
+      case 'toolbar-action':
+        // Native host only: a click on the strip it painted. Routed to the same
+        // domain implementation the Electron toolbar's IPC channel uses.
+        if (typeof this.handlers.toolbarAction === 'function') {
+          this.handlers.toolbarAction({
+            action: typeof message.action === 'string' ? message.action : '',
+            text: typeof message.text === 'string' ? message.text : '',
+            programName: typeof message.programName === 'string' ? message.programName : ''
+          })
+        }
         break
       case 'error':
         this.log('Selection hook error:', message.message || 'unknown')

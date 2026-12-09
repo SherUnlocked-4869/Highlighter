@@ -1,0 +1,156 @@
+{
+  "generatedAt": "2026-12-09T00:48:24.942Z",
+  "desktop": {
+    "name": "Default",
+    "interactive": true
+  },
+  "machine": {
+    "platform": "win32",
+    "arch": "x64",
+    "node": "24.15.0",
+    "electron": {
+      "electron": "43.8.3",
+      "chrome": "150.0.7871.250",
+      "node": "24.22.0",
+      "platform": "win32",
+      "displays": 1
+    },
+    "nativeHostBuilt": true
+  },
+  "definitions": {
+    "warmPipeline": "trigger -> show call returned (no compositor wait)",
+    "warmPresented": "trigger -> compositor confirmed the frame (Electron: 2nd rAF, native: DwmFlush)",
+    "cold": "trigger -> first presented frame starting from no window (Electron: create+load; native: window create+first paint only)"
+  },
+  "electron": {
+    "generatedAt": "2026-12-09T00:48:20.718Z",
+    "host": {
+      "electron": "43.8.3",
+      "chrome": "150.0.7871.250",
+      "node": "24.22.0",
+      "platform": "win32",
+      "displays": 1
+    },
+    "preCreateMs": 174,
+    "warm": {
+      "stats": {
+        "count": 60,
+        "min": 21.2,
+        "p50": 33.5,
+        "p90": 34,
+        "p95": 34.1,
+        "max": 124.4,
+        "mean": 35.035
+      },
+      "setBounds": {
+        "count": 60,
+        "min": 0,
+        "p50": 0,
+        "p90": 1,
+        "p95": 1,
+        "max": 1,
+        "mean": 0.117
+      },
+      "showInactive": {
+        "count": 60,
+        "min": 0,
+        "p50": 0,
+        "p90": 0,
+        "p95": 0,
+        "max": 2,
+        "mean": 0.05
+      },
+      "sendToPresented": {
+        "count": 60,
+        "min": 21.2,
+        "p50": 33.4,
+        "p90": 33.8,
+        "p95": 33.9,
+        "max": 124.4,
+        "mean": 34.868
+      }
+    },
+    "cold": {
+      "stats": {
+        "count": 12,
+        "min": 110,
+        "p50": 123,
+        "p90": 134,
+        "p95": 136,
+        "max": 136,
+        "mean": 123.167
+      },
+      "sendToPresented": {
+        "count": 12,
+        "min": 102,
+        "p50": 112.1,
+        "p90": 124.4,
+        "p95": 125.5,
+        "max": 125.5,
+        "mean": 113.417
+      }
+    }
+  },
+  "native": {
+    "coldMicros": {
+      "count": 12,
+      "max": 77337,
+      "min": 64719,
+      "p50": 76842,
+      "p90": 77163,
+      "p95": 77337
+    },
+    "host": {
+      "dpiScale": 1.5,
+      "samples": 150,
+      "toolbar": {
+        "height": 40,
+        "width": 359
+      },
+      "workArea": {
+        "height": 1352,
+        "width": 2240,
+        "x": 0,
+        "y": 0
+      }
+    },
+    "idleDwmFlushMicros": 13703,
+    "kind": "selection-toolbar-native",
+    "presentedComparable": true,
+    "warm": {
+      "paintMicros": {
+        "count": 150,
+        "max": 1,
+        "min": 0,
+        "p50": 0,
+        "p90": 0,
+        "p95": 0
+      },
+      "presentedMicros": {
+        "count": 150,
+        "max": 17842,
+        "min": 5441,
+        "p50": 7629,
+        "p90": 8446,
+        "p95": 8811
+      },
+      "showMicros": {
+        "count": 150,
+        "max": 1664,
+        "min": 423,
+        "p50": 649,
+        "p90": 825,
+        "p95": 897
+      }
+    }
+  },
+  "comparison": {
+    "presentedComparable": true,
+    "warmPresentedP50": 4.39,
+    "warmPresentedP95": 3.87,
+    "warmPipelineP50": 51.46,
+    "warmPipelineP95": 37.79,
+    "coldP50": null,
+    "coldPipelineP50": 189.52
+  }
+}
