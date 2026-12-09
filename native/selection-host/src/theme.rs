@@ -43,6 +43,13 @@ impl Rgba {
         Rgba { a: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8, ..self }
     }
 
+    /// CSS `filter: brightness(factor)` equivalent for an opaque colour; used by
+    /// the primary button's hover state (`.toolbar .btn.pri:hover`).
+    pub fn brighten(self, factor: f64) -> Self {
+        let channel = |value: u8| (f64::from(value) * factor).round().clamp(0.0, 255.0) as u8;
+        Rgba { r: channel(self.r), g: channel(self.g), b: channel(self.b), a: self.a }
+    }
+
     /// WCAG relative luminance, used to pick the `--primary-ink` equivalent.
     pub fn relative_luminance(self) -> f64 {
         fn channel(value: u8) -> f64 {
@@ -213,5 +220,17 @@ mod tests {
     fn invalid_accent_falls_back_to_the_shipped_default() {
         let theme = resolve("light", "not-a-colour");
         assert_eq!(theme.primary, Rgba::rgb(0xe5, 0xa4, 0x4c));
+    }
+
+    #[test]
+    fn hover_brighten_matches_the_css_brightness_filter() {
+        // `.toolbar .btn.pri:hover { filter: brightness(1.06) }`
+        assert_eq!(
+            Rgba::rgb(0xe5, 0xa4, 0x4c).brighten(1.06),
+            Rgba::rgb(0xf3, 0xae, 0x51)
+        );
+        // Channels clamp at 255 and alpha is unchanged by a brightness filter.
+        assert_eq!(Rgba::rgba(255, 255, 255, 128).brighten(2.0), Rgba::rgba(255, 255, 255, 128));
+        assert_eq!(Rgba::rgb(0, 0, 0).brighten(1.06), Rgba::rgb(0, 0, 0));
     }
 }

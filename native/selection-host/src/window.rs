@@ -35,18 +35,18 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, AC_SRC_ALPHA,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, ScreenToClient, SelectObject, AC_SRC_ALPHA,
     AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, HGDIOBJ,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, PostQuitMessage, RegisterClassExW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, LoadCursorW, PostQuitMessage, RegisterClassExW, SetCursor,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
-    HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
+    HCURSOR, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
     WINDOW_EX_STYLE, WM_DESTROY, WM_DISPLAYCHANGE,
     WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SYSKEYDOWN, WM_SYSCOMMAND, WM_THEMECHANGED, WNDCLASSEXW,
+    WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSCOMMAND, WM_THEMECHANGED, WNDCLASSEXW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::HTCLIENT;
@@ -176,6 +176,10 @@ pub struct ToolbarWindow {
     position: POINT,
     hover: Option<usize>,
     pressed: Option<usize>,
+    /// Class cursor and the pointer cursor a toolbar button shows on hover
+    /// (`cursor: pointer` in `toolbar.html`).
+    arrow_cursor: HCURSOR,
+    hand_cursor: HCURSOR,
     /// Last action list index -> action id mapping. Kept because the config may
     /// be updated while a click is in flight.
     action_ids: Vec<String>,
@@ -195,10 +199,12 @@ impl ToolbarWindow {
 
         let class_name = w!("HighlighterSelectionToolbar");
         let instance = unsafe { GetModuleHandleW(None) }.map_err(|error| format!("GetModuleHandleW failed: {error}"))?;
+        let arrow_cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
+        let hand_cursor = unsafe { LoadCursorW(None, IDC_HAND) }.unwrap_or_default();
         static REGISTER: Mutex<bool> = Mutex::new(false);
         let mut registered = REGISTER.lock().map_err(|_| "class registry poisoned".to_string())?;
         if !*registered {
-            let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
+            let cursor = arrow_cursor;
             let window_class = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 style: CS_HREDRAW | CS_VREDRAW,
@@ -268,6 +274,8 @@ impl ToolbarWindow {
             position: POINT { x: 0, y: 0 },
             hover: None,
             pressed: None,
+            arrow_cursor,
+            hand_cursor,
             action_ids: Vec::new(),
         };
         // Pin first, then publish: the window proc reaches this allocation on
@@ -499,14 +507,19 @@ impl ToolbarWindow {
             let primary = action.id == "copy";
             let hovered = self.hover == Some(index);
             let pressed = self.pressed == Some(index);
-            let face = if primary {
-                theme.primary
+            // Mirrors `toolbar.html`: `.btn:hover` swaps the face and turns the
+            // transparent 1px border into `--glass-line`; `.btn.pri:hover`
+            // applies `filter: brightness(1.06)` to the accent pill. Without the
+            // border the white-on-glass hover fill is nearly invisible.
+            let (face, border) = if primary {
+                let accent = if hovered { theme.primary.brighten(1.06) } else { theme.primary };
+                (accent, Some(accent))
             } else if pressed {
-                theme.button_face_active
+                (theme.button_face_active, hovered.then_some(theme.glass_line))
             } else if hovered {
-                theme.button_face_hover
+                (theme.button_face_hover, Some(theme.glass_line))
             } else {
-                theme.button_face
+                (theme.button_face, None)
             };
             let face_brush = self.brush(&target, face)?;
             let rect = D2D_RECT_F {
@@ -516,10 +529,16 @@ impl ToolbarWindow {
                 bottom: (button.y + button.height) as f32,
             };
             unsafe { target.FillRoundedRectangle(&Self::rounded_rect(rect, button_radius), &face_brush); }
-            if primary {
-                // The accent fill is its own border; keep the same geometry as
-                // the CSS so the 30 DIP pill ends on the button edge.
-                unsafe { target.DrawRoundedRectangle(&Self::rounded_rect(rect, button_radius), &face_brush, 1.0, None); }
+            if let Some(border) = border {
+                let border_brush = self.brush(&target, border)?;
+                unsafe {
+                    target.DrawRoundedRectangle(
+                        &Self::rounded_rect(rect, button_radius),
+                        &border_brush,
+                        1.0,
+                        None,
+                    );
+                }
             }
 
             let ink = if primary { theme.primary_ink } else { theme.ink };
@@ -764,6 +783,46 @@ impl ToolbarWindow {
         self.action_ids.get(index).map(String::as_str)
     }
 
+    /// Probe-only accessors used by `examples/hover_probe.rs` to verify that a
+    /// real cursor over the strip changes both the hover state and the pixels.
+    #[doc(hidden)]
+    pub fn probe_hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    #[doc(hidden)]
+    pub fn probe_hover(&self) -> Option<usize> {
+        self.hover
+    }
+
+    /// Reads one BGRA pixel from the layered surface (top-down DIB).
+    #[doc(hidden)]
+    pub fn probe_pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        use windows::Win32::Graphics::Gdi::{GetObjectW, DIBSECTION, HGDIOBJ};
+        let surface = self.surface.as_ref()?;
+        if x >= surface.width_px || y >= surface.height_px {
+            return None;
+        }
+        unsafe {
+            let mut section = DIBSECTION::default();
+            let copied = GetObjectW(
+                HGDIOBJ(surface.dib.0),
+                std::mem::size_of::<DIBSECTION>() as i32,
+                Some(&mut section as *mut DIBSECTION as *mut c_void),
+            );
+            if copied == 0 {
+                return None;
+            }
+            let bits = section.dsBm.bmBits as *const u8;
+            if bits.is_null() {
+                return None;
+            }
+            let offset = (y as usize * surface.width_px as usize + x as usize) * 4;
+            let pixel = bits.add(offset);
+            Some([*pixel, *pixel.add(1), *pixel.add(2), *pixel.add(3)])
+        }
+    }
+
     fn client_to_dip(&self, x: i32, y: i32) -> (f64, f64) {
         (f64::from(x) / self.scale, f64::from(y) / self.scale)
     }
@@ -780,6 +839,12 @@ impl ToolbarWindow {
         self.hover = hover;
         self.dirty = true;
         self.repaint_current();
+        if std::env::var_os("HIGHLIGHTER_SELECTION_HOST_TRACE").is_some() {
+            eprintln!(
+                "window: hover={hover:?} visible={} dirty={} scale={}",
+                self.visible, self.dirty, self.scale
+            );
+        }
     }
 
     fn repaint_current(&mut self) {
@@ -822,6 +887,30 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
         match message {
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
             WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
+            WM_SETCURSOR => {
+                // `toolbar.html` buttons use `cursor: pointer`; without this the
+                // native strip keeps the arrow over clickable buttons, which
+                // reads as "hover does nothing" even though the fill changes.
+                let hit_area = (lparam.0 & 0xffff) as u32;
+                if hit_area == HTCLIENT {
+                    if let Some(window) = pointer.as_mut() {
+                        let mut point = POINT::default();
+                        let cursor = if GetCursorPos(&mut point).is_ok() {
+                            let _ = ScreenToClient(hwnd, &mut point);
+                            if window.hit_test(point.x, point.y).is_some() {
+                                window.hand_cursor
+                            } else {
+                                window.arrow_cursor
+                            }
+                        } else {
+                            window.arrow_cursor
+                        };
+                        SetCursor(Some(cursor));
+                        return LRESULT(1);
+                    }
+                }
+                return DefWindowProcW(hwnd, message, wparam, lparam);
+            }
             WM_ERASEBKGND => return LRESULT(1),
             WM_PAINT => {
                 // The surface is painted through UpdateLayeredWindow; there is
@@ -836,6 +925,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
                     let x = (lparam.0 & 0xffff) as u16 as i16 as i32;
                     let y = ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
                     let hover = window.hit_test(x, y);
+                    if std::env::var_os("HIGHLIGHTER_SELECTION_HOST_TRACE").is_some() {
+                        eprintln!(
+                            "window: mousemove client=({x},{y}) scale={} hover={hover:?}",
+                            window.scale
+                        );
+                    }
                     window.update_hover(hover);
                     let mut track = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,

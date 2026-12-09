@@ -32,7 +32,8 @@ C++ 宿主」两条回退限制。结论先说清楚：
 | 协议 | `src/protocol.rs`、`src/config.rs`、`src/main.rs` | `set-clipboard-coordinator` / `check-clipboard-coordinator` / ack；启动选项接受 `enableClipboard`、`clipboardCoordinationRequired`、`clipboardExcludedApps`；pong 带回白名单诊断；常驻租约 worker |
 | 后端选择 | `main/services/selection-backend.js`、`main/domains/selection/index.js` | 只保留 `HIGHLIGHTER_SELECTION_BACKEND=legacy` 与「sidecar 缺失」两种回退 |
 | 测试 | `native/selection-host` 单测 94 例；`test/selection-coordination.test.js`；`test/selection-backend.test.js`、`test/selection-native-backend.test.js` | 单测 + 真实双进程契约 + 后端选择/域接线 |
-| 探针 | `scripts/probe-selection-coordination.js`、`scripts/probe-selection-fallback.js`、`native/selection-host/examples/fallback_target.rs` | 真实进程 HLC1 握手；无无障碍窗口上的真实 Ctrl+Insert 兜底 + 剪贴板恢复 + 租约收口；受保护应用不注入 |
+| 探针 | `scripts/probe-selection-coordination.js`、`scripts/probe-selection-fallback.js`、`native/selection-host/examples/fallback_target.rs`、`native/selection-host/examples/hover_probe.rs` | 真实进程 HLC1 握手；无无障碍窗口上的真实 Ctrl+Insert 兜底 + 剪贴板恢复 + 租约收口；受保护应用不注入；真实光标 hover 像素/光标验证 |
+| 交互修复 | `native/selection-host/src/window.rs`、`src/theme.rs`、`test/selection-host-hover-contract.test.js` | 原生 hover 补齐 CSS 的边框、主按钮 brightness(1.06) 与 `cursor: pointer`（见 §3.4） |
 | 基准 | `scripts/benchmark-selection-coordination.js`、`scripts/benchmark-host-coordination.js` | 客户端原始往返（Node A/B）与产品路径（Electron 内 `SelectionHookService` A/B） |
 | 证据 | `docs/performance/2026-12-09-selection-{coordination-product,coordination-raw,coordination-probe,fallback-probe}.json` | 原始采样 |
 
@@ -128,6 +129,38 @@ JSONL → 常驻租约 worker → 管道」。同一台机器、同一个真实�
 | 到屏幕可见 | 33.5 / 34.1 ms | 7.63 / 8.81 ms | 4.4× / 3.9× |
 | 回收后首次（冷路径） | 123 / 136 ms | **0**（窗口常驻） | 管线口径 ≈190× |
 
+### 3.4 真机交互回归：划词工具栏 hover 反馈（第二轮安装包）
+
+首个安装包在真机上暴露一个原生移植遗漏：工具条出现后，鼠标悬浮到按钮上**几乎看不到变化**。
+实测与代码对照后确认不是消息没到，而是原生绘制只移植了 CSS hover 的一部分：
+
+| CSS（`toolbar.html`） | 原生移植（修复前） | 实际效果 |
+| --- | --- | --- |
+| `.btn:hover { background: var(--btn-face-hover); border-color: var(--glass-line); }` | 只有背景填充变化，没有 1px 边框 | 浅色玻璃上白底 0.42 → 0.66 几乎同色；实测按钮内像素差仅 **26/1020**（肉眼不可辨） |
+| `.btn.pri:hover { filter: brightness(1.06); }` | 完全没有 | 复制（主按钮）hover 像素差 **0** |
+| `.btn { cursor: pointer; }` | 窗口类光标固定为箭头 | 指针形状不变，进一步弱化「可点击」反馈 |
+
+修复（`native/selection-host/src/window.rs`、`src/theme.rs`）：
+
+1. 非主按钮 hover 时按 CSS 画 1px `glass_line` 圆角边框，并保留 `button_face_hover` 填充；
+2. 主按钮 hover 用新增的 `Rgba::brighten(1.06)` 实现 CSS `brightness(1.06)`（填充与边框一起提亮）；
+3. 处理 `WM_SETCURSOR`：命中按钮时 `SetCursor(IDC_HAND)`，否则恢复箭头——与 CSS `cursor: pointer` 一致；
+4. `Rgba::brighten` 增加单测（含通道钳制与 alpha 不变），并新增
+   `test/selection-host-hover-contract.test.js` 把 CSS 三条 hover 契约与原生实现钉在一起。
+
+验证（`native/selection-host/examples/hover_probe.rs`，真实光标、读回分层表面像素）：
+
+| 检查 | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| 非主按钮 hover 边框像素差 | 0（无边框） | **69** |
+| 非主按钮 hover 填充像素差 | 26 | 26（保留） |
+| 主按钮 hover 像素差 | **0** | **29**（brightness 1.06） |
+| hover 时系统光标 | 箭头 | **手型** |
+| 移出后 hover 复位 / 光标复位 | — | 均通过 |
+
+真实宿主（真实划词 → 原生工具条）复验：宿主 trace 收到 `WM_MOUSEMOVE` 且 `hover=Some(1)`，
+悬浮前后截图差异 **188 个采样像素**；`GetCursorInfo` 在按钮上返回手型、移出后不再返回手型。
+
 ## 4. 为什么不是 100×
 
 | 段 | 量级 | 能否靠 Rust 再快 100× |
@@ -172,6 +205,9 @@ JSONL → 常驻租约 worker → 管道」。同一台机器、同一个真实�
 | `node --test test/selection-coordination.test.js` | 通过（真实 Rust 宿主 + 真实剪贴板 sidecar：APPLIED、health、非法端点拒绝、sidecar 停止后失败关闭、凭据不外泄） |
 | `node scripts/probe-selection-coordination.js` | 通过（ack 436.9 µs；sidecar `idle`、outcome interrupted、anchors 全零） |
 | `node scripts/probe-selection-fallback.js` | **3/3 场景通过**；修复剪贴板占用竞争后连续 5 轮全过 |
+| `cargo run --example hover_probe` | **通过**：非主按钮边框像素差 69、主按钮亮度差 29、按钮上系统光标为手型、移出后 hover 与光标均复位 |
+| 真实宿主 hover 复验 | 通过：trace `hover=Some(1)`、截图差异 188 采样像素、`GetCursorInfo` 手型/箭头切换正确 |
+| `node --test test/selection-host-hover-contract.test.js` | 通过（CSS 三条 hover 契约 ↔ 原生实现） |
 | 后端选择 / 域接线测试 | `selection-backend`、`selection-native-backend`、`selection-domain`、`selection-toolbar-settings`、`settings-effects` 全过 |
 | `npm test` | 见 §8 |
 | `npm run check` | 见 §8 |
@@ -182,7 +218,8 @@ JSONL → 常驻租约 worker → 管道」。同一台机器、同一个真实�
   通过**（0 fail / 0 skip，含本轮新增的 3 个场景与真实双进程契约；旧基线 3830）。
 - `npm run test:coverage:loaded`：行覆盖 **92.45%**（阈值 85%，通过）。
 - `npm run check`：**通过**（行数/i18n/架构/审查证据阈值未放宽）。
-- `cargo test --lib` 94/94、`cargo clippy --all-targets -- -D warnings` 零警告。
+- `cargo test --lib` 95/95（新增 `Rgba::brighten` 单测）、`cargo clippy --all-targets -- -D warnings`
+  零警告。
 - 新增 `test/selection-coordination.test.js` 在未构建原生二进制的 CI JS 任务里跳过（与
   `test/clipboard-coordination.test.js` 相同模式）；原生构建任务会实际执行。
 - 真机探针只在本机执行并留证，不作为 CI 步骤（与上一轮一致）。
@@ -197,7 +234,10 @@ cargo build --manifest-path native/selection-host/Cargo.toml --example fallback_
 # 单测 / 静态检查
 cargo test --offline --manifest-path native/selection-host/Cargo.toml --lib
 cargo clippy --offline --manifest-path native/selection-host/Cargo.toml --all-targets -- -D warnings
-node --test test/selection-coordination.test.js test/selection-backend.test.js test/selection-native-backend.test.js
+node --test test/selection-coordination.test.js test/selection-host-hover-contract.test.js test/selection-backend.test.js test/selection-native-backend.test.js
+
+# 工具条 hover 真机探针（真实光标，读回分层表面像素；窗口可见数秒）
+cargo run --offline --manifest-path native/selection-host/Cargo.toml --example hover_probe
 
 # 真实进程探针（需要解锁桌面；先停掉已安装版 Highlighter）
 npm run stop:app
