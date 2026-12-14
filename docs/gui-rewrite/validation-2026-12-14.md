@@ -508,3 +508,56 @@ delta so no pointer movement is lost.
   record-editor / pin / long-capture-overlay 的 --demo --smoke 均 exit 0。
 - node --test gui-bridge gui-commands pin-native-session → 32 passed。
 
+
+## 第 27 轮（2026-12-14 深夜二）：产品入口 / 默认接管 / 原生预览 / 实时贴图帧
+
+四条支线从 edeea26 并行（worktree），依次 cherry-pick 到 rust/gui-main-window：
+4fd91c5 capture toolbar 产品入口 → 39ef964 record editor 默认 → fd68958 long controller 预览 + 默认 →
+3d7180e 测试适配（合并后的 quit_on_blur 条件）→ 72f75f2 实时贴图帧 → 3d39b7f main.js 行数修复。
+
+### capture toolbar 产品入口（4fd91c5）
+- capture 域新 deps canOpenNativeCaptureToolbar/openNativeCaptureToolbar/closeNativeCaptureToolbar；
+  sendCaptureInit 前 openNativeToolbarForCapture（payload 初始状态 + placeCaptureToolbar 的 windowBounds：
+  1260x150 工作区底部居中 16px clamp）；成功 → capture:init.nativeToolbar=true；capture 窗口 closed →
+  closeNativeToolbarFor（owner 守卫）；toolbar-action close 设 _nativeToolbarClosing；原生异常退出 →
+  capture:native-toolbar false 恢复 WebView 工具栏。仅普通截图 editor（region/fullscreen，非
+  documentEditor/editPin/pinEditable/imageBounds）。
+- capture.js/css：body.native-toolbar 隐藏 #toolbar 及 watermark/magnifier/redact/outputStyle/region/
+  skipHistory 等面板并加 nativeToolbarActive() 守卫；preload onNativeToolbarChange。
+- auxiliary.rs：capture-toolbar always-on-top/no taskbar/non-resizable + windowBounds 定位；quit_on_blur
+  豁免；失焦重新置顶；Escape → capture.toolbar-action close。
+- tests：test/capture-toolbar-product-entry.test.js 13 passed；aux_capture_toolbar 8 ktest（+placement）。
+
+### record editor 默认入口（39ef964）
+- main.js canOpenNativeEditor = guiHost.enabled（去掉 env 必需）；record 域 nativeRecordEditorPreference
+  tri-state（unset→auto；0→webview；1→native 强制）；auto 时 nativeEditorEditCompatible 门控；
+  nativeEditorEnv 注入缝；提示语 + OpenWebView 按钮改 Default 样式。
+- tests：test/record-editor-default-eligibility.test.js 7；aux_record_editor 16 ktest。
+
+### long-capture controller 预览 + 默认接管（fd68958）
+- long-capture.js reportState 带 preview {base64,width,height}（预览画布裁剪缩略图，边≤360，400ms 节流，
+  ≤320KiB）；main normalizeControllerPreview（边≤1024，≤512KiB）→ controllerSnapshot 带
+  previewBase64/previewWidth/previewHeight；Rust preview_base64 + sync_long_controller_preview（base64
+  变了才解码）→ 纹理 contain-fit（preview_target_rect）。
+- 默认接管：main.js gate = guiHost.enabled && nativeLongControllerTakeoverEnabled()（unset/1/true→on，
+  0/false/no/off→off）；quit_on_blur 合并条件豁免 long-capture-controller 与 capture-toolbar；finish 前
+  无内容拒绝/停采集/取消选区编辑。
+- tests：test/long-capture-controller-preview.test.js 8；bridge 11；aux_long_capture_controller 7 ktest。
+
+### 实时窗口贴图原生帧（72f75f2，opt-in）
+- HIGHLIGHTER_NATIVE_PIN_LIVE=1 且 guiHost.enabled 才启用；pin 域 sendLiveMessage 把每个 pin:live-frame
+  PNG 作为 image pin-session 命令（base64+宽高+generation/sequence）；native ready 启动 live.start；
+  frame-shown 回执喂 live.command shown；show/hide 同步 live.suspend；pin-native-session enqueue image
+  丢弃过期排队帧。
+- aux_pin replace_image 保留 zoom/rotation/opacity/always-on-top/click-through；auxiliary.rs 处理 image
+  命令 → pin.action frame-shown + images.forget_bytes 淘汰旧纹理；images.rs ImageCache::forget_bytes。
+- tests：test/pin-native-live.test.js 7；aux_pin +5 ktest；images 1 unit。默认仍 WebView；仅 5fps frames 路径。
+
+### 合并后全量门禁（第 27 轮）
+- `cargo test` → 306 passed / 0 failed / 2 ignored（44 lib + 262 集成，29 targets）；
+  cargo fmt --check / clippy --all-targets -D warnings → ok。
+- `npm test` 首跑 3974 tests / 3970 pass / 4 fail：全是 main.js 合并后 1246 行超 ceiling
+  （architecture-gate / h05）；3d39b7f 合并注释行修回 1245（check-architecture ok）→ 复跑 3974 passed。
+- `npm run check` ok；`npm run build:gui` → 10,205,696 bytes；6 条 --smoke exit 0。
+- gui-* node tests 32 passed。
+
