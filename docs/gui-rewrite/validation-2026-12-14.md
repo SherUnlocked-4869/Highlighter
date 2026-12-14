@@ -428,3 +428,8 @@ delta so no pointer movement is lost.
   RecordEditorState; 80ms repaint while waiting.
 - tests: aux_record_editor 7 passed (new reload ktest); Node bridge 20 passed (reload domain test +
   gui-commands route test); clippy ok; editor screenshots refreshed; smoke exit 0.
+## Full gates after reload + opt-in takeover (2026-12-14, late 22)
+
+- `cargo test` (target2, RUST_TEST_THREADS=1) → **286 passed / 0 failed / 2 ignored**, 29 targets.
+- `npm test` → **3904 passed / 0 failed** (first run, no flake).
+- `npm run check`, `cargo fmt --check`, clippy → ok.
