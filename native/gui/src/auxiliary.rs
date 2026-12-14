@@ -14,6 +14,9 @@ use egui::{
 };
 
 use crate::aux_action::{self, ActionCtx, ActionEvent, ActionIntent, ActionPayload, ActionState};
+use crate::aux_capture_canvas::{
+    self, CaptureCanvasAction, CaptureCanvasCtx, CaptureCanvasPayload, CaptureCanvasState,
+};
 use crate::aux_capture_toolbar::{
     self, CaptureToolbarAction, CaptureToolbarCtx, CaptureToolbarPending, CaptureToolbarState,
 };
@@ -131,6 +134,21 @@ pub fn run(options: Options) -> eframe::Result<()> {
     } else {
         None
     };
+    let capture_canvas_json: Option<serde_json::Value> = if kind == "capture-canvas" {
+        options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    } else {
+        None
+    };
+    let capture_canvas_bounds: Option<[f32; 4]> = capture_canvas_json
+        .as_ref()
+        .and_then(aux_capture_canvas::window_bounds);
+    let capture_canvas_size = capture_canvas_bounds
+        .map(|[_, _, width, height]| [width, height])
+        .unwrap_or([1280.0, 800.0]);
     let (size, min, title, app_id) = match kind.as_str() {
         "search" => (
             [840.0, 620.0],
@@ -161,6 +179,12 @@ pub fn run(options: Options) -> eframe::Result<()> {
             [1260.0, 150.0],
             "Highlighter",
             "highlighter-capture-toolbar",
+        ),
+        "capture-canvas" => (
+            capture_canvas_size,
+            [320.0, 240.0],
+            "Highlighter",
+            "highlighter-capture-canvas",
         ),
         "long-capture-controller" => (
             [420.0, 570.0],
@@ -263,6 +287,17 @@ pub fn run(options: Options) -> eframe::Result<()> {
             viewport = viewport
                 .with_position([x, y])
                 .with_inner_size([width, height]);
+        }
+    }
+    if kind == "capture-canvas" {
+        // The capture editor covers the captured display, like the Electron capture
+        // window it will replace: always-on-top, off the taskbar and a fixed size.
+        viewport = viewport
+            .with_window_level(egui::WindowLevel::AlwaysOnTop)
+            .with_taskbar(false)
+            .with_resizable(false);
+        if let Some([x, y, _, _]) = capture_canvas_bounds {
+            viewport = viewport.with_position([x, y]);
         }
     }
     if kind == "long-capture-overlay" {
@@ -372,6 +407,9 @@ struct AuxApp {
     capture_toolbar_state: CaptureToolbarState,
     capture_toolbar_poll_pending: Option<u64>,
     capture_toolbar_pending: Option<(CaptureToolbarPending, Instant)>,
+    capture_canvas_payload: CaptureCanvasPayload,
+    capture_canvas_state: CaptureCanvasState,
+    capture_canvas_texture: Option<egui::TextureHandle>,
     long_controller_payload: LongCaptureControllerPayload,
     long_controller_state: LongCaptureControllerState,
     long_controller_poll_pending: Option<u64>,
@@ -504,6 +542,22 @@ impl AuxApp {
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
             .map(|value| CaptureToolbarState::parse(&value))
             .unwrap_or_default();
+        let capture_canvas_payload = if kind == "capture-canvas" {
+            options
+                .payload
+                .as_deref()
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .and_then(|text| CaptureCanvasPayload::from_json_text(&text).ok())
+                .unwrap_or_default()
+        } else {
+            CaptureCanvasPayload::default()
+        };
+        let capture_canvas_state = CaptureCanvasState::new(&capture_canvas_payload);
+        let capture_canvas_texture = if kind == "capture-canvas" {
+            aux_capture_canvas::load_texture(&cc.egui_ctx, &capture_canvas_payload)
+        } else {
+            None
+        };
         let long_controller_payload = options
             .payload
             .as_deref()
@@ -535,6 +589,9 @@ impl AuxApp {
             && !pin_window
             && kind != "capture-toolbar"
             && kind != "long-capture-controller";
+        // The capture canvas shares the toolbar's focus story: clicking the separate
+        // native toolbar window takes focus away and must not close the canvas.
+        let quit_on_blur = quit_on_blur && kind != "capture-canvas";
         Self {
             kind,
             quit_on_blur,
@@ -591,6 +648,9 @@ impl AuxApp {
             capture_toolbar_state,
             capture_toolbar_poll_pending: None,
             capture_toolbar_pending: None,
+            capture_canvas_payload,
+            capture_canvas_state,
+            capture_canvas_texture,
             long_controller_payload,
             long_controller_state,
             long_controller_poll_pending: None,
@@ -2047,6 +2107,46 @@ impl eframe::App for AuxApp {
                                         close = true;
                                     }
                                     self.bridge.call("capture.toolbar-action", payload);
+                                }
+                            }
+                        }
+                    });
+            }
+            "capture-canvas" => {
+                let payload = self.capture_canvas_payload.clone();
+                let image = self.capture_canvas_texture.clone();
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(palette.bg))
+                    .show(ctx, |ui| {
+                        let canvas_ctx = CaptureCanvasCtx {
+                            palette: &palette,
+                            lang: self.lang,
+                            image: image.as_ref(),
+                        };
+                        match aux_capture_canvas::render(
+                            ui,
+                            &payload,
+                            &mut self.capture_canvas_state,
+                            &canvas_ctx,
+                        ) {
+                            CaptureCanvasAction::None => {}
+                            CaptureCanvasAction::Close => close = true,
+                            CaptureCanvasAction::SelectionChanged(selection) => {
+                                // No main-process handler exists yet (seed round): the host
+                                // emits the shape the capture domain will read.
+                                if self.bridge.online() {
+                                    self.bridge.call(
+                                        "capture.canvas-action",
+                                        serde_json::json!({
+                                            "action": "selection-changed",
+                                            "selectionBounds": {
+                                                "x": selection.x,
+                                                "y": selection.y,
+                                                "width": selection.width,
+                                                "height": selection.height
+                                            }
+                                        }),
+                                    );
                                 }
                             }
                         }

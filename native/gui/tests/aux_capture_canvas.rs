@@ -1,0 +1,653 @@
+//! Headless tests for the native capture canvas seed renderer.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use egui::{pos2, vec2, Color32, Pos2, Rect};
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
+use highlighter_gui::aux_capture_canvas::{
+    clamp_selection, decode_image, move_selection, new_selection, render, resize_selection,
+    window_bounds, CanvasGeometry, CanvasHandle, CaptureCanvasAction, CaptureCanvasCtx,
+    CaptureCanvasPayload, CaptureCanvasState, MIN_SELECTION_SIZE,
+};
+use highlighter_gui::aux_long_capture::ScreenRect;
+use highlighter_gui::i18n::{t, Language};
+use highlighter_gui::theme::{Mode, Theme};
+
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 800;
+const ACCENT: Color32 = Color32::from_rgb(0xc2, 0x41, 0x0c);
+const SELECTION: ScreenRect = ScreenRect {
+    x: 240.0,
+    y: 160.0,
+    width: 520.0,
+    height: 360.0,
+};
+
+struct CanvasWindow {
+    payload: CaptureCanvasPayload,
+    state: CaptureCanvasState,
+    theme: Theme,
+    lang: Language,
+    image: Option<egui::TextureHandle>,
+    actions: Vec<CaptureCanvasAction>,
+}
+
+impl CanvasWindow {
+    fn new(
+        payload: CaptureCanvasPayload,
+        state: CaptureCanvasState,
+        mode: Mode,
+        lang: Language,
+        cc: &eframe::CreationContext<'_>,
+    ) -> Self {
+        highlighter_gui::fonts::install(&cc.egui_ctx);
+        let theme = Theme::new(mode, ACCENT, 13.0);
+        theme.apply(&cc.egui_ctx);
+        let image = highlighter_gui::aux_capture_canvas::load_texture(&cc.egui_ctx, &payload);
+        Self {
+            payload,
+            state,
+            theme,
+            lang,
+            image,
+            actions: Vec::new(),
+        }
+    }
+}
+
+impl eframe::App for CanvasWindow {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(self.theme.palette.bg))
+            .show(ctx, |ui| {
+                let action = {
+                    let canvas_ctx = CaptureCanvasCtx {
+                        palette: &self.theme.palette,
+                        lang: self.lang,
+                        image: self.image.as_ref(),
+                    };
+                    render(ui, &self.payload, &mut self.state, &canvas_ctx)
+                };
+                if action != CaptureCanvasAction::None {
+                    self.actions.push(action);
+                }
+            });
+    }
+}
+
+fn build_harness_sized(
+    payload: CaptureCanvasPayload,
+    state: CaptureCanvasState,
+    mode: Mode,
+    lang: Language,
+    width: f32,
+    height: f32,
+) -> Harness<'static, CanvasWindow> {
+    Harness::builder()
+        .with_size(egui::vec2(width, height))
+        .with_pixels_per_point(1.0)
+        .with_theme(match mode {
+            Mode::Light => egui::Theme::Light,
+            Mode::Dark => egui::Theme::Dark,
+        })
+        .wgpu()
+        .build_eframe(move |cc| CanvasWindow::new(payload, state, mode, lang, cc))
+}
+
+fn build_harness(
+    payload: CaptureCanvasPayload,
+    state: CaptureCanvasState,
+    mode: Mode,
+    lang: Language,
+) -> Harness<'static, CanvasWindow> {
+    build_harness_sized(payload, state, mode, lang, WIDTH as f32, HEIGHT as f32)
+}
+
+fn save_screenshot(image: &image::RgbaImage, name: &str) {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("screenshots");
+    std::fs::create_dir_all(&directory).expect("create the screenshot directory");
+    image
+        .save(directory.join(format!("{name}.png")))
+        .expect("save the rendered screenshot");
+}
+
+fn move_pointer(harness: &mut Harness<'_, CanvasWindow>, position: Pos2) {
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(position));
+    harness.step();
+}
+
+fn press(harness: &mut Harness<'_, CanvasWindow>, position: Pos2, pressed: bool) {
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: position,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.step();
+}
+
+/// Press at `start`, drag to `end` (one move frame for drag-start, one for the delta), release.
+fn drag(harness: &mut Harness<'_, CanvasWindow>, start: Pos2, end: Pos2) {
+    move_pointer(harness, start);
+    press(harness, start, true);
+    move_pointer(harness, start + (end - start) * 0.5);
+    move_pointer(harness, end);
+    press(harness, end, false);
+}
+
+fn fill_rect(image: &mut image::RgbaImage, x0: u32, y0: u32, x1: u32, y1: u32, color: [u8; 4]) {
+    for y in y0..y1.min(image.height()) {
+        for x in x0..x1.min(image.width()) {
+            image.put_pixel(x, y, image::Rgba(color));
+        }
+    }
+}
+
+/// A deterministic fake desktop screenshot: gradient wallpaper + a window panel with cards.
+fn sample_screenshot(width: u32, height: u32) -> image::RgbaImage {
+    let mut image = image::RgbaImage::new(width, height);
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        let fx = x as f32 / width.max(1) as f32;
+        let fy = y as f32 / height.max(1) as f32;
+        *pixel = image::Rgba([
+            (26.0 + 30.0 * fx + 24.0 * fy) as u8,
+            (42.0 + 42.0 * fx + 20.0 * fy) as u8,
+            (64.0 + 55.0 * fx + 26.0 * fy) as u8,
+            255,
+        ]);
+    }
+    fill_rect(&mut image, 140, 96, 1140, 704, [244, 241, 232, 255]);
+    fill_rect(&mut image, 140, 96, 1140, 164, [28, 38, 54, 255]);
+    fill_rect(&mut image, 168, 112, 312, 148, [229, 164, 76, 255]);
+    fill_rect(&mut image, 140, 164, 310, 704, [232, 228, 219, 255]);
+    for row in 0..6 {
+        let y = 210 + row * 48;
+        fill_rect(
+            &mut image,
+            168,
+            y,
+            168 + 100 + (row % 3) * 12,
+            y + 12,
+            [163, 158, 148, 255],
+        );
+    }
+    fill_rect(&mut image, 340, 196, 560, 280, [226, 203, 164, 255]);
+    fill_rect(&mut image, 600, 196, 800, 280, [163, 192, 206, 255]);
+    fill_rect(&mut image, 840, 196, 1100, 420, [52, 120, 113, 255]);
+    fill_rect(&mut image, 340, 420, 780, 600, [250, 248, 243, 255]);
+    fill_rect(&mut image, 840, 440, 1100, 600, [196, 87, 70, 255]);
+    fill_rect(&mut image, 340, 630, 1100, 668, [214, 211, 204, 255]);
+    fill_rect(&mut image, 340, 306, 470, 318, [169, 164, 154, 255]);
+    fill_rect(&mut image, 340, 330, 440, 342, [169, 164, 154, 255]);
+    fill_rect(&mut image, 340, 354, 430, 366, [169, 164, 154, 255]);
+    image
+}
+
+fn png_bytes(image: &image::RgbaImage) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("encode screenshot as PNG");
+    bytes.into_inner()
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[((triple >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((triple >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[((triple >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(triple & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn tiny_payload(selection: Option<ScreenRect>) -> CaptureCanvasPayload {
+    let screenshot = sample_screenshot(8, 8);
+    CaptureCanvasPayload {
+        display_bounds: ScreenRect::new(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        capture_bounds: ScreenRect::new(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        selection_bounds: selection,
+        scale_factor: 1.0,
+        image_base64: base64_encode(&png_bytes(&screenshot)),
+        image_path: String::new(),
+    }
+}
+
+fn payload() -> CaptureCanvasPayload {
+    let screenshot = sample_screenshot(WIDTH, HEIGHT);
+    CaptureCanvasPayload {
+        display_bounds: ScreenRect::new(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        capture_bounds: ScreenRect::new(0.0, 0.0, WIDTH as f32, HEIGHT as f32),
+        selection_bounds: Some(SELECTION),
+        scale_factor: 1.0,
+        image_base64: base64_encode(&png_bytes(&screenshot)),
+        image_path: String::new(),
+    }
+}
+
+fn blank_payload(bounds: ScreenRect) -> CaptureCanvasPayload {
+    CaptureCanvasPayload {
+        display_bounds: bounds,
+        capture_bounds: bounds,
+        ..CaptureCanvasPayload::default()
+    }
+}
+
+#[test]
+fn renders_the_screenshot_selection_frame_in_light_and_dark() {
+    for (mode, suffix) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+        let payload = payload();
+        let state = CaptureCanvasState::new(&payload);
+        let mut harness = build_harness(payload, state, mode, Language::ZhCn);
+        harness.run();
+        assert!(
+            harness
+                .get_all_by_label(t(Language::ZhCn, "capture.tip.drag"))
+                .count()
+                >= 1
+        );
+        assert!(harness.get_all_by_label("520 × 360").count() >= 1);
+        let image = harness
+            .render()
+            .expect("wgpu renderer should produce an image");
+        assert_eq!(image.width(), WIDTH);
+        assert_eq!(image.height(), HEIGHT);
+        let distinct = image
+            .pixels()
+            .map(|pixel| {
+                (u32::from(pixel[0]) << 16) | (u32::from(pixel[1]) << 8) | u32::from(pixel[2])
+            })
+            .collect::<BTreeSet<_>>();
+        assert!(
+            distinct.len() > 30,
+            "rendered only {} colours",
+            distinct.len()
+        );
+
+        // Inside the selection the screenshot is untouched; outside it is dimmed by the mask.
+        let original = sample_screenshot(WIDTH, HEIGHT);
+        let inside = image.get_pixel(500, 340).0;
+        let source = original.get_pixel(500, 340).0;
+        assert!(
+            (i32::from(inside[0]) - i32::from(source[0])).abs() <= 12,
+            "inside selection should show the screenshot: {inside:?} vs {source:?}"
+        );
+        let outside = image.get_pixel(1200, 750).0;
+        let outside_source = original.get_pixel(1200, 750).0;
+        assert!(
+            u32::from(outside[0]) * 4 < u32::from(outside_source[0]) * 3,
+            "outside selection should be dimmed: {outside:?} vs {outside_source:?}"
+        );
+        assert!(
+            u32::from(outside[2]) * 4 < u32::from(outside_source[2]) * 3,
+            "outside selection should be dimmed: {outside:?} vs {outside_source:?}"
+        );
+
+        // The accent selection border + handle rings must be visible (orange accent).
+        let accent = image
+            .pixels()
+            .filter(|pixel| pixel[0] > 120 && pixel[1] < 110 && pixel[2] < 70)
+            .count();
+        assert!(accent > 100, "selection accent only {accent} pixels");
+        save_screenshot(&image, &format!("capture-canvas-{suffix}"));
+    }
+}
+
+#[test]
+fn geometry_fits_and_centres_the_capture_in_the_window() {
+    let payload = blank_payload(ScreenRect::new(0.0, 0.0, 800.0, 400.0));
+    let viewport = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 800.0));
+    let geometry = CanvasGeometry::new(&payload, viewport);
+    assert_eq!(geometry.scale, 1.0);
+    assert_eq!(
+        geometry.view,
+        Rect::from_min_max(pos2(0.0, 200.0), pos2(800.0, 600.0))
+    );
+    // Screen DIP -> view points -> screen DIP round-trips.
+    let screen = geometry.point_to_screen(pos2(400.0, 300.0));
+    assert_eq!(screen, pos2(400.0, 100.0));
+    assert_eq!(geometry.point_to_view(screen), pos2(400.0, 300.0));
+    assert_eq!(
+        geometry.to_view(ScreenRect::new(0.0, 0.0, 800.0, 400.0)),
+        geometry.view
+    );
+
+    // Exact capture size: the view is the whole window at 1:1.
+    let exact = blank_payload(ScreenRect::new(0.0, 0.0, WIDTH as f32, HEIGHT as f32));
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(WIDTH as f32, HEIGHT as f32));
+    let geometry = CanvasGeometry::new(&exact, window);
+    assert_eq!(geometry.scale, 1.0);
+    assert_eq!(geometry.view, window);
+}
+
+#[test]
+fn expected_image_size_follows_the_scale_factor() {
+    let payload = CaptureCanvasPayload {
+        capture_bounds: ScreenRect::new(0.0, 0.0, 800.0, 600.0),
+        scale_factor: 1.25,
+        ..CaptureCanvasPayload::default()
+    };
+    assert_eq!(payload.expected_image_size(), [1000, 750]);
+
+    // A missing/broken scaleFactor degrades to 1.0, and displayBounds stand in for captureBounds.
+    let payload = CaptureCanvasPayload::parse(&serde_json::json!({
+        "displayBounds": { "x": 0, "y": 0, "width": 800, "height": 600 },
+        "scaleFactor": 0
+    }));
+    assert_eq!(payload.scale_factor, 1.0);
+    assert_eq!(
+        payload.image_bounds(),
+        ScreenRect::new(0.0, 0.0, 800.0, 600.0)
+    );
+    assert_eq!(payload.expected_image_size(), [800, 600]);
+}
+
+#[test]
+fn payload_parsing_reads_bounds_selection_scale_and_image_source() {
+    let parsed = CaptureCanvasPayload::parse(&serde_json::json!({
+        "displayBounds": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+        "captureBounds": { "x": -1280, "y": 0, "width": 1280, "height": 720 },
+        "selectionBounds": { "x": -1200, "y": 100, "width": 600, "height": 400 },
+        "scaleFactor": 1.25,
+        "imageBase64": "aGVsbG8=",
+        "imagePath": "C:\\tmp\\shot.png"
+    }));
+    assert_eq!(
+        parsed.display_bounds,
+        ScreenRect::new(0.0, 0.0, 1920.0, 1080.0)
+    );
+    assert_eq!(
+        parsed.capture_bounds,
+        ScreenRect::new(-1280.0, 0.0, 1280.0, 720.0)
+    );
+    assert_eq!(
+        parsed.selection_bounds,
+        Some(ScreenRect::new(-1200.0, 100.0, 600.0, 400.0))
+    );
+    assert_eq!(parsed.scale_factor, 1.25);
+    assert_eq!(parsed.image_base64, "aGVsbG8=");
+    assert_eq!(parsed.image_path, "C:\\tmp\\shot.png");
+
+    // capture.js keeps a capture-local `selection` {x,y,w,h}; it is converted to screen DIP.
+    let local = CaptureCanvasPayload::parse(&serde_json::json!({
+        "captureBounds": { "x": 100, "y": 50, "width": 800, "height": 600 },
+        "selection": { "x": 10, "y": 20, "w": 300, "h": 200 }
+    }));
+    assert_eq!(
+        local.selection_bounds,
+        Some(ScreenRect::new(110.0, 70.0, 300.0, 200.0))
+    );
+
+    let empty = CaptureCanvasPayload::parse(&serde_json::json!({}));
+    assert_eq!(empty.selection_bounds, None);
+    assert_eq!(empty.scale_factor, 1.0);
+    assert_eq!(empty.image_bounds(), ScreenRect::default());
+    assert_eq!(empty.expected_image_size(), [0, 0]);
+
+    assert!(CaptureCanvasPayload::from_json_text("not json").is_err());
+    assert!(CaptureCanvasPayload::from_json_text("[]").is_err());
+    assert!(CaptureCanvasPayload::from_json_text("{}").is_ok());
+}
+
+#[test]
+fn window_bounds_follow_the_capture_then_the_display_bounds() {
+    assert_eq!(
+        window_bounds(&serde_json::json!({
+            "captureBounds": { "x": 100, "y": 50, "width": 800, "height": 600 }
+        })),
+        Some([100.0, 50.0, 800.0, 600.0])
+    );
+    assert_eq!(
+        window_bounds(&serde_json::json!({
+            "displayBounds": { "x": -1920, "y": 0, "width": 1920, "height": 1080 }
+        })),
+        Some([-1920.0, 0.0, 1920.0, 1080.0])
+    );
+    assert_eq!(window_bounds(&serde_json::json!({})), None);
+    assert_eq!(
+        window_bounds(&serde_json::json!({
+            "captureBounds": { "x": 0, "y": 0, "width": 4, "height": 4 }
+        })),
+        None
+    );
+}
+
+#[test]
+fn image_sources_decode_from_base64_and_from_a_file_path() {
+    let screenshot = sample_screenshot(64, 48);
+    let png = png_bytes(&screenshot);
+
+    let mut payload = CaptureCanvasPayload {
+        image_base64: base64_encode(&png),
+        ..CaptureCanvasPayload::default()
+    };
+    let decoded = decode_image(&payload).expect("base64 PNG should decode");
+    assert_eq!((decoded.width(), decoded.height()), (64, 48));
+
+    // A data URL is accepted too (the Electron host may inline the data URL form).
+    payload.image_base64 = format!("data:image/png;base64,{}", base64_encode(&png));
+    assert!(decode_image(&payload).is_some());
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("capture-canvas-test-image.png");
+    std::fs::create_dir_all(path.parent().expect("target dir")).expect("create target dir");
+    screenshot.save(&path).expect("save temp PNG");
+    let from_path = CaptureCanvasPayload {
+        image_path: path.to_string_lossy().into_owned(),
+        ..CaptureCanvasPayload::default()
+    };
+    assert_eq!(
+        decode_image(&from_path).expect("path PNG").dimensions(),
+        (64, 48)
+    );
+
+    assert!(decode_image(&CaptureCanvasPayload::default()).is_none());
+    let bad = CaptureCanvasPayload {
+        image_base64: "not base64!!".to_owned(),
+        ..CaptureCanvasPayload::default()
+    };
+    assert!(decode_image(&bad).is_none());
+    let missing = CaptureCanvasPayload {
+        image_path: path
+            .with_extension("does-not-exist.png")
+            .to_string_lossy()
+            .into_owned(),
+        ..CaptureCanvasPayload::default()
+    };
+    assert!(decode_image(&missing).is_none());
+}
+
+#[test]
+fn dragging_outside_creates_a_new_selection_and_emits_selection_changed() {
+    let payload = tiny_payload(None);
+    let state = CaptureCanvasState::new(&payload);
+    assert_eq!(state.selection, None);
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    drag(&mut harness, pos2(100.0, 100.0), pos2(300.0, 250.0));
+    harness.run();
+    let selection = harness.state().state.selection.expect("new selection");
+    assert_eq!(selection, ScreenRect::new(100.0, 100.0, 200.0, 150.0));
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::SelectionChanged(selection))
+    );
+}
+
+#[test]
+fn dragging_the_selection_moves_it_and_emits_on_release() {
+    let payload = tiny_payload(Some(SELECTION));
+    let state = CaptureCanvasState::new(&payload);
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    drag(&mut harness, pos2(500.0, 300.0), pos2(530.0, 320.0));
+    harness.run();
+    let selection = harness.state().state.selection.expect("selection");
+    assert_eq!(selection, ScreenRect::new(270.0, 180.0, 520.0, 360.0));
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::SelectionChanged(selection))
+    );
+}
+
+#[test]
+fn dragging_a_corner_handle_resizes_the_selection() {
+    // South-east handle: the bottom-right corner of the selection.
+    let payload = tiny_payload(Some(SELECTION));
+    let state = CaptureCanvasState::new(&payload);
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    drag(&mut harness, pos2(760.0, 520.0), pos2(800.0, 560.0));
+    harness.run();
+    let selection = harness.state().state.selection.expect("selection");
+    assert_eq!(selection, ScreenRect::new(240.0, 160.0, 560.0, 400.0));
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::SelectionChanged(selection))
+    );
+
+    // North-west handle grows only the top-left corner.
+    let payload = tiny_payload(Some(SELECTION));
+    let state = CaptureCanvasState::new(&payload);
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    drag(&mut harness, pos2(240.0, 160.0), pos2(200.0, 120.0));
+    harness.run();
+    let selection = harness.state().state.selection.expect("selection");
+    assert_eq!(selection, ScreenRect::new(200.0, 120.0, 560.0, 400.0));
+}
+
+#[test]
+fn drags_stay_inside_the_capture_and_keep_the_minimum_size() {
+    let bounds = ScreenRect::new(0.0, 0.0, 1280.0, 800.0);
+    let selection = ScreenRect::new(240.0, 160.0, 520.0, 360.0);
+
+    // A new rectangle past the edge is clipped to the capture.
+    let clipped = new_selection(pos2(1200.0, 700.0), pos2(1400.0, 900.0), bounds);
+    assert_eq!(clipped, ScreenRect::new(1200.0, 700.0, 80.0, 100.0));
+    // Dragging backwards is normalised.
+    let reversed = new_selection(pos2(300.0, 250.0), pos2(100.0, 100.0), bounds);
+    assert_eq!(reversed, ScreenRect::new(100.0, 100.0, 200.0, 150.0));
+
+    // Moving stops at the bottom-right corner.
+    let moved = move_selection(selection, bounds, 1000.0, 1000.0);
+    assert_eq!(moved, ScreenRect::new(760.0, 440.0, 520.0, 360.0));
+    let moved = move_selection(selection, bounds, -1000.0, -1000.0);
+    assert_eq!(moved, ScreenRect::new(0.0, 0.0, 520.0, 360.0));
+
+    // Resizing a corner never shrinks below the minimum size.
+    let shrunk = resize_selection(selection, bounds, CanvasHandle::SouthEast, -1000.0, -1000.0);
+    assert_eq!(shrunk.width, MIN_SELECTION_SIZE);
+    assert_eq!(shrunk.height, MIN_SELECTION_SIZE);
+    assert_eq!((shrunk.x, shrunk.y), (240.0, 160.0));
+
+    // Dragging the north-west handle past the origin clamps only the dragged edges.
+    let grown = resize_selection(selection, bounds, CanvasHandle::NorthWest, -500.0, -500.0);
+    assert_eq!(grown, ScreenRect::new(0.0, 0.0, 760.0, 520.0));
+
+    // Oversized selections are clamped into the bounds.
+    let clamped = clamp_selection(ScreenRect::new(-50.0, -60.0, 5000.0, 5000.0), bounds);
+    assert_eq!(clamped, ScreenRect::new(0.0, 0.0, 1280.0, 800.0));
+
+    // A selection from the payload is clamped at construction too.
+    let payload = tiny_payload(Some(ScreenRect::new(1200.0, 700.0, 400.0, 400.0)));
+    let state = CaptureCanvasState::new(&payload);
+    assert_eq!(
+        state.selection,
+        Some(ScreenRect::new(880.0, 400.0, 400.0, 400.0))
+    );
+}
+
+#[test]
+fn pulling_a_new_selection_back_to_the_anchor_discards_it() {
+    let payload = tiny_payload(None);
+    let state = CaptureCanvasState::new(&payload);
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    move_pointer(&mut harness, pos2(100.0, 100.0));
+    press(&mut harness, pos2(100.0, 100.0), true);
+    // Cross the drag threshold so the gesture starts, then come back to the anchor.
+    move_pointer(&mut harness, pos2(130.0, 130.0));
+    move_pointer(&mut harness, pos2(100.0, 100.0));
+    press(&mut harness, pos2(100.0, 100.0), false);
+    harness.run();
+    assert_eq!(harness.state().state.selection, None);
+    assert!(harness.state().actions.is_empty());
+}
+
+#[test]
+fn a_scaled_canvas_keeps_the_selection_size_in_dip() {
+    let payload = payload();
+    let state = CaptureCanvasState::new(&payload);
+    let mut harness =
+        build_harness_sized(payload, state, Mode::Light, Language::ZhCn, 640.0, 400.0);
+    harness.run();
+    // The screenshot is fitted at 0.5 scale; the badge still reports screen DIP size.
+    assert!(harness.get_all_by_label("520 × 360").count() >= 1);
+    assert_eq!(harness.state().state.selection, Some(SELECTION));
+    let image = harness
+        .render()
+        .expect("wgpu renderer should produce an image");
+    assert_eq!((image.width(), image.height()), (640, 400));
+}
+
+#[test]
+fn escape_emits_close_and_a_missing_image_shows_the_empty_hint() {
+    let bounds = ScreenRect::new(0.0, 0.0, WIDTH as f32, HEIGHT as f32);
+    let payload = blank_payload(bounds);
+    let state = CaptureCanvasState::new(&payload);
+    let mut harness = build_harness(payload, state, Mode::Light, Language::EnUs);
+    harness.run();
+    assert!(harness.get_all_by_label("Waiting for screenshot…").count() >= 1);
+    let image = harness
+        .render()
+        .expect("missing image must still render the placeholder");
+    assert_eq!(image.width(), WIDTH);
+
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness
+        .state()
+        .actions
+        .contains(&CaptureCanvasAction::Close));
+}
+
+#[test]
+fn all_eight_handles_cover_their_edges_and_declare_a_resize_cursor() {
+    let handles = CanvasHandle::all();
+    assert_eq!(handles.len(), 8);
+    assert_eq!(handles.iter().filter(|handle| handle.is_west()).count(), 3);
+    assert_eq!(handles.iter().filter(|handle| handle.is_east()).count(), 3);
+    assert_eq!(handles.iter().filter(|handle| handle.is_north()).count(), 3);
+    assert_eq!(handles.iter().filter(|handle| handle.is_south()).count(), 3);
+    assert_eq!(
+        CanvasHandle::NorthWest.cursor(),
+        egui::CursorIcon::ResizeNwSe
+    );
+    assert_eq!(
+        CanvasHandle::East.cursor(),
+        egui::CursorIcon::ResizeHorizontal
+    );
+}
