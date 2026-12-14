@@ -604,3 +604,47 @@ delta so no pointer movement is lost.
 - 合并后 cargo fmt --check 失败（aux_pin 新 ktest 格式）→ 127a97f rustfmt → ok；clippy、npm run check ok。
 - `npm run build:gui` → 10,221,568 bytes；6 条 --smoke exit 0；gui-* node tests 32 passed。
 
+
+## 第 29 轮（2026-12-15 凌晨）：capture canvas seed / record 动作桥 / pin 视图导出
+
+三条支线从 ee10c29 并行：80b2285 canvas seed → baa2255 record 动作 → a6cc006 pin 导出。
+
+### 原生 capture canvas seed（80b2285）
+- 新 `native/gui/src/aux_capture_canvas.rs`（728 行）+ `--window capture-canvas` 宿主分支（lib.rs 注册）。
+  payload：displayBounds / captureBounds / selectionBounds（+ selection 别名）/ scaleFactor / imageBase64
+  （bare 或 data URL）/ imagePath；window_bounds()、expected_image_size()。
+- 状态：selection Option<ScreenRect>（屏幕 DIP）、CanvasGeometry aspect-fit、CanvasHandle 8 向。
+- 渲染：image crate 解码 → 纹理；选区外 rgba(0,0,0,.46) 遮罩、accent 虚线框(4/3)、8×8 手柄、尺寸徽标、
+  capture.tip.drag 提示、缺图占位。交互：外拖新建/内拖移动/手柄缩放 + clamp + 最小 3 DIP + cursor；
+  release → SelectionChanged 屏幕 DIP；Escape → Close。
+- 宿主：kind 表（尺寸来自 payload bounds、always-on-top、no taskbar、non-resizable、position captureBounds）；
+  SelectionChanged → `capture.canvas-action`（bridge online 时；主进程 handler 未实现）。
+- tests：tests/aux_capture_canvas.rs 14 ktest + capture-canvas-{light,dark}.png；smoke（capture-canvas payload）exit 0。
+  **未接产品入口**；标注工具/文字/马赛克/合成/OCR/导出仍 WebView。
+
+### record editor 动作桥（baa2255）
+- record.editor-rename（bridgeEditorRename → service.renameProject）→ 原生 header 内联改名（Enter 保存、Esc 先取消、
+  失败显示 Rename failed: code）、payload.name 更新。
+- record.editor-reveal（bridgeEditorReveal → sourcePathOf → shell.showItemInFolder）→ 原生「打开素材文件夹」按钮。
+- record.editor-cancel-export（bridgeEditorCancelExport → exportService.cancel({taskId, ownerId:'bridge:native-editor'})，
+  requestId 回退）→ 原生 Cancel 按钮（Queued/Running 时）；ExportStatus::Cancelling。
+- 导出进度：export_progress Option<u8> ← task.progress；状态行显示 正在导出… N%；失败 detail ← task.error.code。
+- tests：aux_record_editor 28 ktest（+6）；新 test/record-editor-actions.test.js 8。
+  仍缺：多段 timeline/zoom/demo/audio/GIF 选项/recovery salvage/record again/back；OS Alt+F4 不 flush。
+
+### pin 原生视图 / PDF 导出（a6cc006）
+- 新 `main/services/pin-native-view-export.js`：planNativePinView（viewport × display scaleFactor、pixel×zoom、
+  clamp_pan、顺时针 rotation、clip、16384 / 24MP 预算）+ composeNativePinView（sharp resize→rotate→extract→composite）。
+- pin 域：composeNativePinViewExport 返回与 requestRenderedViewExport 相同 envelope；exportPinView 对 _nativePin 走它；
+  exportPinToPdf 先 compose 再 exportPdfBuffer。新原生 actions export-view / export-pdf / pan；zoom 接受 panX/panY；
+  _pinPan、_pinNativeZoom（原生 zoom 0.1–8，_pinData.zoom 0.2–3）。
+- aux_pin：右键菜单 导出当前视图 / 导出 PDF（PinAction::ExportView / ExportPdf）；缩放后拖动释放发 PanTo；
+  ZoomTo 的 bridge 调用带 panX/panY。aux_pin 32 ktest（+2）；新 test/pin-native-export.test.js 11。
+- 仍 WebView-only：live pin export 返回 unavailable（帧不在 pinImages）、long-capture pin、OCR/translate 动作、OCR 文本层。
+
+### 合并后全量门禁（第 29 轮）
+- `cargo test` → 339 passed / 0 failed / 2 ignored（44 lib + 295 集成，29 targets）。
+- `npm test` 首跑 4013 tests / 4012 pass / 1 fail（clipboard lease round 93，已知 flake；单跑 4/4）→ 全量复跑 4013 passed。
+- `cargo fmt --check` / clippy / `npm run check` ok；`npm run build:gui` → 10,266,112 bytes；6 条 --smoke exit 0。
+- gui-* node tests 32 passed。
+
