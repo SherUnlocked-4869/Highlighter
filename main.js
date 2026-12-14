@@ -623,8 +623,7 @@ captureDomain = createCaptureDomain({
   performanceMonitor, getMainWindow: () => mainWindow,
   cursorProvider,
   getCaptureDocumentService: () => captureDocumentService,
-  // Feature A: the export-result registry is created inside initializeStore(), which runs after this
-  // domain. A resolver keeps the construction order free without a mutable injected object.
+  // Feature A: export-result registry is created inside initializeStore() after this domain; a resolver keeps order free.
   getExportResultService: () => exportResultService,
   canOpenNativeCaptureToolbar: () => guiHost?.enabled?.() === true, closeNativeCaptureToolbar: () => guiHost?.closeWindow?.('capture-toolbar'),
   openNativeCaptureToolbar: (payload, hooks) => guiHost?.enabled?.() === true &&
