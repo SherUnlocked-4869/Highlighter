@@ -186,7 +186,7 @@ npm run check
 最近一次本分支结果：
 
 ```text
-cargo test         267 passed / 2 ignored（43 lib + 224 集成；RUST_TEST_THREADS=1）
+cargo test         278 passed / 2 ignored（43 lib + 235 集成；RUST_TEST_THREADS=1）
 cargo clippy       ok
 cargo fmt --check  ok
 npm run build:gui  ok（HighlighterGui.exe 10,068,992 bytes）

@@ -312,3 +312,12 @@ delta so no pointer movement is lost.
 - smoke: `--window capture-toolbar --demo --smoke` → exit 0; `cargo test --test
   aux_capture_toolbar` → 6 passed; fmt/clippy ok.
 - still WebView product entry: capture selection/annotation canvas remains capture.js.
+## Full gates after the seed rounds (2026-12-14, round 11)
+
+- `cargo test` (`CARGO_TARGET_DIR=.tmp-test/cargo-target2`, `RUST_TEST_THREADS=1`) → **278 passed / 0
+  failed / 2 ignored**, 28 targets.
+- `npm test` (four traps) → **3893 passed / 0 failed**.
+- `npm run check`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` → ok.
+- state: pin static path native; record control native bar+takeover; long-capture selection overlay
+  native; record editor + capture toolbar renderer seeds and `--window` host branches exist but are
+  NOT wired to product entries; long-capture controller still WebView.
