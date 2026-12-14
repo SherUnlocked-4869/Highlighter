@@ -332,3 +332,11 @@ fn a_preview_texture_is_drawn_inside_the_stage() {
         Some(Vec::new())
     );
 }
+
+#[test]
+fn trim_state_starts_idle_and_reports_drag_flag() {
+    let p = payload();
+    let state = RecordEditorState::new(&p);
+    assert!(!state.is_dragging());
+    assert_eq!(state.trim_start_ms, 0);
+}

@@ -297,6 +297,7 @@ struct AuxApp {
     record_editor_preview: Option<egui::TextureHandle>,
     record_editor_thumbnail_pending: Option<u64>,
     record_editor_thumbnail_requested: bool,
+    record_editor_thumbnail_time_ms: u64,
     capture_toolbar_state: CaptureToolbarState,
     long_controller_payload: LongCaptureControllerPayload,
     long_controller_state: LongCaptureControllerState,
@@ -500,6 +501,7 @@ impl AuxApp {
             record_editor_preview: None,
             record_editor_thumbnail_pending: None,
             record_editor_thumbnail_requested: false,
+            record_editor_thumbnail_time_ms: 0,
             capture_toolbar_state,
             long_controller_payload,
             long_controller_state,
@@ -960,6 +962,7 @@ impl eframe::App for AuxApp {
                                 self.record_editor_preview = None;
                                 self.record_editor_thumbnail_requested = false;
                                 self.record_editor_thumbnail_pending = None;
+                                self.record_editor_thumbnail_time_ms = 0;
                             }
                         }
                     }
@@ -968,7 +971,16 @@ impl eframe::App for AuxApp {
                     ctx.request_repaint_after(Duration::from_millis(80));
                 }
             }
-            if !self.record_editor_thumbnail_requested && self.bridge.online() {
+            if self.record_editor_thumbnail_requested
+                && self.record_editor_thumbnail_time_ms != self.record_editor_state.trim_start_ms
+                && !self.record_editor_state.is_dragging()
+            {
+                self.record_editor_thumbnail_requested = false;
+            }
+            if !self.record_editor_thumbnail_requested
+                && self.bridge.online()
+                && !self.record_editor_state.is_dragging()
+            {
                 if let Some(id) = self.record_editor_thumbnail_pending {
                     if let Some(reply) = self.bridge.take(id) {
                         self.record_editor_thumbnail_pending = None;
@@ -998,11 +1010,12 @@ impl eframe::App for AuxApp {
                         ctx.request_repaint_after(Duration::from_millis(80));
                     }
                 } else {
+                    self.record_editor_thumbnail_time_ms = self.record_editor_state.trim_start_ms;
                     let id = self.bridge.call(
                         "record.editor-thumbnail",
                         serde_json::json!({
                             "projectId": self.record_editor_payload.project_id,
-                            "timeMs": 0
+                            "timeMs": self.record_editor_thumbnail_time_ms
                         }),
                     );
                     self.record_editor_thumbnail_pending = Some(id);

@@ -234,6 +234,11 @@ impl RecordEditorState {
         self.trim_start_ms = 0;
         self.trim_end_ms = payload.duration_ms;
     }
+
+    /// True while a trim handle is being dragged (the host delays preview refreshes).
+    pub fn is_dragging(&self) -> bool {
+        self.dragging.is_some()
+    }
 }
 
 /// What the host should forward to the recording domain.

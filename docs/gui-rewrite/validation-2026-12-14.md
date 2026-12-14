@@ -447,3 +447,11 @@ delta so no pointer movement is lost.
 - tests: aux_record_editor 8 passed (new preview pixel test + decode_base64 asserts; ran
   --test-threads=1 after one WARP access-violation flake), Node bridge + gui tests 22 passed;
   clippy ok; smoke exit 0.
+## Editor preview follows the trim start (2026-12-14 late 24)
+
+- `aux_record_editor.rs`: `RecordEditorState::is_dragging()` getter (drag handle in progress).
+- `auxiliary.rs`: host now stores the preview time; after a drag ends (`is_dragging` false) and
+  trim_start changed, the requested flag resets and `record.editor-thumbnail` is called again
+  with `timeMs = trim_start_ms` (no refresh while dragging). Reload resets the time to 0.
+- ktests: aux_record_editor 9 passed (new is_dragging test; ran --test-threads=1 after killing a
+  stale crashed test process that held the exe lock). clippy ok; smoke exit 0.
