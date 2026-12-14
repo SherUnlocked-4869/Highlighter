@@ -185,8 +185,8 @@ native\gui\bin\HighlighterGui.exe --window clipboard --demo --smoke exit 0
 native\gui\bin\HighlighterGui.exe --window search --demo --smoke    exit 0
 node --test gui-*  11 passed
 electron-builder --win dir / nsis portable --x64  ok
-  dist/Highlighter-Setup-5.2.1.exe      165,472,513 bytes
-  dist/Highlighter-5.2.1-portable.exe   151,774,384 bytes
+  dist/Highlighter-Setup-5.2.1.exe      165,472,732 bytes
+  dist/Highlighter-5.2.1-portable.exe   151,774,685 bytes
   resources/native/gui/HighlighterGui.exe 9,588,736 bytes；packaged --demo --smoke exit 0
 仓库 npm test      3863 passed / 0 failed
 npm run check      ok

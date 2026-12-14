@@ -46,8 +46,8 @@ Size + mtime before/after, unchanged:
 
 | Artifact | Bytes |
 | --- | ---: |
-| `dist/Highlighter-Setup-5.2.1.exe` | 165,472,513 |
-| `dist/Highlighter-5.2.1-portable.exe` | 151,774,384 |
+| `dist/Highlighter-Setup-5.2.1.exe` | 165,472,732 |
+| `dist/Highlighter-5.2.1-portable.exe` | 151,774,685 |
 | `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 9,588,736 |
 
 `app.asar` contains `main/services/gui-bridge.js`, `gui-commands.js` and
