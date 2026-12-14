@@ -7,8 +7,9 @@ use egui::Color32;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_capture_toolbar::{
-    render, window_bounds, CaptureTool, CaptureToolbarAction, CaptureToolbarCtx,
-    CaptureToolbarState,
+    annotation_color_hex, parse_annotation_color, render, width_label_key, window_bounds,
+    CaptureTool, CaptureToolbarAction, CaptureToolbarCtx, CaptureToolbarPending,
+    CaptureToolbarState, DEFAULT_COLOR, DEFAULT_WIDTH, PALETTE, WIDTH_PRESETS,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::theme::{Mode, Theme};
@@ -91,7 +92,14 @@ fn save_screenshot(image: &image::RgbaImage, name: &str) {
 #[test]
 fn renders_the_toolbar_in_light_and_dark_with_all_tools() {
     for (mode, suffix) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
-        let mut harness = build_harness(CaptureToolbarState::default(), mode, Language::ZhCn);
+        // A style tool makes the new colour/width controls editable so the screenshot
+        // shows the real native strip users get after picking a drawing tool.
+        let state = CaptureToolbarState {
+            tool: CaptureTool::Pen,
+            style_editable: true,
+            ..CaptureToolbarState::default()
+        };
+        let mut harness = build_harness(state, mode, Language::ZhCn);
         harness.run();
         for label in [
             "选择/调整",
@@ -111,6 +119,16 @@ fn renders_the_toolbar_in_light_and_dark_with_all_tools() {
             "复制",
             "保存",
             "取消",
+            "红",
+            "橙",
+            "黄",
+            "绿",
+            "蓝",
+            "黑",
+            "白",
+            "细",
+            "中",
+            "粗",
         ] {
             assert!(
                 harness.get_all_by_label(label).count() >= 1,
@@ -151,6 +169,46 @@ fn selecting_a_tool_updates_the_state_and_emits_the_action() {
     harness.get_by_label("文字").click();
     harness.run();
     assert_eq!(harness.state().state.tool, CaptureTool::Text);
+}
+
+#[test]
+fn colour_and_width_controls_emit_the_style_actions() {
+    let state = CaptureToolbarState {
+        tool: CaptureTool::Pen,
+        style_editable: true,
+        ..CaptureToolbarState::default()
+    };
+    let mut harness = build_harness(state, Mode::Light, Language::ZhCn);
+    harness.run();
+    harness.get_by_label("蓝").click();
+    harness.run();
+    let blue = Color32::from_rgb(0x16, 0x87, 0xff);
+    assert_eq!(harness.state().state.color, blue);
+    assert!(harness
+        .state()
+        .actions
+        .contains(&CaptureToolbarAction::SetColor(blue)));
+    harness.get_by_label("粗").click();
+    harness.run();
+    assert_eq!(harness.state().state.width, 8);
+    assert!(harness
+        .state()
+        .actions
+        .contains(&CaptureToolbarAction::SetWidth(8)));
+}
+
+#[test]
+fn colour_and_width_controls_are_inert_without_a_style_tool() {
+    let mut harness = build_harness(CaptureToolbarState::default(), Mode::Light, Language::ZhCn);
+    harness.run();
+    // The controls stay in the strip but disabled for select/watermark/magnifier: a
+    // click must not change the state or emit an action.
+    harness.get_by_label("蓝").click();
+    harness.get_by_label("粗").click();
+    harness.run();
+    assert_eq!(harness.state().state.color, DEFAULT_COLOR);
+    assert_eq!(harness.state().state.width, DEFAULT_WIDTH);
+    assert!(harness.state().actions.is_empty());
 }
 
 #[test]
@@ -247,8 +305,44 @@ fn state_parse_reads_tool_undo_and_selection_flags() {
     assert_eq!(empty.tool, CaptureTool::Select);
     assert!(!empty.can_undo);
     assert!(empty.has_selection);
+    assert_eq!(empty.color, DEFAULT_COLOR);
+    assert_eq!(empty.width, DEFAULT_WIDTH);
+    assert!(!empty.style_editable);
     assert_eq!(CaptureTool::parse("BLUR"), CaptureTool::Blur);
     assert_eq!(CaptureTool::parse("nope"), CaptureTool::Select);
+}
+
+#[test]
+fn state_parse_reads_colour_width_and_style_editable() {
+    let state = CaptureToolbarState::parse(&serde_json::json!({
+        "tool": "pen",
+        "color": "#1687FF",
+        "width": 8,
+        "styleEditable": true
+    }));
+    assert_eq!(state.color, Color32::from_rgb(0x16, 0x87, 0xff));
+    assert_eq!(state.width, 8);
+    assert!(state.style_editable);
+    // Malformed or off-preset values degrade to the shipped capture defaults.
+    let bad = CaptureToolbarState::parse(&serde_json::json!({
+        "color": "blue",
+        "width": 12,
+        "styleEditable": "yes"
+    }));
+    assert_eq!(bad.color, DEFAULT_COLOR);
+    assert_eq!(bad.width, DEFAULT_WIDTH);
+    assert!(!bad.style_editable);
+    assert_eq!(parse_annotation_color(" #ff9500 ").unwrap().r(), 0xff);
+    assert!(parse_annotation_color("#ff95").is_none());
+    assert_eq!(
+        annotation_color_hex(Color32::from_rgb(0x16, 0x87, 0xff)),
+        "#1687ff"
+    );
+    assert_eq!(WIDTH_PRESETS, [2, 4, 8]);
+    assert_eq!(PALETTE.len(), 7);
+    assert_eq!(PALETTE[0].1, DEFAULT_COLOR);
+    assert_eq!(width_label_key(2), "capture.toolbar.width-thin");
+    assert_eq!(width_label_key(8), "capture.toolbar.width-thick");
 }
 
 #[test]
@@ -259,16 +353,23 @@ fn polled_state_is_adopted_unless_a_clicked_tool_is_still_pending() {
         can_undo: true,
         can_redo: false,
         has_selection: false,
+        ..CaptureToolbarState::default()
     };
     // No pending click: the whole polled snapshot is adopted.
-    assert!(state.adopt_polled(next.clone(), None));
+    assert!(state.adopt_polled(next.clone(), CaptureToolbarPending::default()));
     assert_eq!(state.tool, CaptureTool::Arrow);
     assert!(state.can_undo);
     assert!(!state.has_selection);
 
     // A pending local click outranks a stale poll answer carrying the previous tool.
     let stale = CaptureToolbarState::default();
-    assert!(!state.adopt_polled(stale, Some(CaptureTool::Pen)));
+    assert!(!state.adopt_polled(
+        stale,
+        CaptureToolbarPending {
+            tool: Some(CaptureTool::Pen),
+            ..CaptureToolbarPending::default()
+        }
+    ));
     assert_eq!(state.tool, CaptureTool::Arrow);
     assert!(state.can_undo);
 
@@ -278,11 +379,70 @@ fn polled_state_is_adopted_unless_a_clicked_tool_is_still_pending() {
         can_undo: false,
         can_redo: true,
         has_selection: true,
+        ..CaptureToolbarState::default()
     };
-    assert!(state.adopt_polled(echo.clone(), Some(CaptureTool::Pen)));
+    assert!(state.adopt_polled(
+        echo.clone(),
+        CaptureToolbarPending {
+            tool: Some(CaptureTool::Pen),
+            ..CaptureToolbarPending::default()
+        }
+    ));
     assert_eq!(state, echo);
     assert_eq!(state.tool, CaptureTool::Pen);
     assert!(state.can_redo);
+}
+
+#[test]
+fn polled_state_keeps_a_clicked_colour_and_width_until_they_are_echoed() {
+    let blue = Color32::from_rgb(0x16, 0x87, 0xff);
+    let mut clicked = CaptureToolbarState::parse(&serde_json::json!({
+        "tool": "pen", "color": "#1687ff", "width": 4, "styleEditable": true
+    }));
+    let stale = CaptureToolbarState::parse(&serde_json::json!({
+        "tool": "pen", "color": "#ff3b30", "width": 4, "styleEditable": true
+    }));
+    assert!(!clicked.adopt_polled(
+        stale,
+        CaptureToolbarPending {
+            color: Some(blue),
+            ..CaptureToolbarPending::default()
+        }
+    ));
+    assert_eq!(clicked.color, blue);
+    let echo = CaptureToolbarState::parse(&serde_json::json!({
+        "tool": "pen", "color": "#1687ff", "width": 4, "styleEditable": true
+    }));
+    assert!(clicked.adopt_polled(
+        echo.clone(),
+        CaptureToolbarPending {
+            color: Some(blue),
+            ..CaptureToolbarPending::default()
+        }
+    ));
+    assert_eq!(clicked, echo);
+
+    let mut wide = CaptureToolbarState::parse(&serde_json::json!({
+        "tool": "pen", "color": "#1687ff", "width": 8, "styleEditable": true
+    }));
+    let narrow = CaptureToolbarState::parse(&serde_json::json!({
+        "tool": "pen", "color": "#1687ff", "width": 2, "styleEditable": true
+    }));
+    assert!(!wide.adopt_polled(
+        narrow,
+        CaptureToolbarPending {
+            width: Some(8),
+            ..CaptureToolbarPending::default()
+        }
+    ));
+    assert_eq!(wide.width, 8);
+    assert!(wide.adopt_polled(
+        wide.clone(),
+        CaptureToolbarPending {
+            width: Some(8),
+            ..CaptureToolbarPending::default()
+        }
+    ));
 }
 
 #[test]

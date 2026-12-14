@@ -15,7 +15,7 @@ use egui::{
 
 use crate::aux_action::{self, ActionCtx, ActionEvent, ActionIntent, ActionPayload, ActionState};
 use crate::aux_capture_toolbar::{
-    self, CaptureTool, CaptureToolbarAction, CaptureToolbarCtx, CaptureToolbarState,
+    self, CaptureToolbarAction, CaptureToolbarCtx, CaptureToolbarPending, CaptureToolbarState,
 };
 use crate::aux_document::{self, DocumentAction, DocumentCtx, DocumentPayload, DocumentState};
 use crate::aux_image_split::{
@@ -54,6 +54,17 @@ use crate::ui::widgets;
 const CAPTURE_TOOLBAR_POLL_INTERVAL: Duration = Duration::from_millis(160);
 /// How long a locally clicked tool outranks a polled snapshot while main echoes it.
 const CAPTURE_TOOLBAR_PENDING_TTL: Duration = Duration::from_millis(1500);
+
+/// Merge a locally clicked tool/colour/width into the pending snapshot guard the
+/// capture toolbar uses until main echoes it (same 1.5s TTL, one shared timestamp).
+fn queue_capture_toolbar_pending(
+    slot: &mut Option<(CaptureToolbarPending, Instant)>,
+    edit: impl FnOnce(&mut CaptureToolbarPending),
+) {
+    let mut pending = slot.take().map(|(pending, _)| pending).unwrap_or_default();
+    edit(&mut pending);
+    *slot = Some((pending, Instant::now()));
+}
 
 pub fn run(options: Options) -> eframe::Result<()> {
     let kind = options
@@ -359,7 +370,7 @@ struct AuxApp {
     record_editor_open_webview_pending: Option<u64>,
     capture_toolbar_state: CaptureToolbarState,
     capture_toolbar_poll_pending: Option<u64>,
-    capture_toolbar_pending_tool: Option<(CaptureTool, Instant)>,
+    capture_toolbar_pending: Option<(CaptureToolbarPending, Instant)>,
     long_controller_payload: LongCaptureControllerPayload,
     long_controller_state: LongCaptureControllerState,
     long_controller_poll_pending: Option<u64>,
@@ -577,7 +588,7 @@ impl AuxApp {
             record_editor_open_webview_pending: None,
             capture_toolbar_state,
             capture_toolbar_poll_pending: None,
-            capture_toolbar_pending_tool: None,
+            capture_toolbar_pending: None,
             long_controller_payload,
             long_controller_state,
             long_controller_poll_pending: None,
@@ -1083,12 +1094,13 @@ impl eframe::App for AuxApp {
                         Reply::Ok(value) if value.is_null() => close = true,
                         Reply::Ok(value) if value.is_object() => {
                             let next = CaptureToolbarState::parse(&value);
-                            let pending_tool = self
-                                .capture_toolbar_pending_tool
+                            let pending = self
+                                .capture_toolbar_pending
                                 .filter(|(_, at)| at.elapsed() < CAPTURE_TOOLBAR_PENDING_TTL)
-                                .map(|(tool, _)| tool);
-                            if self.capture_toolbar_state.adopt_polled(next, pending_tool) {
-                                self.capture_toolbar_pending_tool = None;
+                                .map(|(pending, _)| pending)
+                                .unwrap_or_default();
+                            if self.capture_toolbar_state.adopt_polled(next, pending) {
+                                self.capture_toolbar_pending = None;
                             }
                         }
                         _ => {}
@@ -1952,7 +1964,10 @@ impl eframe::App for AuxApp {
                             action => {
                                 let payload = match action {
                                     CaptureToolbarAction::SelectTool(tool) => {
-                                        self.capture_toolbar_pending_tool = Some((tool, Instant::now()));
+                                        queue_capture_toolbar_pending(
+                                            &mut self.capture_toolbar_pending,
+                                            |pending| pending.tool = Some(tool),
+                                        );
                                         serde_json::json!({ "action": "select-tool", "tool": tool.id() })
                                     }
                                     CaptureToolbarAction::Undo => serde_json::json!({ "action": "undo" }),
@@ -1961,6 +1976,23 @@ impl eframe::App for AuxApp {
                                     CaptureToolbarAction::Pin => serde_json::json!({ "action": "pin" }),
                                     CaptureToolbarAction::Save => serde_json::json!({ "action": "save" }),
                                     CaptureToolbarAction::Close => serde_json::json!({ "action": "close" }),
+                                    CaptureToolbarAction::SetColor(color) => {
+                                        queue_capture_toolbar_pending(
+                                            &mut self.capture_toolbar_pending,
+                                            |pending| pending.color = Some(color),
+                                        );
+                                        serde_json::json!({
+                                            "action": "set-color",
+                                            "color": aux_capture_toolbar::annotation_color_hex(color)
+                                        })
+                                    }
+                                    CaptureToolbarAction::SetWidth(width) => {
+                                        queue_capture_toolbar_pending(
+                                            &mut self.capture_toolbar_pending,
+                                            |pending| pending.width = Some(width),
+                                        );
+                                        serde_json::json!({ "action": "set-width", "width": width })
+                                    }
                                     CaptureToolbarAction::None => serde_json::Value::Null,
                                 };
                                 if payload.is_null() {

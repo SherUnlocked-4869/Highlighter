@@ -142,6 +142,9 @@ test('a standard capture opens the native toolbar with initial state and placeme
     canUndo: false,
     canRedo: false,
     hasSelection: true,
+    color: '#ff3b30',
+    width: 4,
+    styleEditable: false,
     windowBounds: { x: 650, y: 1234, width: 1260, height: 150 }
   })
   assert.equal(win._captureInit.nativeToolbar, true)

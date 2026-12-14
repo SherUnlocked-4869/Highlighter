@@ -25,6 +25,16 @@ const { createCaptureMainWindowGate } = require('../../services/capture-main-win
 // use after the overlay is closed. i18n-bootstrap itself is dependency-free.
 const { t } = require('../../services/i18n-bootstrap')
 
+// Round 28: the native capture toolbar colour swatches and width levels mirror the
+// WebView palette / three thickness presets - the shared annotation-style module stays
+// the single source, so the two toolbars can never drift apart.
+const {
+  WIDTHS: CAPTURE_TOOLBAR_WIDTHS,
+  DEFAULT_COLOR: CAPTURE_TOOLBAR_DEFAULT_COLOR,
+  DEFAULT_WIDTH: CAPTURE_TOOLBAR_DEFAULT_WIDTH,
+  TOOL_STYLE_TOOLS: CAPTURE_TOOLBAR_STYLE_TOOLS
+} = require('../../../capture/annotation-style')
+
 const NATIVE_CAPTURE_TIMEOUT_MS = 5000
 const ELECTRON_CAPTURE_TIMEOUT_MS = 4000
 // P0-2（S9b）：光标查询的兜底预算。provider 自身的查询超时是 350ms，比抓屏慢得多，
@@ -42,11 +52,14 @@ const CAPTURE_TOOLBAR_TOOLS = Object.freeze([
   'select', 'rect', 'ellipse', 'arrow', 'line', 'pen',
   'highlight', 'blur', 'text', 'serial', 'watermark', 'magnifier'
 ])
-const CAPTURE_TOOLBAR_ACTIONS = Object.freeze(['select-tool', 'undo', 'redo', 'copy', 'pin', 'save', 'close'])
+const CAPTURE_TOOLBAR_ACTIONS = Object.freeze([
+  'select-tool', 'undo', 'redo', 'copy', 'pin', 'save', 'close', 'set-color', 'set-width'
+])
 // Mirrors CaptureToolbarState::default() so a toolbar opened before the renderer's first
 // report already has a usable state (select tool, copy/pin/save allowed).
 const CAPTURE_TOOLBAR_DEFAULT_STATE = Object.freeze({
-  tool: 'select', canUndo: false, canRedo: false, hasSelection: true
+  tool: 'select', canUndo: false, canRedo: false, hasSelection: true,
+  color: CAPTURE_TOOLBAR_DEFAULT_COLOR, width: CAPTURE_TOOLBAR_DEFAULT_WIDTH, styleEditable: false
 })
 
 // Placement of the native capture toolbar window (Rust `--window capture-toolbar` is a
@@ -79,11 +92,18 @@ function normalizeCaptureToolbarState(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
   const tool = typeof payload.tool === 'string' ? payload.tool : ''
   if (!CAPTURE_TOOLBAR_TOOLS.includes(tool)) return null
+  const color = typeof payload.color === 'string' && /^#[0-9a-f]{6}$/i.test(payload.color)
+    ? payload.color.toLowerCase()
+    : CAPTURE_TOOLBAR_DEFAULT_COLOR
+  const width = CAPTURE_TOOLBAR_WIDTHS.includes(payload.width) ? payload.width : CAPTURE_TOOLBAR_DEFAULT_WIDTH
   return {
     tool,
     canUndo: payload.canUndo === true,
     canRedo: payload.canRedo === true,
-    hasSelection: payload.hasSelection === true
+    hasSelection: payload.hasSelection === true,
+    color,
+    width,
+    styleEditable: payload.styleEditable === true
   }
 }
 
@@ -787,13 +807,35 @@ function createCaptureDomain(deps) {
       // Echo the choice in the snapshot right away so the next poll shows the clicked
       // tool; the renderer's report (after its setTool) is the authoritative echo.
       const state = toolbarStateOf(win)
-      if (state) win._captureToolbarState = { ...state, tool }
+      if (state) win._captureToolbarState = { ...state, tool, styleEditable: CAPTURE_TOOLBAR_STYLE_TOOLS.includes(tool) }
+    }
+    if (action === 'set-color') {
+      const color = typeof request.color === 'string' ? request.color.trim().toLowerCase() : ''
+      if (!/^#[0-9a-f]{6}$/.test(color)) return { ok: false, code: 'invalid-color' }
+      command.color = color
+      const state = toolbarStateOf(win)
+      if (state) win._captureToolbarState = { ...state, color }
+    }
+    if (action === 'set-width') {
+      const width = Number(request.width)
+      if (!Number.isInteger(width) || !CAPTURE_TOOLBAR_WIDTHS.includes(width)) {
+        return { ok: false, code: 'invalid-width' }
+      }
+      command.width = width
+      const state = toolbarStateOf(win)
+      if (state) win._captureToolbarState = { ...state, width }
     }
     if (!win.webContents || typeof win.webContents.send !== 'function') {
       return { ok: false, code: 'window-unavailable' }
     }
     win.webContents.send('capture:toolbar-command', command)
-    return { ok: true, action, ...(command.tool ? { tool: command.tool } : {}) }
+    return {
+      ok: true,
+      action,
+      ...(command.tool ? { tool: command.tool } : {}),
+      ...(command.color ? { color: command.color } : {}),
+      ...(command.width ? { width: command.width } : {})
+    }
   }
 
   // ---- Native capture toolbar product entry -----------------------------------------
@@ -1962,6 +2004,7 @@ module.exports = {
   createCaptureDomain,
   CAPTURE_TOOLBAR_TOOLS,
   CAPTURE_TOOLBAR_ACTIONS,
+  CAPTURE_TOOLBAR_WIDTHS,
   normalizeCaptureToolbarState,
   CAPTURE_TOOLBAR_WIDTH,
   CAPTURE_TOOLBAR_HEIGHT,

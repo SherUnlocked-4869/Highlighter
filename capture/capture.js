@@ -1946,6 +1946,7 @@ function setAnnotationColor(color, persist = false) {
   writeToolStyle(toolbarStyleTool(), { color: resolved }, persist)
   applyToolbarColor(resolved)
   commitSelectedStyle({ color: resolved })
+  reportToolbarState()
   if (!persist) return
   window.captureAPI.saveAnnotationColor(resolved).catch(() => {})
 }
@@ -1959,6 +1960,7 @@ function setAnnotationWidth(width, persist = false) {
   // P0-5 PR4：线宽不再只服务"下一次新建"—— 有选中项时改的是**该选中项**（生成新副本 →
   // 替换数组项 → 一帧快照）；没有选中项时是 no-op，新建仍照旧读 annotationStyle()。
   commitSelectedStyle({ width: resolved })
+  reportToolbarState()
   if (!persist) return
   window.captureAPI.saveAnnotationWidth(resolved).catch(() => {})
 }
@@ -5336,22 +5338,32 @@ function showResult(type,result) {
 }
 
 // ---------- native capture toolbar bridge (Rust `--window capture-toolbar`) ----------
-// The Rust toolbar polls main for this snapshot (tool / canUndo / canRedo / hasSelection)
-// and its clicks arrive as capture:toolbar-command. Every command runs the same handler
-// the in-page button uses, so the two toolbars stay in step without duplicating logic.
+// The Rust toolbar polls main for this snapshot (tool / canUndo / canRedo / hasSelection /
+// color / width / styleEditable) and its clicks arrive as capture:toolbar-command. Every
+// command runs the same handler the in-page button uses, so the two toolbars stay in step.
 function toolbarStateSnapshot() {
+  // The same values the in-page echo paints: the selected style item wins, otherwise the
+  // active style tool remembers its own colour/width; select/watermark/magnifier have none.
+  const item = selectedAnnotationItem()
+  const style = item
+    ? { color: normalizeAnnotationColor(item.color), width: resolveAnnotationWidth(item.width) }
+    : currentToolStyle()
   return {
     tool: currentTool,
     canUndo: historyIndex > 0,
     canRedo: historyIndex < annotationHistory.length - 1,
-    hasSelection: !!selection && selection.w >= 2 && selection.h >= 2 && selectState !== 'auto'
+    hasSelection: !!selection && selection.w >= 2 && selection.h >= 2 && selectState !== 'auto',
+    color: normalizeAnnotationColor(style.color),
+    width: resolveAnnotationWidth(style.width),
+    styleEditable: toolbarStyleTool() !== ''
   }
 }
 let lastToolbarStateKey = ''
 function reportToolbarState(force = false) {
   if (typeof window.captureAPI?.reportToolbarState !== 'function') return
   const state = toolbarStateSnapshot()
-  const key = [state.tool, state.canUndo ? 1 : 0, state.canRedo ? 1 : 0, state.hasSelection ? 1 : 0].join('|')
+  const key = [state.tool, state.canUndo ? 1 : 0, state.canRedo ? 1 : 0, state.hasSelection ? 1 : 0,
+    state.color, state.width, state.styleEditable ? 1 : 0].join('|')
   if (!force && key === lastToolbarStateKey) return
   lastToolbarStateKey = key
   window.captureAPI.reportToolbarState(state)
@@ -5365,7 +5377,9 @@ function applyToolbarCommand(command) {
     reportToolbarState()
     return
   }
-  if (command.action === 'undo') undoAnnotations()
+  if (command.action === 'set-color') setAnnotationColor(command.color, true)
+  else if (command.action === 'set-width') setAnnotationWidth(command.width, true)
+  else if (command.action === 'undo') undoAnnotations()
   else if (command.action === 'redo') redoAnnotations()
   else if (command.action === 'copy') void performAction('copy')
   else if (command.action === 'pin') void performAction('pin')

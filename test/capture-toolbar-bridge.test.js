@@ -24,6 +24,13 @@ const {
 
 const root = path.join(__dirname, '..')
 
+// The full snapshot main normalises a renderer report into (round 28 added the style
+// fields; the older four remain the first four).
+const DEFAULT_TOOLBAR_STATE = {
+  tool: 'select', canUndo: false, canRedo: false, hasSelection: false,
+  color: '#ff3b30', width: 4, styleEditable: false
+}
+
 function createCommands(getCaptureDomain) {
   return createGuiCommands({
     app: { getVersion: () => '1.0.0', getPath: () => root },
@@ -73,20 +80,31 @@ test('capture.toolbar-action validates the action/tool and routes to the capture
   await assert.rejects(() => unavailable.invoke('capture.toolbar-action', { action: 'undo' }), /capture domain is unavailable/)
 })
 
-test('the toolbar vocabulary covers the twelve capture tools and seven actions', () => {
+test('the toolbar vocabulary covers the twelve capture tools and nine actions', () => {
   assert.deepEqual([...CAPTURE_TOOLBAR_TOOLS], [
     'select', 'rect', 'ellipse', 'arrow', 'line', 'pen',
     'highlight', 'blur', 'text', 'serial', 'watermark', 'magnifier'
   ])
-  assert.deepEqual([...CAPTURE_TOOLBAR_ACTIONS], ['select-tool', 'undo', 'redo', 'copy', 'pin', 'save', 'close'])
+  assert.deepEqual([...CAPTURE_TOOLBAR_ACTIONS], [
+    'select-tool', 'undo', 'redo', 'copy', 'pin', 'save', 'close', 'set-color', 'set-width'
+  ])
   assert.deepEqual(
     normalizeCaptureToolbarState({ tool: 'blur', canUndo: true, canRedo: true, hasSelection: false }),
-    { tool: 'blur', canUndo: true, canRedo: true, hasSelection: false }
+    { ...DEFAULT_TOOLBAR_STATE, tool: 'blur', canUndo: true, canRedo: true }
+  )
+  assert.deepEqual(
+    normalizeCaptureToolbarState({ tool: 'pen', color: '#1687FF', width: 8, styleEditable: true }),
+    { ...DEFAULT_TOOLBAR_STATE, tool: 'pen', color: '#1687ff', width: 8, styleEditable: true }
+  )
+  // Bad style values fall back to the capture defaults instead of the whole snapshot.
+  assert.deepEqual(
+    normalizeCaptureToolbarState({ tool: 'text', color: 'red', width: 12, styleEditable: 'yes' }),
+    { ...DEFAULT_TOOLBAR_STATE, tool: 'text' }
   )
   assert.equal(normalizeCaptureToolbarState({ tool: 'nope' }), null)
   assert.equal(normalizeCaptureToolbarState(null), null)
   assert.deepEqual(normalizeCaptureToolbarState({ tool: 'text' }), {
-    tool: 'text', canUndo: false, canRedo: false, hasSelection: false
+    ...DEFAULT_TOOLBAR_STATE, tool: 'text'
   })
 })
 
@@ -169,17 +187,26 @@ test('toolbarSnapshot is null without a capture and the controller stores render
   assert.equal(domain.toolbarSnapshot(), null)
 
   const win = await domain.createCaptureWindow({ mode: 'image', imageBuffer: Buffer.from([1]) })
-  assert.deepEqual(domain.toolbarSnapshot(), { tool: 'select', canUndo: false, canRedo: false, hasSelection: true })
+  assert.deepEqual(domain.toolbarSnapshot(), {
+    tool: 'select', canUndo: false, canRedo: false, hasSelection: true,
+    color: '#ff3b30', width: 4, styleEditable: false
+  })
 
   const controller = domain.createCaptureController()
   assert.equal(controller.toolbarState(
     { sender: win.webContents },
-    { tool: 'rect', canUndo: true, canRedo: true, hasSelection: false }
+    { tool: 'rect', canUndo: true, canRedo: true, hasSelection: false, color: '#1687FF', width: 8, styleEditable: true }
   ), true)
-  assert.deepEqual(domain.toolbarSnapshot(), { tool: 'rect', canUndo: true, canRedo: true, hasSelection: false })
+  assert.deepEqual(domain.toolbarSnapshot(), {
+    tool: 'rect', canUndo: true, canRedo: true, hasSelection: false,
+    color: '#1687ff', width: 8, styleEditable: true
+  })
 
   assert.equal(controller.toolbarState({ sender: win.webContents }, { tool: 'crayon' }), false)
-  assert.deepEqual(domain.toolbarSnapshot(), { tool: 'rect', canUndo: true, canRedo: true, hasSelection: false })
+  assert.deepEqual(domain.toolbarSnapshot(), {
+    tool: 'rect', canUndo: true, canRedo: true, hasSelection: false,
+    color: '#1687ff', width: 8, styleEditable: true
+  })
 
   win.close()
   assert.equal(domain.toolbarSnapshot(), null)
@@ -249,8 +276,12 @@ test('the capture-toolbar host polls capture.toolbar-state and honours pending l
   assert.match(auxiliary, /kind == "capture-toolbar" && self\.bridge\.online\(\)/)
   assert.match(auxiliary, /\.call\("capture\.toolbar-state"/)
   assert.match(auxiliary, /CaptureToolbarState::parse\(&value\)/)
-  assert.match(auxiliary, /adopt_polled\(next, pending_tool\)/)
-  assert.match(auxiliary, /CaptureToolbarAction::SelectTool\(tool\) => \{[\s\S]*?capture_toolbar_pending_tool = Some\(\(tool, Instant::now\(\)\)\)/)
+  assert.match(auxiliary, /adopt_polled\(next, pending\)/)
+  assert.match(auxiliary, /CaptureToolbarAction::SelectTool\(tool\) => \{[\s\S]*?pending\.tool = Some\(tool\)/)
+  assert.match(auxiliary, /CaptureToolbarAction::SetColor\(color\) => \{[\s\S]*?pending\.color = Some\(color\)/)
+  assert.match(auxiliary, /CaptureToolbarAction::SetWidth\(width\) => \{[\s\S]*?pending\.width = Some\(width\)/)
+  assert.match(auxiliary, /"action": "set-color",\n\s+"color": aux_capture_toolbar::annotation_color_hex\(color\)/)
+  assert.match(auxiliary, /\{ "action": "set-width", "width": width \}/)
   assert.match(auxiliary, /Reply::Ok\(value\) if value\.is_null\(\) => close = true/)
   const toolbar = readSource('native/gui/src/aux_capture_toolbar.rs')
   assert.match(toolbar, /pub fn adopt_polled\(/)

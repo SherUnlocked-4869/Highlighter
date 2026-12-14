@@ -11,7 +11,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const { t } = require('./i18n-bootstrap')
-const { CAPTURE_TOOLBAR_TOOLS, CAPTURE_TOOLBAR_ACTIONS } = require('../domains/capture')
+const { CAPTURE_TOOLBAR_TOOLS, CAPTURE_TOOLBAR_ACTIONS, CAPTURE_TOOLBAR_WIDTHS } = require('../domains/capture')
 
 function commandError(code, message) {
   const error = new Error(message || code)
@@ -971,7 +971,8 @@ function createGuiCommands({
 
     // Native capture toolbar (Rust `--window capture-toolbar`): polled state snapshot and
     // the button actions it forwards to the capture window. The action vocabulary is the
-    // one aux_capture_toolbar.rs emits; `select-tool` additionally carries a tool id.
+    // one aux_capture_toolbar.rs emits; `select-tool` carries a tool id, `set-color` a
+    // #rrggbb and `set-width` one of the three capture thickness presets.
     'capture.toolbar-state': () => {
       const domain = typeof getCaptureDomain === 'function' ? getCaptureDomain() : null
       if (!domain || typeof domain.toolbarSnapshot !== 'function') return null
@@ -986,6 +987,20 @@ function createGuiCommands({
       const action = text(params.action, 'action', 40)
       if (!CAPTURE_TOOLBAR_ACTIONS.includes(action)) {
         throw commandError('INVALID_ARGUMENT', `unknown capture toolbar action: ${action}`)
+      }
+      if (action === 'set-color') {
+        const color = text(params.color, 'color', 7).toLowerCase()
+        if (!/^#[0-9a-f]{6}$/.test(color)) {
+          throw commandError('INVALID_ARGUMENT', 'color must be a #rrggbb hex string')
+        }
+        return domain.applyToolbarAction({ action, color })
+      }
+      if (action === 'set-width') {
+        const width = nonNegativeInteger(params.width, 'width')
+        if (!CAPTURE_TOOLBAR_WIDTHS.includes(width)) {
+          throw commandError('INVALID_ARGUMENT', `width must be one of ${CAPTURE_TOOLBAR_WIDTHS.join(', ')}`)
+        }
+        return domain.applyToolbarAction({ action, width })
       }
       if (action !== 'select-tool') return domain.applyToolbarAction({ action })
       const tool = text(params.tool, 'tool', 40)
