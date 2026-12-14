@@ -398,3 +398,9 @@ delta so no pointer movement is lost.
   sets Queued and polls `record.editor-export-status` every 300ms until a terminal state.
 - smoke `--window record-editor ... --smoke` exit 0; fmt/clippy ok.
 - still no record-editor product entry takeover.
+## Full gates after the record-editor export bridge (2026-12-14, late 20)
+
+- `cargo test` (target2, RUST_TEST_THREADS=1) → **285 passed / 0 failed / 2 ignored**, 29 targets.
+- `npm test` → first run hit the known clipboard-lease flake (3898/3899); standalone passed and the
+  rerun was **3899 passed / 0 failed**. gui-* node tests 30 passed.
+- `npm run check`, `cargo fmt --check`, clippy → ok.
