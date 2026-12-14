@@ -92,6 +92,7 @@ test('recording hides the WebView control window and opens the native bar once p
   assert.equal(harness.native.payloads.length, 1)
   assert.equal(harness.native.payloads[0].mode, 'display')
   assert.equal(harness.native.payloads[0].microphone, false)
+  assert.equal(harness.native.payloads[0].systemAudio, true)
   assert.equal(control._recordNativeHidden, true)
   assert.equal(control._hidden, 1, 'the WebView control window is hidden')
 

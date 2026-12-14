@@ -238,3 +238,12 @@ delta so no pointer movement is lost.
 | `node --test test/long-capture-overlay-native.test.js` | 4 passed |
 | long-capture + image-split + record-native regression set | 51 passed |
 | `npm run check` | ok (main.js 1245 lines) |
+## Record control bar parity: mode label + system audio badge (2026-12-14 late 7)
+
+- `aux_record_control.rs`: `RecordControlPayload.system_audio` parsed from `systemAudio`; the top row
+  now shows the capture mode (全屏/区域/窗口) via `pick`, the button row shows a 系统音/System audio
+  badge when the take captures loopback audio.
+- record domain `syncNativeRecordControl` sends `systemAudio: control._recordCaptureConfig?.audio?.system === true`.
+- tests: `aux_record_control` 8 passed (adds the mode/system-audio kittest); takeover test asserts
+  the payload's `systemAudio`; screenshots refreshed; `npm run check` ok.
+- still WebView-only: error/save-progress text, countdown, audio preflight.

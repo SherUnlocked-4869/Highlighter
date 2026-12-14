@@ -326,5 +326,9 @@ fn an_overlay_state_snapshot_updates_editing_locked_axis_active_and_selection() 
     assert!(!state.editing);
     assert_eq!(state.locked_axis, None);
     assert!(!state.active);
-    assert_eq!(state.selection, ScreenRect::new(120.0, 140.0, 320.0, 220.0), "missing bounds keep the current selection");
+    assert_eq!(
+        state.selection,
+        ScreenRect::new(120.0, 140.0, 320.0, 220.0),
+        "missing bounds keep the current selection"
+    );
 }

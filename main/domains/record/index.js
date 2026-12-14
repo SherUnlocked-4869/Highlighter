@@ -1540,7 +1540,8 @@ function createRecordDomain(deps) {
       sessionId: control._recordSessionId || '',
       mode: RECORD_MODES.includes(control._recordMode) ? control._recordMode : DEFAULT_RECORD_MODE,
       title: '',
-      microphone: control._recordCaptureConfig?.audio?.microphone === true
+      microphone: control._recordCaptureConfig?.audio?.microphone === true,
+      systemAudio: control._recordCaptureConfig?.audio?.system === true
     }
     let opened = false
     try {

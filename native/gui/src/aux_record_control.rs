@@ -14,7 +14,7 @@ use egui::{
     StrokeKind, Ui, UiBuilder, Vec2,
 };
 
-use crate::i18n::{t, Language};
+use crate::i18n::{pick, t, Language};
 use crate::icons::IconCache;
 use crate::theme::{display_font, Palette};
 use crate::ui::widgets::{self, ButtonKind};
@@ -89,6 +89,8 @@ pub struct RecordControlPayload {
     pub title: String,
     /// Whether the take captures a microphone (the mute toggle is meaningful).
     pub microphone: bool,
+    /// Whether the take captures the system audio loopback.
+    pub system_audio: bool,
 }
 
 impl RecordControlPayload {
@@ -114,6 +116,10 @@ impl RecordControlPayload {
             title,
             microphone: json
                 .get("microphone")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            system_audio: json
+                .get("systemAudio")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
         }
@@ -287,6 +293,17 @@ pub fn render(
             )
             .selectable(false),
         );
+        let mode_label = match payload.mode.as_str() {
+            "region" => Some(pick(lang, "区域", "Region")),
+            "window" => Some(pick(lang, "窗口", "Window")),
+            "display" => Some(pick(lang, "全屏", "Display")),
+            _ => None,
+        };
+        if let Some(label) = mode_label {
+            ui.add(Label::new(
+                RichText::new(label).size(11.0).color(palette.muted),
+            ));
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if !payload.title.is_empty() {
                 ui.add(
@@ -363,6 +380,13 @@ pub fn render(
             if mute.clicked() && active {
                 action = RecordControlAction::SetMicrophoneMuted(!state.microphone_muted);
             }
+        }
+        if payload.system_audio {
+            ui.add(Label::new(
+                RichText::new(pick(lang, "系统音", "System audio"))
+                    .size(11.0)
+                    .color(palette.muted),
+            ));
         }
         let more = widgets::button(
             ui,

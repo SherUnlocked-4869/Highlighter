@@ -92,6 +92,7 @@ fn payload() -> RecordControlPayload {
         mode: "display".to_owned(),
         title: String::new(),
         microphone: true,
+        system_audio: true,
     }
 }
 
@@ -303,4 +304,26 @@ fn more_emits_show_more_for_the_webview_fallback() {
             .actions
             .contains(&RecordControlAction::ShowMore));
     }
+}
+
+#[test]
+fn the_bar_shows_the_capture_mode_and_the_system_audio_badge() {
+    let mut harness = build_harness(payload(), recording(), Mode::Light, Language::ZhCn);
+    harness.run();
+    assert!(harness.get_all_by_label("全屏").count() >= 1);
+    assert!(harness.get_all_by_label("系统音").count() >= 1);
+    assert!(harness.state().payload.mode == "display");
+
+    let mut region = payload();
+    region.mode = "region".to_owned();
+    region.system_audio = false;
+    let mut harness = build_harness(region, recording(), Mode::Light, Language::ZhCn);
+    harness.run();
+    assert!(harness.get_all_by_label("区域").count() >= 1);
+    assert_eq!(harness.query_all_by_label("系统音").count(), 0);
+
+    let parsed =
+        RecordControlPayload::parse(&serde_json::json!({ "systemAudio": true, "mode": "window" }));
+    assert!(parsed.system_audio);
+    assert_eq!(parsed.mode, "window");
 }

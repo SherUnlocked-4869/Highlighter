@@ -158,7 +158,7 @@ clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 以下窗口尚未迁移，原生入口启用时仍由 Electron 创建（不影响主窗与已迁移面板）：
 
 - 划词 action/结果窗：工具栏 AI 动作已切到原生 `--window action`，通过 `action.poll` 回放流式事件、`action.ask/stop` 跟进；置顶、打开设置与重试按钮尚未接宿主，SelectionWindowManager 仍负责回收/托盘；
-- 录制控制条：原生 `--window record-control` 渲染器（`aux_record_control.rs`）与接管已落地。native GUI host 启用时（打包默认；`guiHost.enabled()`），状态进入 recording/paused 会隐藏 WebView 控制窗（保留采集引擎与 `getDisplayMedia` 手势）、打开原生条（计时/暂停继续/完成/麦克风静音/更多）；finalizing 时关闭原生条并恢复 WebView；用户关闭原生条或点“更多”则该 take 余下时间交回 WebView（标注工具/音量/放弃本次/关闭等仍在 WebView 更多面板）。错误/保存进度、倒计时、音频预检、模式标签等仍只在 WebView 界面。录制编辑器仍是 WebView；
+- 录制控制条：原生 `--window record-control` 渲染器（`aux_record_control.rs`）与接管已落地。native GUI host 启用时（打包默认；`guiHost.enabled()`），状态进入 recording/paused 会隐藏 WebView 控制窗（保留采集引擎与 `getDisplayMedia` 手势）、打开原生条（计时/暂停继续/完成/麦克风静音/更多）；finalizing 时关闭原生条并恢复 WebView；用户关闭原生条或点“更多”则该 take 余下时间交回 WebView（标注工具/音量/放弃本次/关闭等仍在 WebView 更多面板）。原生条现在显示捕获模式（全屏/区域/窗口）与系统音徽标（payload.mode/systemAudio）；错误/保存进度、倒计时、音频预检仍只在 WebView 界面。录制编辑器仍是 WebView；
 - 贴图窗口的高级路径：静态贴图已走原生 `--window pin`（见 §4.1）。标注/文本层、OCR/翻译结果、实时窗口贴图、长截图贴图、崩溃恢复保留以及“导出当前视图/PDF”仍由 WebView pin 负责；这些入口在创建时自动保留 WebView 窗口，不会进入原生贴图；
 - 长截图选区覆盖层：已切原生。`--window long-capture-overlay`（`aux_long_capture.rs`）按 payload displayBounds/selectionBounds 覆盖显示器，轮询 `long-capture.overlay-state`（selectionBounds/editing/lockedAxis/active），editing 切换 MousePassthrough/Focus，拖完发 `long-capture.overlay-bounds`；long-capture 域在 native host enabled 时不再 load WebView overlay 页，改为打开原生 overlay（失败/禁用自动回退 WebView），`overlaySnapshot()`/`applyOverlayBounds()` 提供状态与共用 clamp。**长截图 controller（滚动/预览/拼接）仍是 WebView**。
 - 截图选择/标注工具栏；
