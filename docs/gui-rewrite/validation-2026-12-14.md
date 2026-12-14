@@ -302,3 +302,13 @@ delta so no pointer movement is lost.
 - tests: `cargo test --test aux_capture_toolbar` → 5 passed; fmt/clippy ok.
 - not wired: no `--window capture-toolbar` host branch, no bridge commands, no product entry; the
   selection frame, annotation canvas and compositor remain in `capture/capture.js`.
+## Capture toolbar host branch (2026-12-14 late 12)
+
+- `aux_capture_toolbar.rs`: `CaptureTool::parse` + `CaptureToolbarState::parse` (tool / canUndo /
+  canRedo / hasSelection).
+- `auxiliary.rs`: new `capture-toolbar` window kind (1260×150), payload → initial state, render the
+  toolbar, map actions to `capture.toolbar-action` bridge calls (select-tool / undo / redo / copy /
+  pin / save / close; not implemented in the main process yet) and close the window on Close.
+- smoke: `--window capture-toolbar --demo --smoke` → exit 0; `cargo test --test
+  aux_capture_toolbar` → 6 passed; fmt/clippy ok.
+- still WebView product entry: capture selection/annotation canvas remains capture.js.

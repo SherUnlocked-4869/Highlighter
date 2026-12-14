@@ -31,6 +31,23 @@ pub enum CaptureTool {
 }
 
 impl CaptureTool {
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "rect" => Self::Rect,
+            "ellipse" => Self::Ellipse,
+            "arrow" => Self::Arrow,
+            "line" => Self::Line,
+            "pen" => Self::Pen,
+            "highlight" => Self::Highlight,
+            "blur" => Self::Blur,
+            "text" => Self::Text,
+            "serial" => Self::Serial,
+            "watermark" => Self::Watermark,
+            "magnifier" => Self::Magnifier,
+            _ => Self::Select,
+        }
+    }
+
     pub fn all() -> [CaptureTool; 12] {
         [
             Self::Select,
@@ -100,6 +117,31 @@ impl Default for CaptureToolbarState {
             can_undo: false,
             can_redo: false,
             has_selection: true,
+        }
+    }
+}
+
+impl CaptureToolbarState {
+    /// Apply a `capture.toolbar-state` snapshot from the main process.
+    pub fn parse(json: &serde_json::Value) -> Self {
+        Self {
+            tool: json
+                .get("tool")
+                .and_then(serde_json::Value::as_str)
+                .map(CaptureTool::parse)
+                .unwrap_or_default(),
+            can_undo: json
+                .get("canUndo")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            can_redo: json
+                .get("canRedo")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            has_selection: json
+                .get("hasSelection")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
         }
     }
 }

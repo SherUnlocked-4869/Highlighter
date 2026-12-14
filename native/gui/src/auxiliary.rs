@@ -14,6 +14,9 @@ use egui::{
 };
 
 use crate::aux_action::{self, ActionCtx, ActionEvent, ActionIntent, ActionPayload, ActionState};
+use crate::aux_capture_toolbar::{
+    self, CaptureToolbarAction, CaptureToolbarCtx, CaptureToolbarState,
+};
 use crate::aux_document::{self, DocumentAction, DocumentCtx, DocumentPayload, DocumentState};
 use crate::aux_image_split::{
     self, ImageSplitAction, ImageSplitCtx, ImageSplitPayload, ImageSplitState, OcrBox,
@@ -106,6 +109,12 @@ pub fn run(options: Options) -> eframe::Result<()> {
             [820.0, 600.0],
             "Highlighter 录屏编辑器",
             "highlighter-record-editor",
+        ),
+        "capture-toolbar" => (
+            [1260.0, 150.0],
+            [1260.0, 150.0],
+            "Highlighter",
+            "highlighter-capture-toolbar",
         ),
         "long-capture-overlay" => {
             let width = long_overlay_payload.display_bounds.width.max(80.0);
@@ -270,6 +279,7 @@ struct AuxApp {
     long_overlay_editing_applied: bool,
     record_editor_payload: RecordEditorPayload,
     record_editor_state: RecordEditorState,
+    capture_toolbar_state: CaptureToolbarState,
     action_payload: ActionPayload,
     action_state: ActionState,
     action_cursor: u64,
@@ -389,6 +399,13 @@ impl AuxApp {
             .and_then(|text| RecordEditorPayload::from_json_text(&text).ok())
             .unwrap_or_default();
         let record_editor_state = RecordEditorState::new(&record_editor_payload);
+        let capture_toolbar_state = options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .map(|value| CaptureToolbarState::parse(&value))
+            .unwrap_or_default();
         let action_payload = options
             .payload
             .as_deref()
@@ -448,6 +465,7 @@ impl AuxApp {
             long_overlay_editing_applied: false,
             record_editor_payload,
             record_editor_state,
+            capture_toolbar_state,
             action_payload,
             action_state,
             action_cursor,
@@ -1353,6 +1371,45 @@ impl eframe::App for AuxApp {
                             }
                             ParagraphAction::Restore { id } => {
                                 call("restore", &id, serde_json::Value::Null)
+                            }
+                        }
+                    });
+            }
+            "capture-toolbar" => {
+                let toolbar_ctx = CaptureToolbarCtx {
+                    palette: &palette,
+                    lang: self.lang,
+                };
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(palette.bg))
+                    .show(ctx, |ui| {
+                        match aux_capture_toolbar::render(
+                            ui,
+                            &mut self.capture_toolbar_state,
+                            &toolbar_ctx,
+                        ) {
+                            CaptureToolbarAction::None => {}
+                            action => {
+                                let payload = match action {
+                                    CaptureToolbarAction::SelectTool(tool) => {
+                                        serde_json::json!({ "action": "select-tool", "tool": tool.id() })
+                                    }
+                                    CaptureToolbarAction::Undo => serde_json::json!({ "action": "undo" }),
+                                    CaptureToolbarAction::Redo => serde_json::json!({ "action": "redo" }),
+                                    CaptureToolbarAction::Copy => serde_json::json!({ "action": "copy" }),
+                                    CaptureToolbarAction::Pin => serde_json::json!({ "action": "pin" }),
+                                    CaptureToolbarAction::Save => serde_json::json!({ "action": "save" }),
+                                    CaptureToolbarAction::Close => serde_json::json!({ "action": "close" }),
+                                    CaptureToolbarAction::None => serde_json::Value::Null,
+                                };
+                                if payload.is_null() {
+                                    close = true;
+                                } else {
+                                    if action == CaptureToolbarAction::Close {
+                                        close = true;
+                                    }
+                                    self.bridge.call("capture.toolbar-action", payload);
+                                }
                             }
                         }
                     });

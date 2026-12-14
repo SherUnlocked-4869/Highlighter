@@ -229,3 +229,23 @@ fn english_locale_uses_the_capture_toolbar_strings() {
         "capture.toolbar.magnifier"
     );
 }
+
+#[test]
+fn state_parse_reads_tool_undo_and_selection_flags() {
+    let state = CaptureToolbarState::parse(&serde_json::json!({
+        "tool": "arrow",
+        "canUndo": true,
+        "canRedo": true,
+        "hasSelection": false
+    }));
+    assert_eq!(state.tool, CaptureTool::Arrow);
+    assert!(state.can_undo);
+    assert!(state.can_redo);
+    assert!(!state.has_selection);
+    let empty = CaptureToolbarState::parse(&serde_json::json!({}));
+    assert_eq!(empty.tool, CaptureTool::Select);
+    assert!(!empty.can_undo);
+    assert!(empty.has_selection);
+    assert_eq!(CaptureTool::parse("BLUR"), CaptureTool::Blur);
+    assert_eq!(CaptureTool::parse("nope"), CaptureTool::Select);
+}
