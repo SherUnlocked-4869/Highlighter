@@ -163,7 +163,7 @@ test('a plain pin opens the native window with the full initial payload', () => 
   assert.equal(payload.imageBase64, IMAGE.toString('base64'))
   assert.equal(payload.width, 100)
   assert.equal(payload.height, 50)
-  assert.equal(payload.annotate, false, 'annotation is a WebView feature for now')
+  assert.equal(payload.annotate, true, 'a plain bitmap pin offers the annotate entry')
   assert.equal(payload.windowX, 0)
   assert.equal(payload.windowY, 0)
   assert.equal(payload.windowWidth, 100)

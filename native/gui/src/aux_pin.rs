@@ -107,7 +107,8 @@ pub struct PinPayload {
     /// `capture`, `file`, `clipboard` (normalised to lowercase) or empty.
     pub source: String,
     /// Whether the host offers the annotation entry. The native product entry
-    /// passes `false`: annotation still runs in the WebView capture editor.
+    /// passes `true` for annotatable pins: the host answers `pin.action annotate`
+    /// by reopening the capture editor on the pin's pixels.
     pub annotate: bool,
 }
 

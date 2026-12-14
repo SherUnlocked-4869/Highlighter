@@ -985,6 +985,18 @@ function createPinDomain(deps) {
       // asynchronously: drop the stale payload instead of writing into a
       // released window or replacing a newer image.
       if (win.isDestroyed() || !win._pinData || win._pinData.imageId !== imageId) return false
+      if (win._nativePin) {
+        // A native pin has no WebView to receive pin:init/pin:update. Push the same
+        // picture as a pin-session `image` command (the live-frame path) instead.
+        // No generation/sequence: this is not a live frame, so aux_pin must not
+        // answer with `frame-shown` (there is no in-flight live frame to release).
+        return nativePinCommand(win, {
+          type: 'image',
+          imageBase64: bytes.toString('base64'),
+          width: win._pinData.pixelWidth,
+          height: win._pinData.pixelHeight
+        })
+      }
       // Read the presentation at send time: zoom/opacity can change while the
       // read is queued, and an older copy would rewind the renderer.
       // U02 / DEV-01: the editable snapshot (base PNG + document) stays in the main
@@ -1828,6 +1840,11 @@ function createPinDomain(deps) {
     const data = win._pinData
     const bounds = readPinBounds(win)
     if (!bounds) return false
+    // The native toolbar's annotate entry. Long captures, editable snapshots and
+    // OCR text layers stay WebView-only (the eligibility gate above already keeps
+    // them off this host); a native live pin is eligible because the annotate
+    // action freezes its live session first, like the WebView context menu does.
+    const annotate = !data.longCapture && !data.pinEditable && !data.textAnnotations
     const payload = {
       pinId,
       imageBase64: image.bytes.toString('base64'),
@@ -1843,7 +1860,7 @@ function createPinDomain(deps) {
       windowY: bounds.y,
       windowWidth: bounds.width,
       windowHeight: bounds.height,
-      annotate: false
+      annotate
     }
     let registered = false
     try {
@@ -1892,6 +1909,26 @@ function createPinDomain(deps) {
         if (!session) return null
         const generation = Number.isInteger(params.generation) ? params.generation : session.generation
         return { ok: live.command(win, { action: 'shown', generation, sequence: params.sequence }) }
+      }
+      case 'annotate': {
+        // The native toolbar's annotate entry takes the same route as the WebView
+        // context menu's re-annotate item: a live pin is frozen to its last frame
+        // first (and stays live when the freeze is refused), then the capture
+        // editor opens on the pin's stored pixels.
+        if (win._pinAnnotating) return { ok: false }
+        win._pinAnnotating = true
+        return (async () => {
+          try {
+            if (live.get(win) && !await freezeLivePin(win)) return { ok: false }
+            if (win.isDestroyed() || !win._pinData) return { ok: false }
+            return { ok: !!(await startPinReannotation(win, {})) }
+          } catch (error) {
+            log('Reannotate pin failed:', error.message)
+            return { ok: false }
+          } finally {
+            win._pinAnnotating = false
+          }
+        })()
       }
       case 'close':
         win.close()
@@ -3600,6 +3637,10 @@ function createPinDomain(deps) {
     // Feature 4: a new image generation starts from its own digest sidecar.
     win._pinData.textAnnotations = win._skipHistory || win._pinData.meta?.skipHistory === true
       ? null : resolveInitialTextAnnotations(win._pinData.imageDigest, options.textAnnotations)
+    // A native pin has no renderer to re-read the presentation from pin:update:
+    // resend the display state the update changed (zoom resets to 1, bounds) and
+    // push the new picture through the pin-session image command (sendPinImage).
+    if (win._nativePin) pushNativePinState(win)
     // The read is asynchronous now; the renderer applies whichever payload it
     // receives and ignores one for an image it already replaced.
     void sendPinImage(win, 'pin:update')

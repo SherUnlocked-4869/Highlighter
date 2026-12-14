@@ -1718,7 +1718,18 @@ impl eframe::App for AuxApp {
                                     );
                                 }
                             }
-                            PinAction::StartAnnotation | PinAction::None => {}
+                            PinAction::StartAnnotation => {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({
+                                            "pinId": pin_id,
+                                            "action": "annotate"
+                                        }),
+                                    );
+                                }
+                            }
+                            PinAction::None => {}
                         }
                     });
             }

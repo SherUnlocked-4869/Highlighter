@@ -1038,6 +1038,31 @@ fn a_frame_without_dimensions_uses_the_png_itself() {
 }
 
 #[test]
+fn a_static_image_command_is_applied_without_a_live_acknowledgement() {
+    let mut payload = base_payload();
+    let mut state = PinState::new(&payload);
+    state.set_zoom(1.5);
+    state.set_rotation(90);
+    let next = tiny_png();
+    let command = serde_json::json!({
+        "type": "image",
+        "imageBase64": base64(&next),
+        "width": 8,
+        "height": 6
+    });
+    let ack = apply_image_command(&mut payload, &mut state, &command).expect("decoded image");
+    assert_eq!(
+        (ack.generation, ack.sequence),
+        (None, None),
+        "a re-annotation image is not a live frame and must not be acknowledged as one"
+    );
+    assert_eq!((state.width(), state.height()), (8, 6));
+    assert!(approx(state.zoom(), 1.5), "the view state survives the image swap");
+    assert_eq!(state.rotation(), 90);
+    assert_eq!(state.source(), "capture");
+}
+
+#[test]
 fn a_duplicate_frame_is_still_acknowledged() {
     let mut payload = base_payload();
     let mut state = PinState::new(&payload);
