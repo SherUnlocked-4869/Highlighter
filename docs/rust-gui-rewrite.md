@@ -1,315 +1,258 @@
 # Highlighter 主窗 Rust + egui 迁移
 
-本文档记录把 Electron 主设置窗口（`config/config.html`）逐页迁移到 Rust + eframe/egui 原生 GUI 的目标、边界、架构与验收方式。当前工作分支为 `rust/gui-main-window`，新 crate 位于 `native/gui`。
+本文档记录把 Electron 主设置窗口（`config/config.html`）迁移到 Rust + eframe/egui 原生 GUI 的目标、架构、逐页状态与验收方式。工作分支为 `rust/gui-main-window`，crate 位于 `native/gui`。
 
-## 1. 背景与目标
+> 当前状态（2026-12-14）：主窗口 15 个路由全部由原生 egui 渲染；设置、历史、用量、剪贴板、模型、更新、数据目录等写操作经本地认证桥回到 Electron 主进程（唯一写入者）；打包版默认由 Rust 主窗接管入口，可用设置/环境变量回滚。剪贴板面板与本地搜索已迁为原生窗口；识别/段落审阅/录制工作台与编辑器/贴图/长截图/图片拆分/截图标注工具栏仍由 WebView 渲染，属于本分支剩余工作。
 
-Electron 主设置窗口由 WebView 渲染，页面数量多、交互密集。迁移不追求一次性替换整个应用，而是保留现有信息架构与布局尺度，用原生窗口逐页接管渲染，先完成“只读预览”里程碑：
+## 1. 目标与边界
 
-- **渲染层替换**：用 eframe/egui 0.32.3 绘制主窗口，不再加载 WebView。
-- **布局守恒**：侧栏、标题栏、状态栏、内容列、导航行、表单行、默认/最小窗口尺寸必须与现有页面一致，导航顺序与分组不得重排。
-- **视觉参考 Arke**：只借用暖纸面、橙色强调、圆角卡片和柔和阴影的材质语言；Arke 不是布局或功能规范。
-- **数据复用**：直接读取 Electron 写入的 `config/`、`usage/`、`clipboard/` 数据，不复制业务逻辑。
-- **可独立验收**：每个页面有渲染/交互测试与截图，整体保持可编译、可运行。
-
-本阶段**不修改**现有 WebView 页面、Electron 主进程、preload 或 IPC 行为；Rust GUI 是独立的、手动启动的预览入口。
+- **渲染层替换**：主设置窗口与已迁移的辅助窗口用 eframe/egui 0.32.3 绘制，不加载 WebView。
+- **布局守恒**：224px 侧栏、76px 品牌区、48px 标题栏、34px 状态栏、980px 内容列、24px padding、40px 导航行、48px 表单行、1120×760 默认 / 880×620 最小窗口不得改动。
+- **视觉参考 Arke**：只借用暖纸面、橙色强调、圆角卡片和柔和阴影；Arke 不是布局规范。
+- **单一写入者**：Electron 主进程继续拥有 `config.json`、`history.json`、`usage.db`、`clipboard.sqlite3`、录制数据库与数据根迁移；原生侧只通过桥发起命令，不直接写用户数据。
+- **可回滚**：原生入口是打包默认值，但保留环境变量与设置开关；任何一步失败都能回到 WebView 主窗。
 
 ## 2. 布局守恒表
 
-下表是迁移的硬约束。WebView 数值来自当前分支的 CSS 与主窗口创建代码；原生实现集中在 `native/gui/src/theme.rs` 的常量与 `src/ui/` 的布局代码中。
-
 | 项目 | 数值 | WebView 来源 | 原生实现 |
 | --- | --- | --- | --- |
-| 侧栏宽度 | 224px | `config/config.css:36` `.sidebar{width:224px}` | `SIDEBAR_WIDTH`；`shell.rs` 用 `SidePanel::exact_width(224)` |
-| 品牌区高度 | 76px | `config/config.css:37` `.brand{height:76px}` | `BRAND_HEIGHT`；侧栏顶部可拖拽品牌块 |
-| 标题栏高度 | 48px | `config/config.css:50` `.titlebar{height:48px}` | `TITLEBAR_HEIGHT`；顶部 `TopBottomPanel` |
-| 状态栏高度 | 34px | `config/config.css:63` `.status-rail{height:34px}` | `STATUS_RAIL_HEIGHT`；仅首页/截图与录制/AI 与模型显示（与 `routes/shared.js` 的 showOn 一致） |
-| 内容列最大宽度 | 980px | `config/config.css:57` `.page{max-width:980px}` | `CONTENT_MAX_WIDTH`；`widgets::page_shell` 居中 |
-| 内容 padding | 24px | `config/config.css:56` `#view{padding:24px}` | `CONTENT_PADDING`；内容区左右留白 |
-| 导航行高 | 40px | `config/config.css:13` `--nav-row-size:40px` | `NAV_ROW_HEIGHT`；`shell.rs` 的 `nav_item` |
-| 表单行高 | 48px | `config/config.css:13` `--form-row-size:48px` | `FORM_ROW_HEIGHT`；`widgets::form_row`（带说明时 58px） |
-| 操作控件最小高 | 30px | `config/config.css:13` `--action-min-size:30px` | `ACTION_MIN_HEIGHT`；按钮/键帽/标签页 |
-| 默认窗口 | 1120×760 | `main.js:874-875` | `DEFAULT_WINDOW_WIDTH/HEIGHT`；`cli::Options::window_size` |
-| 最小窗口 | 880×620 | `main.js:876-877` | `MIN_WINDOW_WIDTH/HEIGHT`；`main.rs` `with_min_inner_size` |
-| 卡片圆角基准 | 13px | `shared/tokens.css:93` `--radius:13px` | `Settings::radius()` 默认 13；`Palette` 派生圆角 |
+| 侧栏宽度 | 224px | `config/config.css:36` | `SIDEBAR_WIDTH`；`shell.rs` `SidePanel::exact_width(224)` |
+| 品牌区高度 | 76px | `config/config.css:37` | `BRAND_HEIGHT` |
+| 标题栏高度 | 48px | `config/config.css:50` | `TITLEBAR_HEIGHT` |
+| 状态栏高度 | 34px | `config/config.css:63` | `STATUS_RAIL_HEIGHT`；仅首页/功能设置/模型显示 |
+| 内容列最大宽度 | 980px | `config/config.css:57` | `CONTENT_MAX_WIDTH` |
+| 内容 padding | 24px | `config/config.css:56` | `CONTENT_PADDING` |
+| 导航行高 | 40px | `config/config.css:13` | `NAV_ROW_HEIGHT` |
+| 表单行高 | 48px | `config/config.css:13` | `FORM_ROW_HEIGHT`（带说明 58px） |
+| 操作控件最小高 | 30px | `config/config.css:13` | `ACTION_MIN_HEIGHT` |
+| 默认窗口 | 1120×760 | `main.js:874-875` | `DEFAULT_WINDOW_*` / `cli::Options::window_size` |
+| 最小窗口 | 880×620 | `main.js:876-877` | `with_min_inner_size` |
+| 卡片圆角基准 | 13px | `shared/tokens.css:93` | `Settings::radius()`，范围 6–16 |
 
-补充约定：
-
-- **导航不重排**：分组与顺序以 `config/config.html` 为准，`src/ui/route.rs` 的 `NAV_GROUPS` 与之对应；关于固定在侧栏底部。
-- **状态栏随页面显隐**：WebView 只在首页、截图与录制、AI 与模型显示状态栏（`config/routes/shared.js:134` 的 `showOn`），原生 `Route::shows_status_rail` 保持同一集合。
-- **圆角是派生值**：WebView 的 `--radius-sm = radius - 3`、`--radius-lg = radius + 5`（`shared/tokens.css:222-223`）；原生 `Palette` 使用 `radius_sm = radius - 3`、`radius_lg = radius + 5`，默认 13 / 10 / 18，与 WebView 一致。
-- **不逐像素复刻 Arke**：Arke 仅作为材质、色彩与层级参考；布局尺度、文案和交互仍以现有 WebView 页面为准。
+导航顺序与分组以 `config/config.html` 为准，`src/ui/route.rs` 的 `NAV_GROUPS` 与之对应；关于固定在侧栏底部。状态栏显示集合与 `config/routes/shared.js` 的 `showOn` 一致。
 
 ## 3. 架构
 
-### 3.1 入口与生命周期
+### 3.1 进程与生命周期
 
-`src/main.rs`：
+```text
+Highlighter.exe (Electron)
+├─ 主进程：唯一写入者、托盘、采集/录制/OCR/Everything/剪贴板 sidecar
+├─ 本地桥：127.0.0.1:<ephemeral> + 32-byte token + gui-bridge.json
+├─ 主窗：HighlighterGui.exe（Rust/egui，隐藏到托盘，可被桥唤醒）
+└─ 辅助窗：HighlighterGui.exe --window clipboard|search|...（每个窗口一个进程）
+```
 
-1. `Options::parse` 解析命令行；`--help` 打印帮助并以 0 退出，未知参数打印错误并以退出码 2 退出。
-2. `Workspace::load(&options)` 加载只读数据（`--demo` 时使用确定性演示数据）。
-3. 构造 `egui::ViewportBuilder`：标题 `Highlighter`、无系统装饰（`with_decorations(false)`）、初始尺寸 `--size`/默认 1120×760、最小 880×620、可缩放。
-4. `eframe::run_native` 创建 `AppState`。
+- `main.js` 的 `createMainWindow(route)` 在原生入口启用时调用 `guiHost.open(route)`，不再创建 WebView 主窗；返回值保持 `BrowserWindow|null` 兼容旧调用点。
+- `guiHost` 负责启动、复用、唤醒、隐藏与退出 Rust 进程；退出时先广播 `window.quit`，再 `kill` 兜底，并清理辅助窗进程。
+- Rust 侧 `--hide-on-close` 让关闭按钮隐藏到托盘；`window.open`/`window.focus`/`window.hide`/`window.quit` 由桥事件驱动。
+- `--parent-pid` 监视 Electron 进程；父进程消失时原生窗口退出，避免孤儿进程。
 
-`src/app.rs` 的 `AppState` 持有：`Workspace`、`Options`、当前 `Route`、语言、主题模式、`Theme`、强调色、圆角、图标/图片缓存、各页面的本地状态，以及 toast 与预览浮层状态。`AppState::new` 在首帧前安装字体，并从设置与命令行解析主题、语言、强调色、圆角和启动页面。
+### 3.2 本地桥协议
 
-`eframe::App::update` 每帧：重新解析系统主题（`auto` 模式）、应用 `Theme`、调用 `shell::render`、处理 toast 过期与重绘请求。
+`main/services/gui-bridge.js`：
 
-### 3.2 窗口外壳
+- HTTP 仅绑定 `127.0.0.1`，端口 0（临时端口）；
+- `Authorization: Bearer <token>`，token 每次进程启动随机生成，常量时间比较；
+- 请求体上限 2 MiB，方法表显式，未知方法返回 `BRIDGE_UNKNOWN_METHOD`；
+- 响应：`{"ok":true,"result":...}` 或 `{"ok":false,"error":{"code","message"}}`；
+- `GET /events?after=N` 返回主进程推送（窗口打开/聚焦/隐藏/退出、后续数据事件）；
+- locator `gui-bridge.json` 写入 Electron userData，并在启动 Rust 时用 `--bridge <path>` 显式传入；Rust 也支持 `HIGHLIGHTER_GUI_BRIDGE` 与 `%APPDATA%` 默认发现；
+- 无桥/桥不可达时 Rust 进入只读模式：页面可看、可本地预览主题，但写操作返回错误提示，绝不落盘。
 
-`src/ui/shell.rs` 的 `render` 按顺序搭建窗口：
+命令路由在 `main/services/gui-commands.js`，覆盖：
 
-1. 绘制四段背景渐变（暖纸面材质）；
-2. 左侧 `SidePanel`（224px）：品牌块、搜索框、分组导航、底部“关于”；
-3. 顶部 `TopBottomPanel`（48px）：页面标题、拖拽区、双击最大化、最小化/关闭按钮；
-4. 可选状态栏 `TopBottomPanel`（34px）：OCR 引擎、模型、快捷键配置数、本地搜索状态；
-5. `CentralPanel`：`widgets::page_shell` 把内容限制在 980px、左右 24px padding，再按 `Route` 分发页面；
-6. 全屏图片预览浮层与底部 toast 浮层。
-
-拖拽使用 `ViewportCommand::StartDrag`，窗口按钮使用 `ViewportCommand::Minimized/Close/Maximized`。预览支持 Esc 或点击空白关闭；toast 2.8 秒后自动消失。
-
-`src/windows.rs` 在真实窗口上补齐 winit 无边框窗口缺失的 Windows 11 外观：通过 `DwmSetWindowAttribute` 设置 `DWMWA_WINDOW_CORNER_PREFERENCE`（圆角）与 `DWMWA_USE_IMMERSIVE_DARK_MODE`（暗色边框），主题切换时同步更新；kittest 无窗口渲染拿不到 HWND，会安全跳过。
-
-### 3.3 页面契约：PageCtx 与 AppAction
-
-页面不直接修改 `AppState`。`shell.rs` 为每次绘制构造 `PageCtx`，字段包括：
-
-| 字段 | 用途 |
+| 域 | 命令 |
 | --- | --- |
-| `palette` | 当前亮/暗主题的完整颜色表，页面不得硬编码颜色。 |
-| `lang` | 当前界面语言。 |
-| `theme_mode` / `radius` | 当前主题模式与圆角，供控件回显。 |
-| `icons` | 图标纹理缓存，页面共享。 |
-| `images` | 缩略图/预览纹理缓存。 |
-| `actions` | 本次绘制产生的 `AppAction`，绘制结束后统一执行。 |
+| 设置/模型/AI | `settings.get/update/reset`、`models.test`、`ai.complete`、`ai.translate` |
+| 历史 | `history.list/sources/stats/delete/delete-many/clear/cleanup/export/export-pdf/copy/copy-path/reveal/open-folder/tags/ocr-state/index-ocr` |
+| 用量 | `usage.status/refresh/clear/export/import` |
+| 剪贴板 | `status/list/detail/thumbnail/copy/paste/set-pinned/delete/set-paused/clear/copy-text/open-panel/close` |
+| 应用/数据 | `app.info/open-external/open-data-directory/open-save-directory/open-log-directory/choose-directory/execute-function`、`data-root.get/open/change/backup-*` |
+| 更新/设备/搜索/OCR/录制 | `update.*`、`device-battery.snapshot/refresh`、`search.status/query/open-path/reveal-path/copy-path`、`ocr.status`、`record.workbench-*`、`record.project-list/open/rename/delete/reveal/salvage` |
+| 刷新 | `workspace.revision`（config/history/usage/clipboard 的 size+mtime 签名） |
 
-页面把副作用追加到 `actions`，由 `AppState::apply_action` 统一消费，避免在面板借用期间修改窗口状态：
+Rust 客户端 `src/bridge.rs` 用 `std::net::TcpStream` 手写 HTTP/1.1，不引入 HTTP 依赖；请求在线程池外按需起线程，结果通过 `take(id)` 取回；后台 1.5s 轮询 `/events` 与 `workspace.revision`，并用 `Context::request_repaint` 唤醒隐藏窗口。数据变化时 `AppState::reload_workspace` 重读文件，因此在截图/删除/设置修改后无需重启。
+
+### 3.3 页面契约
+
+`shell.rs` 为每帧构造 `PageCtx`：`palette/lang/theme_mode/radius/icons/images/bridge/actions`。页面把副作用追加到 `actions`，绘制结束后统一执行：
 
 | `AppAction` | 行为 |
 | --- | --- |
-| `Toast(String)` | 显示底部提示，用于“尚未写回”等反馈。 |
-| `Navigate(Route)` | 切换页面并清空侧栏搜索。 |
-| `Preview(String)` | 打开全屏图片预览。 |
-| `SetThemeMode(ThemeMode)` | 切换亮/暗/跟随系统并重建主题。 |
-| `SetLanguage(Language)` | 切换界面语言（仅进程内，暂不写回）。 |
-| `SetRadius(f32)` | 圆角限制在 6–16 并重建主题。 |
-| `SetAccent(String)` | 解析 `#rgb`/`#rrggbb`/`#rrggbbaa`，重建主题。 |
+| `Toast` | 底部提示 |
+| `Navigate` | 切页并清空侧栏搜索 |
+| `Preview` | 全屏图片预览 |
+| `SetThemeMode/SetLanguage/SetRadius/SetAccent` | 即时应用并去抖保存到 `config.json` |
+| `SaveSettings(Value)` | 合并进 250ms 去抖的 `settings.update`，由桥写回 |
 
-页面本地状态（筛选、分页、开关、输入框等）由各自的 `*State` 持有，例如 `HistoryState`、`UsageState`、`SettingsState`、`ClipboardState`。这样页面重绘不依赖全局可变状态，也方便用 kittest 单独驱动。
+`AppState` 持有 `Workspace`（只读数据）、`Bridge`、主题/语言/窗口状态与 15 个页面的 `*State`。设置写入失败会 toast 错误，页面草稿保留；成功由 revision 轮询触发数据重载。
 
-### 3.4 主题与视觉
+### 3.4 数据层与只读边界
 
-`src/theme.rs` 同时承载布局常量与设计系统：
-
-- `Palette` 为亮/暗两套完整颜色（背景、侧栏、标题栏、状态栏、表面阶梯、发丝线、正文/次级文字、强调色、成功/警告/危险、阴影）；页面只通过 `PageCtx.palette` 取色，不硬编码颜色。
-- 默认强调色为 `#c2410c`（暖橙），可在设置页修改；`ensure_contrast` 会把用作文字的强调色向黑/白混合，直到对比度达到 4.5:1，避免用户选浅色后不可读。
-- 圆角由 `Settings::radius()` 提供（默认 13，范围限定 6–16），`Palette` 派生 `radius_sm`/`radius_lg`。
-- 卡片使用 1px 发丝线 + 柔和阴影 + 暖白表面，强调色只用于选中态、主按钮和少量状态点；这是 Arke 参考在原生侧的实现方式。
-- egui 没有 CSS `backdrop-filter`，玻璃/模糊效果改为绘制背景渐变与半透明表面近似；不承诺与 WebView 逐像素一致。
-
-### 3.5 数据层
-
-`src/data/mod.rs` 的 `Workspace` 在启动时一次性加载：
+`src/data/mod.rs` 读取：
 
 ```text
-config/config.json          -> data::settings::Settings
-config/history.json         -> Vec<data::history::HistoryEntry> + 缩略图路径
-usage/usage.db              -> data::usage::UsageSummary（SQLite 只读）
-clipboard/clipboard.sqlite3 -> Vec<data::clipboard::ClipboardEntry> + ClipboardStats
+config/config.json          -> Settings
+config/history.json         -> Vec<HistoryEntry>
+usage/usage.db              -> UsageSummary（SQLite 只读）
+clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 ```
 
-数据根发现顺序：`--data-root` → `HIGHLIGHTER_DATA_ROOT` → `%APPDATA%` 下 locator 文件（`highlighter-snowshot`/`Highlighter`/`highlighter` 的 `Highlighter.location.json#dataRoot`）→ `%APPDATA%` 下已有 `config/config.json`（或旧版根目录 `config.json`）的目录 → 默认设置 + 演示数据。
+数据根发现顺序：`--data-root` → `HIGHLIGHTER_DATA_ROOT` → `%APPDATA%` locator → 已有 `config/config.json` 的目录 → 默认设置 + 演示数据。SQLite 以只读打开，WAL 回退时立即 `PRAGMA query_only=ON`。写操作只经桥回主进程；`--demo` 不读取任何用户数据。
 
-容错策略：单个文件缺失、JSON 损坏或数据库表不存在时，记录到 `Workspace.warnings` 并回退为空数据/默认值，窗口仍然打开。`--demo` 完全绕过用户数据，使用固定的历史、用量、剪贴板与设置样例。
+`Settings` 已覆盖主窗所有页面读取的字段：外观、语言、剪贴板、截图（含水印/注解/历史修订）、OCR、录制、搜索分类、AI/提供方/分配、代理、划词工具栏、插件、固定内容、贴图、系统（含 `nativeGuiMain` 回滚开关）。
 
-**只读边界**：`Workspace::load_root` 把 `readonly` 恒设为 `true`；用量/剪贴板数据库优先以 `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX` 打开，WAL 数据库只读打开失败时回退到普通连接并立即执行 `PRAGMA query_only=ON`，整个 crate 没有任何写 SQL 或文件写入路径。数据在启动时加载一次，不监听文件变化；Electron 侧更新数据后需要重启 GUI 才能看到。
+### 3.5 Locale、图标、字体
 
-### 3.6 Locale 导出
+- `shared/locales/*.js` 经 `npm run gui:locales` 导出为 `assets/locales.json`，编译进二进制；`i18n::t/pick/pick3` 解析，缺失回退 key。
+- SVG 图标复用仓库现有资源，由 `resvg`/`tiny-skia` 栅格化为 64px alpha 掩码再 tint；纹理缓存。
+- 字体从 Windows 字体目录读取（Segoe UI / Semibold / 微软雅黑 / Cascadia Mono），`HIGHLIGHTER_GUI_FONT_DIR` 可覆盖；缺失时回退 egui 默认字体。
 
-WebView 的文案在 `shared/locales/*.js`，以 `globalThis.__LOCALES` 注册。原生侧不复制文案，而是：
+### 3.6 入口、打包与回滚
 
-```text
-shared/locales/*.js --(scripts/export-gui-locales.js)--> native/gui/assets/locales.json
-                                                        --(include_str!)--> 编译进二进制
-```
-
-`npm run gui:locales` 生成 `zh-CN`、`zh-TW`、`en-US` 三张表（键排序、只保留字符串）。`src/i18n.rs` 提供：
-
-- `t(lang, key)`：按 key 取表，缺失时回退到 key 本身；
-- `pick(lang, zh_cn, en_us)`：页面内联的中英双语；繁体中文目前回退简体；
-- `pick3(lang, zh_cn, zh_tw, en_us)`：需要独立繁体文案时使用；
-- `format_configured` / `format_count`：替换 `{configured}`、`{total}`、`{count}` 占位符。
-
-### 3.7 图标与图片
-
-`src/icons.rs` 直接复用仓库 SVG（`config/icons/*.svg`、`capture/icons/*.svg` 与 `native/gui/assets/icons/` 少量新增），用 `resvg::usvg` 解析、`tiny-skia` 栅格化为 64×64 白色 alpha 掩码，再通过 egui tint 着色；纹理按图标缓存。这样原生导航与 WebView 使用同一套图标语义，不需要维护第二套资源。
-
-`src/ui/images.rs` 负责截图缩略图和预览：从磁盘读取 PNG/JPEG/WebP/GIF，`image::thumbnail` 限制最大边（列表 480px，预览 1600px），纹理按路径与尺寸缓存；失败路径会被记住，避免每帧重复读盘。
-
-### 3.8 字体
-
-不随包分发字体，从 Windows 字体目录加载：Segoe UI（`segoeui.ttf`/`SegUIVar.ttf`）、Semibold（`seguisb.ttf`/`segoeuib.ttf`）、微软雅黑（`msyh.ttc`/`msyhbd.ttc`）、Cascadia Mono（回退 Consolas）。`HIGHLIGHTER_GUI_FONT_DIR` 可覆盖字体目录。缺失字体时回退 egui 默认字体，程序仍可启动，但中文可能显示为 tofu。
+- **打包默认**：`package.json` 的 `extraResources` 携带 `native/gui/HighlighterGui.exe`；`prebuild:win` 与 `prebuild:win:portable` 先执行 `npm run build:gui`。
+- **开发默认 WebView**：`HIGHLIGHTER_GUI_MAIN=1` 才在 `npm start` 中启用原生主窗，避免现有 runtime probe/E2E 被改变。
+- **回滚开关**：`HIGHLIGHTER_GUI_MAIN=0|false|off` 或设置 `system.nativeGuiMain=false`（系统设置页提供开关，重启生效）。exe 缺失/桥启动失败时 `guiHost.enabled()` 为 false，自动回到 WebView 主窗。
+- **托盘/快捷键**：托盘“显示主窗”、`showOrHideMainWindow`、`openCaptureHistory`、`translation`、`chat`、`openRecording` 等继续调用 `createMainWindow`，在原生模式下路由到 Rust；游戏模式/语言/主题广播保持原逻辑。
 
 ## 4. 页面状态
 
-导航分组与 `config/config.html` 一致；`--route` 使用下表的 key。
+`--route` 取值与导航 key 一致；15/15 已移植。
 
 | 分组 | 页面 | key | 状态 |
 | --- | --- | --- | --- |
 | — | 首页 / 快捷功能 | `home` | 已移植 |
-| 工具箱 | 翻译 | `translation` | 占位 |
-| 工具箱 | 对话 | `chat` | 占位 |
-| 工具箱 | 截图历史 | `history` | 已移植 |
-| 工具箱 | 录制 | `recording` | 占位 |
-| 工具箱 | 设备电量 | `device-battery` | 占位 |
-| 工具设置 | 划词工具栏 | `selection-toolbar` | 占位 |
-| 工具设置 | 本地搜索 | `local-search` | 占位 |
-| 工具设置 | 剪贴板设置 | `clipboard-history` | 已移植 |
-| 工具设置 | 用量 | `usage` | 已移植 |
-| 设置 | 通用设置 | `settings-general` | 已移植 |
-| 设置 | 功能设置 | `settings-function` | 占位 |
-| 设置 | 模型 | `models` | 占位 |
-| 设置 | 系统设置 | `settings-system` | 占位 |
+| 工具箱 | 翻译 | `translation` | 已移植：双栏文本、语言交换、桥翻译、复制/清空 |
+| 工具箱 | 对话 | `chat` | 已移植：消息流、Ctrl+Enter、桥对话、失败气泡 |
+| 工具箱 | 截图历史 | `history` | 已移植：统计/筛选/批量/网格/预览；删除/导出/PDF/定位/清空走桥 |
+| 工具箱 | 录制 | `recording` | 已移植：模式/目标/参数/开始/项目列表与操作；音频预检未等价迁移 |
+| 工具箱 | 设备电量 | `device-battery` | 已移植：快照卡/刷新/轮询/空态/错误 |
+| 工具设置 | 划词工具栏 | `selection-toolbar` | 已移植：启用/动作排序/自定义动作/提示词/语言/追问/结果窗尺寸 |
+| 工具设置 | 本地搜索 | `local-search` | 已移植：引擎状态/匹配/上限/排序/分类编辑/快捷键 |
+| 工具设置 | 剪贴板设置 | `clipboard-history` | 已移植：采集/容量/释放/排除/管理；打开原生面板 |
+| 工具设置 | 用量 | `usage` | 已移植：周期/来源/热力图/趋势/Token/模型排行；扫描/清除走桥 |
+| 设置 | 通用设置 | `settings-general` | 已移植：外观/界面/启动托盘/模块，全部即时写回 |
+| 设置 | 功能设置 | `settings-function` | 已移植：截图输出/OCR/录制默认值三 tab |
+| 设置 | 模型 | `models` | 已移植：提供方/模型/测试/拉取/功能分配/默认参数 |
+| 设置 | 系统设置 | `settings-system` | 已移植：数据目录/备份恢复/更新/代理/诊断/重置/入口回滚 |
 | 侧栏底部 | 关于 | `about` | 已移植 |
 
-已移植页面：
+### 4.1 已迁移的辅助窗口
 
-- **首页**：六个分组 tab、功能行（图标/标题/说明/快捷键键帽）、快捷键录制状态、状态栏。
-- **截图历史**：统计卡、搜索/来源/标签筛选、批量操作条、240px 最小列宽的缩略图网格、加载更多、图片预览。
-- **用量**：覆盖状态卡、周期 tabs、来源筛选、26 周活跃热力图、使用趋势、7/30 天统计、Token 总数与模型排行；数据来自 `usage.db` 只读聚合，空数据有明确空状态。
-- **通用设置**：外观（主题/主色/圆角/紧凑/皮肤/透明度/自定义 CSS）、界面（语言/缩放）、启动与托盘的 48px 表单行；主题/语言/圆角/主色通过 `AppAction` 即时生效，其余控件本地联动并提示尚未写回。
-- **剪贴板设置**：启用/暂停、采集类型开关、数量与容量、释放时机、排除应用、保存/管理入口，以及 `ClipboardStats` 容量卡。
-- **关于**：品牌卡、版本（来自根 `package.json` 注入的 `HIGHLIGHTER_VERSION`）、简介、项目主页、软件更新入口与只读数据目录提示。
+| 窗口 | 入口 | 状态 |
+| --- | --- | --- |
+| 剪贴板面板 | 托盘/快捷键/设置页“打开” | 原生 `--window clipboard`：列表/搜索/类型筛选/复制/固定/删除/清空/缩略图；与主进程 sidecar 共用数据 |
+| 本地搜索 | 托盘/快捷键/设置页“打开” | 原生 `--window search`：搜索/结果/打开/定位/复制路径；Everything 未就绪显示错误 |
 
-其余九个页面由 `src/ui/pages/placeholder.rs` 渲染统一的“此页面尚未迁移”空状态。导航、标题栏、主题、语言和窗口拖拽在所有页面上都可用，保证迁移期间外壳完整。
+### 4.2 仍由 WebView 渲染的窗口
 
-## 5. 与 Electron 的关系
+以下窗口尚未迁移，原生入口启用时仍由 Electron 创建（不影响主窗与已迁移面板）：
 
-- **不修改现有页面与行为**：`config/` 下的 HTML/CSS/JS、Electron 主进程、preload、IPC 均保持原样；本分支只新增 `native/gui` crate、构建脚本、npm script 和文档。
-- **产品入口仍是 Electron**：`npm start` 仍启动现有应用和 WebView 主窗口；Rust GUI 通过 `cargo run` / `HighlighterGui.exe` 手动启动，尚未接入 Electron 生命周期或安装包。
-- **共享数据与资源**：两边读同一份数据根、同一套 locale 和 SVG 图标；原生侧只读，写入仍由 Electron 主进程负责。
-- **当前是只读预览**：主题、语言、圆角、强调色的修改只影响当前进程内的原生窗口，不写 `config.json`；设置页的保存、历史删除、用量清除、打开文件夹、检查更新等动作尚未连接到主进程。
-- **npm 脚本是增量入口**：`package.json` 只增加 `build:gui`、`gui:dev`、`gui:locales`、`test:gui` 四个脚本，不改依赖、不改 electron-builder 配置、不改锁文件。
-- **后续写回路径**：计划通过 preload/IPC（或本地 RPC）把保存、删除、扫描、打开目录等动作转发给 Electron 主进程，由主进程保持唯一写入者；在此之前原生侧不落盘。
+- 识别结果（表格/二维码/文档）与段落审阅；
+- 录屏工作台控制条、录制编辑器；
+- 贴图窗口、长截图覆盖层、图片拆分编辑器；
+- 截图选择/标注工具栏；
+- PDF/打印辅助页（`capture/print.html`，不可见辅助窗口）。
 
-## 6. 验证方式
+这些是后续批次的工作；本轮不把主窗页面当成全部，但也不会在文档里把未迁移项写成已完成。
 
-### 6.1 编译与测试
+## 5. 验证
 
-在仓库根目录执行：
+### 5.1 门禁
 
 ```powershell
-cargo check --manifest-path native/gui/Cargo.toml
+cargo fmt --manifest-path native/gui/Cargo.toml --check
+cargo clippy --manifest-path native/gui/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path native/gui/Cargo.toml
-# 或通过 npm
 npm run test:gui
+npm run build:gui
+native\gui\bin\HighlighterGui.exe --demo --smoke
+node --test test/gui-bridge.test.js test/gui-commands.test.js
+npm test
+npm run check
 ```
 
-- `cargo check` 验证 crate 与测试目标可编译；
-- `cargo test` 运行 `src/**` 单元测试与 `tests/` 集成测试，包括路由、主题对比度、数据解析、字体发现和页面渲染；
-- 测试不依赖网络、不写用户数据；需要 GPU 适配器的截图测试使用 `egui_kittest` 的 wgpu 后端，无头运行。
-
-最近一次门禁（2026-12-14，本分支）：
+最近一次本分支结果：
 
 ```text
-cargo test        55 passed / 0 failed / 2 ignored
-cargo clippy --all-targets -- -D warnings   ok
-cargo fmt --check                            ok
-npm run build:gui                            ok（HighlighterGui.exe 8,507,392 bytes）
-HighlighterGui.exe --demo --smoke            exit 0
-HighlighterGui.exe --data-root <真实根> --smoke exit 0（前后数据文件 size/mtime 不变）
-仓库 npm test                               3852 passed / 0 failed
-npm run check                                ok
+cargo test         115 passed / 2 ignored（40 lib + 75 集成）
+cargo clippy       ok
+cargo fmt --check  ok
+npm run build:gui  ok（HighlighterGui.exe 9,587,712 bytes）
+native\gui\bin\HighlighterGui.exe --demo --smoke                exit 0
+native\gui\bin\HighlighterGui.exe --window clipboard --demo --smoke exit 0
+native\gui\bin\HighlighterGui.exe --window search --demo --smoke    exit 0
+node --test gui-*  11 passed
+electron-builder --win dir / nsis portable --x64  ok
+  dist/Highlighter-Setup-5.2.1.exe      165,472,513 bytes
+  dist/Highlighter-5.2.1-portable.exe   151,774,384 bytes
+  resources/native/gui/HighlighterGui.exe 9,588,736 bytes；packaged --demo --smoke exit 0
+仓库 npm test      3863 passed / 0 failed
+npm run check      ok
+真实数据 --smoke   exit 0；config/history/usage/clipboard size+mtime 不变
 ```
 
-两个 ignored 用例分别是真实用户库只读探针（需要 `HIGHLIGHTER_REAL_DATA_ROOT`）和文档画廊生成器；普通门禁不会读个人数据。
+（具体数字以最终门禁日志为准；两个 ignored 是真实用户库只读探针和文档画廊生成器。）
 
-### 6.2 kittest 截图
+可复现的证据记录（命令、真实数据前后 size/mtime、安装包大小、签名状态）见
+[`gui-rewrite/validation-2026-12-14.md`](gui-rewrite/validation-2026-12-14.md)。
 
-快照测试把渲染结果写到：
+### 5.2 证据截图
 
-```text
-native/gui/target/screenshots/
-```
-
-各页测试会在 `target/screenshots` 下留下证据 PNG（`home-light/dark`、`history-light/dark`、`usage-light/dark`、`settings-general-light/dark`、`clipboard-light`、`about-light/dark` 等）。文档里的完整画廊使用 `tests/gallery.rs` 的 ignored 用例生成：
+全部页面亮/暗截图由 `tests/gallery.rs` 生成并写入 `docs/gui-rewrite/screenshots/`：
 
 ```powershell
 cargo test --manifest-path native/gui/Cargo.toml --test gallery -- --ignored
 ```
 
-它会以 1120×760、100% 缩放、demo 数据渲染所有已移植页面与一个占位页的亮/暗两套截图。断言检查画布尺寸、颜色种类、关键文案和控件坐标，不把 PNG 当 golden——hosted GPU、DPI 与字体回退会改变像素。截图只作为“页面确实渲染了内容”的证据，且 demo 数据不含个人截图。
-
-### 6.2.1 证据画廊
-
 | 页面 | 亮色 | 暗色 |
 | --- | --- | --- |
-| 快捷功能 / 首页 | ![首页亮色](gui-rewrite/screenshots/home-light.png) | ![首页暗色](gui-rewrite/screenshots/home-dark.png) |
-| 快捷键 tab | ![快捷键亮色](gui-rewrite/screenshots/home-shortcuts-light.png) | ![快捷键暗色](gui-rewrite/screenshots/home-shortcuts-dark.png) |
+| 首页 | ![首页亮色](gui-rewrite/screenshots/home-light.png) | ![首页暗色](gui-rewrite/screenshots/home-dark.png) |
+| 翻译 | ![翻译亮色](gui-rewrite/screenshots/translation-light.png) | ![翻译暗色](gui-rewrite/screenshots/translation-dark.png) |
+| 对话 | ![对话亮色](gui-rewrite/screenshots/chat-light.png) | ![对话暗色](gui-rewrite/screenshots/chat-dark.png) |
 | 截图历史 | ![历史亮色](gui-rewrite/screenshots/history-light.png) | ![历史暗色](gui-rewrite/screenshots/history-dark.png) |
-| 用量 | ![用量亮色](gui-rewrite/screenshots/usage-light.png) | ![用量暗色](gui-rewrite/screenshots/usage-dark.png) |
-| 通用设置 | ![设置亮色](gui-rewrite/screenshots/settings-light.png) | ![设置暗色](gui-rewrite/screenshots/settings-dark.png) |
+| 录制 | ![录制亮色](gui-rewrite/screenshots/recording-light.png) | ![录制暗色](gui-rewrite/screenshots/recording-dark.png) |
+| 设备电量 | ![电量亮色](gui-rewrite/screenshots/device-battery-light.png) | ![电量暗色](gui-rewrite/screenshots/device-battery-dark.png) |
+| 划词工具栏 | ![划词亮色](gui-rewrite/screenshots/selection-toolbar-light.png) | ![划词暗色](gui-rewrite/screenshots/selection-toolbar-dark.png) |
+| 本地搜索 | ![搜索亮色](gui-rewrite/screenshots/local-search-light.png) | ![搜索暗色](gui-rewrite/screenshots/local-search-dark.png) |
 | 剪贴板设置 | ![剪贴板亮色](gui-rewrite/screenshots/clipboard-light.png) | ![剪贴板暗色](gui-rewrite/screenshots/clipboard-dark.png) |
+| 用量 | ![用量亮色](gui-rewrite/screenshots/usage-light.png) | ![用量暗色](gui-rewrite/screenshots/usage-dark.png) |
+| 通用设置 | ![设置亮色](gui-rewrite/screenshots/settings-general-light.png) | ![设置暗色](gui-rewrite/screenshots/settings-general-dark.png) |
+| 功能设置 | ![功能设置亮色](gui-rewrite/screenshots/settings-function-light.png) | ![功能设置暗色](gui-rewrite/screenshots/settings-function-dark.png) |
+| 模型 | ![模型亮色](gui-rewrite/screenshots/models-light.png) | ![模型暗色](gui-rewrite/screenshots/models-dark.png) |
+| 系统设置 | ![系统亮色](gui-rewrite/screenshots/settings-system-light.png) | ![系统暗色](gui-rewrite/screenshots/settings-system-dark.png) |
 | 关于 | ![关于亮色](gui-rewrite/screenshots/about-light.png) | ![关于暗色](gui-rewrite/screenshots/about-dark.png) |
-| 占位页（截图与录制） | ![占位亮色](gui-rewrite/screenshots/placeholder-light.png) | ![占位暗色](gui-rewrite/screenshots/placeholder-dark.png) |
 
-### 6.3 构建与真机运行
+子视图证据：`home-shortcuts-*`、`models-provider-editor-light`、`models-feature-light`、`function-settings-*-{capture,ocr,record}`、`local-search-editor-light`、`selection-toolbar-*`，位于 `native/gui/target/screenshots/`，可按需复制到文档目录。
 
-```powershell
-node scripts/build-gui.js
-# 或
-npm run build:gui
-```
-
-脚本执行 `cargo build --locked --release --manifest-path native/gui/Cargo.toml --target-dir native/gui/target`，并把 `highlighter-gui.exe` 原子复制为 `native/gui/bin/HighlighterGui.exe`。然后：
+### 5.3 真实数据只读冒烟
 
 ```powershell
-native\gui\bin\HighlighterGui.exe --demo --theme light --route home --size 1120x760
-native\gui\bin\HighlighterGui.exe --demo --theme dark --route usage
-native\gui\bin\HighlighterGui.exe --data-root <副本数据根> --route history
-native\gui\bin\HighlighterGui.exe --demo --smoke --route home
+# 运行前后对比 config.json / history.json / usage.db / clipboard.sqlite3 的 size+mtime
+native\gui\bin\HighlighterGui.exe --data-root <真实数据根> --smoke
 ```
 
-最后一条使用隐藏窗口做启动/生命周期冒烟：窗口放在屏幕外并约 2 秒后自动退出，退出码 0 表示 winit/eframe/字体初始化成功，不用于查看渲染结果。
+`--smoke` 隐藏窗口约 2 秒退出，退出码 0 表示 winit/eframe/字体/数据读取成功。不得用真实数据根做写回验证；写回验证使用 `--demo` + 临时 fixture 或打包后副本。
 
-真机验收清单：
-
-1. 窗口默认 1120×760，最小可缩到 880×620，标题栏按钮/拖拽/双击最大化正常；
-2. 侧栏 224px、品牌区 76px、标题栏 48px、状态栏 34px，内容列最宽 980px 且居中、左右 24px；
-3. 导航行 40px、表单行 48px，长文案不裁切、不溢出；
-4. 亮/暗主题、`zh-CN`/`en-US`、`--route` 全页面可达，占位页显示统一空状态；
-5. 首页/历史/用量/剪贴板/设置/关于使用 `--demo` 数据时无 panic、无空白页；
-6. 使用真实数据根时只读：运行前后对比文件时间戳/哈希，确认没有写入。
-
-### 6.4 package.json 校验
-
-增加脚本后校验 JSON：
+### 5.4 入口与回滚
 
 ```powershell
-node -e "JSON.parse(require('node:fs').readFileSync('package.json','utf8')); console.log('package.json OK')"
+# 开发中启用原生主窗
+$env:HIGHLIGHTER_GUI_MAIN="1"; npm start
+# 回滚
+$env:HIGHLIGHTER_GUI_MAIN="0"; npm start
 ```
 
-同时确认 `package-lock.json`、`Cargo.toml`、`Cargo.lock` 没有因本次改动发生变化（`git diff -- package-lock.json native/gui/Cargo.toml native/gui/Cargo.lock` 为空）。
+打包版默认原生；设置 → 系统设置 → “原生主窗口入口”关闭后重启回退 WebView。
 
-## 7. 已知限制与后续计划
+## 6. 已知限制与风险
 
-### 7.1 已知限制
-
-- **无写回**：没有 IPC/主进程桥，设置保存、主题持久化、剪贴板管理、历史删除、用量清除等都不会落盘；界面只更新本地状态或用 toast 说明。
-- **无实时刷新**：数据只在启动时读取一次；Electron 侧新增截图/用量/剪贴板记录后需重启 GUI。
-- **九个页面仍是占位**：翻译、对话、录制、设备电量、划词工具栏、本地搜索、功能设置、模型、系统设置尚未迁移。
-- **只接管主设置窗口**：剪贴板面板、录制编辑器、识别、搜索等其它窗口仍由 WebView 提供。
-- **非像素级视觉一致**：egui 没有 CSS 玻璃模糊/backdrop-filter，渐变与阴影为近似；Arke 视觉语言本身也不要求与现有页面逐像素相同。
-- **依赖系统字体**：精简 Windows 或 N 版可能缺少 Segoe UI Semibold/微软雅黑，中文或粗体可能回退；不随包分发字体。
-- **繁体中文回退**：`pick()` 的调用点显示简体中文；只有显式使用 `pick3()` 的文案有独立繁体。
-- **未接入打包**：`build:gui` 只产出 `native/gui/bin/HighlighterGui.exe`，不进入 electron-builder 的 extraResources/安装包，也没有签名、自动更新或托盘集成。
-- **可访问性未逐页验收**：键盘焦点、屏幕阅读器和完整键盘遍历沿用 egui 默认能力，尚未逐页做可访问性测试。
-- **截图不是像素基线**：kittest 断言内容与布局，不锁定像素；不同机器/DPR 的截图会有差异。
-
-### 7.2 后续计划
-
-1. **写回通道（下一里程碑）**：通过 preload/IPC 或本地 RPC 连接 Electron 主进程，实现设置保存、剪贴板管理、历史删除、用量扫描/清除、打开目录、检查更新等动作；主进程保持唯一写入者。
-2. **剩余页面**：按现有布局逐页迁移九个占位页，每页补 kittest 截图与布局断言，并保持导航/权限/空状态一致。
-3. **数据刷新**：增加文件监听或 IPC 推送，让历史/用量/剪贴板在窗口打开期间更新，而不是重启后生效。
-4. **其它窗口**：评估剪贴板面板、录制编辑器、识别结果、搜索等窗口的迁移顺序，优先复用 `PageCtx`/`widgets` 与既有数据层。
-5. **发布集成**：与 Electron 打包流程对接（`extraResources`、安装/卸载、签名、版本检查），在布局与行为验收通过后再考虑替换 WebView 主窗口入口。
+- **辅助窗口未全部迁移**：识别/段落审阅/录制控制条与编辑器/贴图/长截图/图片拆分/截图标注工具栏仍是 WebView；本轮只完成主窗 15 页、剪贴板面板、本地搜索和入口/桥/打包。
+- **音频预检未等价**：录制页没有 WebView 的麦克风电平预检；录制参数、开始/聚焦、项目操作可用。
+- **未在真实安装包/双显示器实机验收**：本机只有单显示器，未打开可见测试窗口；打包构建、NSIS/portable、签名、托盘与更新路径需要真实桌面会话验证。
+- **截图不是像素基线**：kittest 仅断言尺寸、颜色种类、标题/关键控件与交互；hosted GPU/DPI/字体差异会改变像素。
+- **繁体中文回退**：`pick()` 调用点回退简体；`pick3()` 才有独立繁体。
+- **依赖系统字体**：精简 Windows/N 版可能缺少 Semibold/微软雅黑。
+- **桥是本地信任边界**：token + loopback，不防同机同用户进程；如果要防本地恶意程序，需要额外 ACL/命名管道，本轮未做。
+- **签名未配置**：本机没有代码签名证书，`electron-builder` 日志为 “no code signing certificate configured, signing is skipped”，`Highlighter.exe`、安装包和 `HighlighterGui.exe` 均为 `NotSigned`。签名是发布流程的外部依赖，需要在有证书的环境重跑构建。

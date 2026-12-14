@@ -720,7 +720,10 @@ searchDomain = createSearchDomain({
   isGameModeEnabled,
   getEverythingService: () => getEverythingService(),
   positionAutomationWindow,
-  getSearchFileIcon
+  getSearchFileIcon,
+  openNativeSearch: () => guiHost?.enabled?.() === true && guiHost.openWindow('search').ok === true,
+  closeNativeSearch: () => guiHost?.closeWindow?.('search'),
+  isNativeSearchOpen: () => guiHost?.isWindowRunning?.('search') === true
 })
 
 selectionDomain = createSelectionDomain({
@@ -752,6 +755,9 @@ clipboardDomain = createClipboardDomain({
   directory: activePaths?.clipboard || path.join(app.getPath('userData'), 'clipboard'),
   getSettings, updateSettings: (patch) => settingsService.updateSettings(patch),
   getHook: () => selectionDomain.hookService(), createLocalWindow,
+  openNativePanel: () => guiHost?.enabled?.() === true && guiHost.openWindow('clipboard').ok === true,
+  closeNativePanel: () => guiHost?.closeWindow?.('clipboard'),
+  isNativePanelOpen: () => guiHost?.isWindowRunning?.('clipboard') === true,
   positionAutomationWindow, isGameModeEnabled,
   isMigrationInProgress: () => dataRootMigrationState.get(), automation: e2eContext.enabled,
   // N02b: clipboard image actions reuse the pin domain and the shared OCR service.
@@ -850,6 +856,13 @@ proxyBridgeController = createProxyBridgeController({
 
 function createMainWindow(route = 'home') {
   route = mainWindowReclaim.resolveInitialRoute(route)
+  // Native entry: the Rust/egui process owns the settings window. Electron keeps
+  // the tray, capture, recording and data-root services alive and is the only
+  // writer; the bridge routes every mutation back here.
+  if (guiHost.enabled()) {
+    void guiHost.open(route)
+    return null
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     const startedAt = performance.now()
     deviceBattery.beforeNavigate(route)
@@ -989,7 +1002,7 @@ function setGameModeEnabled(enabled, reason = 'tray') {
 // H05 (section 2.5): every channel registration is aggregated in main/ipc/index.js. main.js hands
 // over the live collaborators only; anything created during startApplication (settings,
 // history, export results) is passed as a resolver so registration stays order-independent.
-const { isHistoryOcrBusy } = registerAllIpc({
+const { isHistoryOcrBusy, guiHost, guiBridge } = registerAllIpc({
   ipcMain: secureIpcMain,
   app,
   path,
@@ -1018,12 +1031,14 @@ const { isHistoryOcrBusy } = registerAllIpc({
   assertWritable: assertManagedDataWritable,
   shortcutService,
   dataRootDomain,
+  deviceBattery,
   captureDomain,
   longCaptureDomain,
   recognitionDomain,
   recordDomain,
   searchDomain,
   selectionDomain,
+  clipboardDomain,
   ocrController,
   ocrServiceRef,
   functionRouter,
@@ -1166,6 +1181,9 @@ else {
   app.on('activate', () => { if (store) createMainWindow('home') })
   app.on('window-all-closed', () => {})
   app.on('will-quit', () => {
+    void guiHost?.shutdown()
+    guiHost?.destroy()
+    guiBridge?.stop()
     markSessionClean('quit')
     updateDomain?.dispose()
     shortcutService.dispose()

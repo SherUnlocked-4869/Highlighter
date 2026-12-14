@@ -213,18 +213,10 @@ impl Route {
         matches!(self, Route::Home | Route::SettingsFunction | Route::Models)
     }
 
-    /// Routes with a native implementation. The rest render a deliberate,
-    /// styled migration placeholder so navigation and layout stay complete.
+    /// Every route in the main window now has a native implementation. The
+    /// method stays as the parity marker used by the migration docs/tests.
     pub fn is_ported(self) -> bool {
-        matches!(
-            self,
-            Route::Home
-                | Route::History
-                | Route::Usage
-                | Route::SettingsGeneral
-                | Route::Clipboard
-                | Route::About
-        )
+        true
     }
 }
 

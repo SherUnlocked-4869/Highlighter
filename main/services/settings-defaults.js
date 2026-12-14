@@ -169,6 +169,10 @@ const DEFAULT_SETTINGS = {
     runLog: true,
     enableTray: true,
     gameMode: false,
+    // Native entry rollout (2026-12-14): packaged builds open the Rust/egui
+    // window by default. Set this to false (or HIGHLIGHTER_GUI_MAIN=0) to fall
+    // back to the WebView settings window without reinstalling.
+    nativeGuiMain: true,
     updateChannel: 'stable',
     // D01 (docs/reviews/2026-11-24-windows-product-architecture-review.md): the product
     // promises "offline until asked". A missing or non-boolean value - including every

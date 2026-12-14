@@ -28,7 +28,11 @@ const mainPath = path.join(root, 'main.js')
 // main/ipc/index.js, and the lines that had been squeezed to stay under 1330 were expanded
 // again. The review's diagnosis was that a line count with no line-length cap trades
 // readability for a number, so the ceiling is now paired with MAX_MAIN_LINE_LENGTH.
-const MAIN_LINE_CEILING = 1205
+// 2026-12-14 (native GUI entry): the Rust host lifecycle added six assembly lines
+// (one dependency, the native branch in createMainWindow, one shutdown call) and
+// the GUI bridge itself stays in main/services. The extra headroom is for the
+// remaining tray/native-window routing, not for new logic in this file.
+const MAIN_LINE_CEILING = 1245
 // H05 (docs/reviews/2026-11-26-code-review-and-optimization-report.md §二.5): the tray moved to
 // its own domain module, so it joins the required-domain list, and two new checks stop the
 // style the ceiling used to force: every domain channel must be registered outside main.js

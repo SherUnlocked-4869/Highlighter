@@ -1,0 +1,201 @@
+'use strict'
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+
+const { createGuiCommands } = require('../main/services/gui-commands')
+
+function fakeSettings() {
+  let settings = { language: 'zh-CN', theme: 'system', system: { nativeGuiMain: true } }
+  const updates = []
+  return {
+    updates,
+    service: {
+      getPublicSettings: (value = settings) => ({ ...value }),
+      updateSettings: (patch) => {
+        updates.push(patch)
+        settings = { ...settings, ...patch, system: { ...settings.system, ...(patch.system || {}) } }
+        return { patch, settings }
+      },
+      resetSettings: () => settings,
+      prepareProviderConnection: (provider) => provider
+    }
+  }
+}
+
+function create({ overrides = {} } = {}) {
+  const settings = fakeSettings()
+  const historyCalls = []
+  const clipboardCommands = []
+  const effects = []
+  const commands = createGuiCommands({
+    app: { getVersion: () => '5.2.1', getPath: () => 'C:/Users/test' },
+    getPaths: () => ({ root: 'D:/data', config: 'D:/data/config', history: 'D:/data/history', usage: 'D:/data/usage', clipboard: 'D:/data/clipboard', logs: 'D:/data/logs' }),
+    getSettings: () => ({ ai: { maxTokens: 100, temperature: 0.2, targetLanguage: '中文' }, system: { updateChannel: 'stable' } }),
+    settingsService: settings.service,
+    settingsEffects: { applyUpdate: (patch, next) => effects.push({ patch, next }) },
+    assertWritable: () => {},
+    historyService: {
+      list: (filter) => ({ filter }),
+      listSources: () => ['screen'],
+      stats: (options) => ({ options }),
+      delete: (id) => { historyCalls.push(['delete', id]); return true },
+      deleteMany: (ids) => { historyCalls.push(['deleteMany', ids]); return { deleted: ids.length } },
+      clear: () => true,
+      cleanup: () => ({ removed: 1 }),
+      exportMany: (ids, directory) => ({ ids, directory }),
+      getItem: (id) => (id === 'missing' ? null : { id, filePath: 'D:/data/history/a.png', width: 100, height: 100 })
+    },
+    windowActions: {
+      pickDirectory: async () => 'D:/export',
+      openExternal: async (url) => ({ url }),
+      openDataDirectory: async () => ({ ok: true }),
+      openSaveDirectory: async () => ({ ok: true }),
+      chooseDirectory: async () => 'D:/picked'
+    },
+    dataRootController: {
+      get: () => ({ root: 'D:/data' }),
+      open: () => true,
+      change: () => true,
+      backupCreate: (options) => options,
+      backupInspect: (directory) => directory,
+      backupRestore: (options) => options,
+      backupDelete: (directory) => directory
+    },
+    resolveUpdateService: () => ({
+      getStatus: () => ({ status: 'idle' }),
+      check: () => ({ status: 'checking' }),
+      download: () => ({ status: 'downloading' }),
+      install: () => ({ status: 'installed' }),
+      openDownloadPage: () => ({ opened: true })
+    }),
+    getInstallType: () => 'development',
+    aiClient: {
+      completeChat: (assignment, messages, options) => ({ assignment, messages, options }),
+      translateText: (assignment, text, source, target) => ({ text, source, target }),
+      testProviderConnection: (provider) => ({ ok: true, provider }),
+      discoverProviderModels: (provider) => ({ models: [], provider })
+    },
+    resolveAiAssignment: () => ({ providerId: 'deepseek', model: 'm' }),
+    usageFeature: {
+      getStatus: () => ({ enabled: true }),
+      refresh: () => ({ scanned: 2 }),
+      clear: () => ({ ok: true }),
+      handlers: { export: (args) => args, import: (args) => args }
+    },
+    clipboardDomain: {
+      service: {
+        command: (method, args) => { clipboardCommands.push([method, args]); return { method, args } },
+        refresh: async () => ({ itemCount: 3, pinnedCount: 1, revision: 7 })
+      },
+      statusSnapshot: () => ({ itemCount: 3 }),
+      applySettings: async () => {},
+      bridgeClear: async (scope, operationId) => ({ scope, operationId })
+    },
+    deviceBattery: { snapshot: () => ({ status: 'ok' }), refresh: () => ({ status: 'refreshing' }) },
+    searchController: {
+      getStatus: () => ({ ready: true }),
+      query: (_event, params) => params,
+      openPath: () => ({ ok: true }),
+      revealPath: () => ({ ok: true }),
+      copyPath: () => ({ ok: true })
+    },
+    ocrController: { ocrStatus: () => ({ available: true }) },
+    recordController: {
+      workbenchState: async () => ({ active: null }),
+      workbenchWindows: async () => [],
+      workbenchStart: async (_event, payload) => ({ started: payload }),
+      workbenchFocus: async () => ({ focused: true }),
+      projectList: async (_event, payload) => ({ payload }),
+      projectRename: async (_event, payload) => ({ payload }),
+      projectDelete: async (_event, payload) => ({ payload }),
+      projectReveal: async (_event, payload) => ({ payload }),
+      projectSalvage: async (_event, payload) => ({ payload }),
+      projectSalvageCancel: async (_event, payload) => ({ payload })
+    },
+    functionRouter: { executeFunction: async (name, payload) => ({ name, payload }) },
+    clipboard: { writeText: () => {}, writeImage: () => {} },
+    nativeImage: { createFromPath: () => ({ isEmpty: () => false }) },
+    log: () => {},
+    getGuiHost: () => null,
+    ...overrides
+  })
+  return { commands, settings, historyCalls, clipboardCommands, effects }
+}
+
+test('settings.update writes through the same facade and returns public settings', async () => {
+  const { commands, settings, effects } = create()
+  const result = await commands.invoke('settings.update', { patch: { theme: 'dark' } })
+  assert.equal(result.theme, 'dark')
+  assert.deepEqual(settings.updates[0], { theme: 'dark' })
+  assert.equal(effects.length, 1)
+})
+
+test('history actions validate ids and route to the history facade', async () => {
+  const { commands, historyCalls } = create()
+  assert.equal(await commands.invoke('history.delete', { id: 'a' }), true)
+  assert.deepEqual(await commands.invoke('history.delete-many', { ids: ['a', 'b'] }), { deleted: 2 })
+  assert.deepEqual(await commands.invoke('history.export', { ids: ['a'] }), { ids: ['a'], directory: 'D:/export' })
+  await assert.rejects(() => commands.invoke('history.export', { ids: [] }), /ids/)
+  await assert.rejects(() => commands.invoke('history.copy', { id: 'missing' }), /not found/)
+  assert.deepEqual(historyCalls, [['delete', 'a'], ['deleteMany', ['a', 'b']]])
+})
+
+test('clipboard commands reuse the service contract and generate operation ids', async () => {
+  const { commands, clipboardCommands } = create()
+  await commands.invoke('clipboard.list', { search: 'x', kind: 'text', pinnedOnly: false, limit: 20 })
+  assert.equal(clipboardCommands[0][0], 'list')
+  assert.equal(clipboardCommands[0][1].limit, 20)
+  await commands.invoke('clipboard.copy', { id: 'id-1' })
+  assert.match(clipboardCommands[1][1].operationId, /^[0-9a-f-]{36}$/)
+  const cleared = await commands.invoke('clipboard.clear', { scope: 'all' })
+  assert.equal(cleared.scope, 'all')
+  assert.equal(cleared.status.itemCount, 3)
+  const paused = await commands.invoke('clipboard.set-paused', { paused: true })
+  assert.equal(paused.itemCount, 3)
+})
+
+test('usage, update, device and record reads are exposed', async () => {
+  const { commands } = create()
+  assert.deepEqual(await commands.invoke('usage.refresh', {}), { scanned: 2 })
+  assert.deepEqual(await commands.invoke('update.status', {}), { status: 'idle' })
+  assert.deepEqual(await commands.invoke('device-battery.snapshot', {}), { status: 'ok' })
+  assert.deepEqual(await commands.invoke('record.workbench-state', {}), { active: null })
+  assert.deepEqual(await commands.invoke('record.project-list', { offset: 0, limit: 10 }), { payload: { offset: 0, limit: 10 } })
+})
+
+test('unknown methods fail with a stable code', async () => {
+  const { commands } = create()
+  await assert.rejects(() => commands.invoke('nope', {}), (error) => error.code === 'BRIDGE_UNKNOWN_METHOD')
+})
+
+test('workspace.revision changes when a tracked file changes', async () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const path = require('node:path')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-revision-'))
+  fs.mkdirSync(path.join(root, 'config'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'history'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'usage'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'clipboard'), { recursive: true })
+  const config = path.join(root, 'config', 'config.json')
+  fs.writeFileSync(config, '{}')
+  const { commands } = create({
+    overrides: {
+      getPaths: () => ({
+        root,
+        config: path.join(root, 'config'),
+        history: path.join(root, 'history'),
+        usage: path.join(root, 'usage'),
+        clipboard: path.join(root, 'clipboard'),
+        logs: path.join(root, 'logs')
+      })
+    }
+  })
+  const first = await commands.invoke('workspace.revision', {})
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  fs.writeFileSync(config, '{"settings":{}}')
+  const second = await commands.invoke('workspace.revision', {})
+  assert.notEqual(first, second)
+  fs.rmSync(root, { recursive: true, force: true })
+})

@@ -24,8 +24,14 @@ pub struct Settings {
     pub system: SystemSettings,
     pub clipboard: ClipboardSettings,
     pub usage: UsageSettings,
+    pub selection_toolbar: SelectionToolbarSettings,
+    pub toolbar_thinking: serde_json::Value,
+    pub plugins: PluginsSettings,
     pub providers: Vec<ProviderSettings>,
     pub screenshot: ScreenshotSettings,
+    pub pinned: PinnedSettings,
+    pub fixed_content: FixedContentSettings,
+    pub proxy: ProxySettings,
     pub ocr: OcrSettings,
     pub search: SearchSettings,
     pub record: RecordSettings,
@@ -49,8 +55,14 @@ impl Default for Settings {
             system: SystemSettings::default(),
             clipboard: ClipboardSettings::default(),
             usage: UsageSettings::default(),
+            selection_toolbar: SelectionToolbarSettings::default(),
+            toolbar_thinking: serde_json::Value::Null,
+            plugins: PluginsSettings::default(),
             providers: Vec::new(),
             screenshot: ScreenshotSettings::default(),
+            pinned: PinnedSettings::default(),
+            fixed_content: FixedContentSettings::default(),
+            proxy: ProxySettings::default(),
             ocr: OcrSettings::default(),
             search: SearchSettings::default(),
             record: RecordSettings::default(),
@@ -92,6 +104,7 @@ impl Settings {
                     name: "DeepSeek V4 Flash".to_owned(),
                     capabilities: serde_json::Value::Null,
                 }],
+                ..Default::default()
             }],
             ai: AiSettings {
                 assignments: vec![AiAssignment {
@@ -139,6 +152,7 @@ pub struct SystemSettings {
     pub game_mode: bool,
     pub update_channel: String,
     pub auto_check_updates: bool,
+    pub native_gui_main: bool,
     pub first_run_guidance_done: bool,
 }
 
@@ -151,6 +165,7 @@ impl Default for SystemSettings {
             game_mode: false,
             update_channel: "stable".to_owned(),
             auto_check_updates: true,
+            native_gui_main: true,
             first_run_guidance_done: false,
         }
     }
@@ -196,6 +211,7 @@ impl Default for ClipboardSettings {
 #[serde(default, rename_all = "camelCase")]
 pub struct UsageSettings {
     pub enabled: bool,
+    pub prices: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -205,9 +221,13 @@ pub struct ProviderSettings {
     pub name: String,
     pub base_url: String,
     pub api_key: String,
+    pub has_api_key: bool,
+    pub preset_id: String,
+    pub headers: serde_json::Value,
     pub protocol: String,
     pub enabled: bool,
     pub builtin: bool,
+    pub models_verified: bool,
     pub models: Vec<ModelSettings>,
 }
 
@@ -218,9 +238,13 @@ impl Default for ProviderSettings {
             name: String::new(),
             base_url: String::new(),
             api_key: String::new(),
+            has_api_key: false,
+            preset_id: String::new(),
+            headers: serde_json::Value::Null,
             protocol: "openai-chat".to_owned(),
             enabled: true,
             builtin: false,
+            models_verified: false,
             models: Vec::new(),
         }
     }
@@ -260,6 +284,14 @@ pub struct ScreenshotSettings {
     pub name_template: String,
     pub last_save_directory: String,
     pub long_capture_direction: String,
+    pub history_revision_limit: u32,
+    pub selection_mask: String,
+    pub show_color_picker: bool,
+    pub annotation_width: u32,
+    pub annotation_color: String,
+    pub keep_serial_across_captures: bool,
+    pub watermark: WatermarkSettings,
+    pub output_style_preset: String,
 }
 
 impl Default for ScreenshotSettings {
@@ -278,6 +310,40 @@ impl Default for ScreenshotSettings {
             name_template: String::new(),
             last_save_directory: String::new(),
             long_capture_direction: "vertical".to_owned(),
+            history_revision_limit: 20,
+            selection_mask: "rgba(0,0,0,.46)".to_owned(),
+            show_color_picker: true,
+            annotation_width: 4,
+            annotation_color: "#ff3b30".to_owned(),
+            keep_serial_across_captures: false,
+            watermark: WatermarkSettings::default(),
+            output_style_preset: "original".to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WatermarkSettings {
+    pub content: String,
+    pub opacity: u32,
+    pub color: String,
+    pub spacing: u32,
+    pub font_size: u32,
+    pub rotation: i32,
+    pub date_suffix: bool,
+}
+
+impl Default for WatermarkSettings {
+    fn default() -> Self {
+        Self {
+            content: String::new(),
+            opacity: 80,
+            color: "#ffffff".to_owned(),
+            spacing: 30,
+            font_size: 24,
+            rotation: 30,
+            date_suffix: false,
         }
     }
 }
@@ -348,6 +414,10 @@ pub struct RecordSettings {
     pub quality: String,
     pub countdown: u32,
     pub last_mode: String,
+    pub audio_system_gain: f32,
+    pub audio_microphone_gain: f32,
+    pub audio_microphone_device_id: String,
+    pub last_display_id: String,
 }
 
 impl Default for RecordSettings {
@@ -360,6 +430,141 @@ impl Default for RecordSettings {
             quality: "standard".to_owned(),
             countdown: 3,
             last_mode: "display".to_owned(),
+            audio_system_gain: 1.0,
+            audio_microphone_gain: 1.0,
+            audio_microphone_device_id: String::new(),
+            last_display_id: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SelectionToolbarSettings {
+    pub enabled: bool,
+    pub clipboard_fallback: bool,
+    pub buttons: serde_json::Value,
+    pub order: Vec<String>,
+    pub prompts: serde_json::Value,
+    pub custom_actions: Vec<CustomAction>,
+    pub search_engine: String,
+    pub translate_languages: serde_json::Value,
+    pub conversation: serde_json::Value,
+    pub result_window: serde_json::Value,
+}
+
+impl Default for SelectionToolbarSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            clipboard_fallback: false,
+            buttons: serde_json::json!({ "copy": true, "search": true, "translate": true, "explain": true }),
+            order: vec![
+                "copy".to_owned(),
+                "search".to_owned(),
+                "translate".to_owned(),
+                "explain".to_owned(),
+            ],
+            prompts: serde_json::Value::Null,
+            custom_actions: Vec::new(),
+            search_engine: "bing".to_owned(),
+            translate_languages: serde_json::json!({ "source": "auto", "target": "中文" }),
+            conversation: serde_json::json!({ "enabled": true, "maxFollowUpTurns": 10, "persist": false }),
+            result_window: serde_json::json!({ "width": 550, "height": 560 }),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomAction {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub thinking: String,
+    pub enabled: bool,
+}
+
+impl Default for CustomAction {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            prompt: String::new(),
+            thinking: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PluginsSettings {
+    pub ocr: bool,
+    pub translation: bool,
+    pub ai: bool,
+    pub video: bool,
+}
+
+impl Default for PluginsSettings {
+    fn default() -> Self {
+        Self {
+            ocr: true,
+            translation: true,
+            ai: true,
+            video: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PinnedSettings {
+    pub click_through: bool,
+    pub zoom_step: f32,
+}
+
+impl Default for PinnedSettings {
+    fn default() -> Self {
+        Self {
+            click_through: false,
+            zoom_step: 0.1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FixedContentSettings {
+    pub zoom_with_mouse: bool,
+    pub opacity: f32,
+}
+
+impl Default for FixedContentSettings {
+    fn default() -> Self {
+        Self {
+            zoom_with_mouse: true,
+            opacity: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProxySettings {
+    pub auto_start: bool,
+    pub port: u32,
+    pub host: String,
+    pub api_base: String,
+}
+
+impl Default for ProxySettings {
+    fn default() -> Self {
+        Self {
+            auto_start: false,
+            port: 8080,
+            host: "127.0.0.1".to_owned(),
+            api_base: String::new(),
         }
     }
 }
@@ -367,6 +572,7 @@ impl Default for RecordSettings {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AiSettings {
+    pub schema_version: u32,
     pub max_tokens: u32,
     pub temperature: f32,
     pub target_language: String,
@@ -376,6 +582,7 @@ pub struct AiSettings {
 impl Default for AiSettings {
     fn default() -> Self {
         Self {
+            schema_version: 2,
             max_tokens: 4096,
             temperature: 0.7,
             target_language: "中文".to_owned(),

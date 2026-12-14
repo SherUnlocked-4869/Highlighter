@@ -80,7 +80,7 @@ fn history_dark_renders() {
 }
 
 #[test]
-fn delete_action_stays_read_only() {
+fn delete_action_reports_an_offline_bridge() {
     let mut harness = harness(ThemeMode::Light);
     harness.run();
     {
@@ -93,10 +93,9 @@ fn delete_action_stays_read_only() {
     // The toast keeps requesting a repaint, so a single event-draining step is
     // enough here; `run()` would keep chasing the 100ms toast repaint.
     harness.step();
+    harness.step();
     assert!(
-        harness
-            .query_by_label("只读预览中，删除仍由主进程处理")
-            .is_some(),
-        "deleting from the read-only preview must only show the read-only toast"
+        harness.query_all_by_label_contains("未连接").count() >= 1,
+        "deleting without a bridge must surface the offline error instead of pretending to delete"
     );
 }

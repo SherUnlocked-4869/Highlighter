@@ -373,7 +373,7 @@ fn titlebar(ui: &mut Ui, app: &mut AppState, palette: &Palette) {
             .layout(Layout::right_to_left(Align::Center)),
     );
     if window_action(&mut actions, palette, &mut app.icons, Icon::Close, true).clicked() {
-        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+        app.request_close(ui.ctx());
     }
     if window_action(&mut actions, palette, &mut app.icons, Icon::Minus, false).clicked() {
         ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
@@ -510,6 +510,7 @@ fn body(ui: &mut Ui, app: &mut AppState, palette: &Palette) {
             radius: app.radius,
             icons: &mut app.icons,
             images: &mut app.images,
+            bridge: &app.bridge,
             actions: Vec::new(),
         };
         match app.route {
@@ -528,8 +529,49 @@ fn body(ui: &mut Ui, app: &mut AppState, palette: &Palette) {
             crate::ui::Route::Clipboard => {
                 pages::clipboard::render(ui, &app.workspace, &mut app.clipboard, &mut page_ctx)
             }
+            crate::ui::Route::Translation => {
+                pages::translation::render(ui, &app.workspace, &mut app.translation, &mut page_ctx)
+            }
+            crate::ui::Route::Chat => {
+                pages::chat::render(ui, &app.workspace, &mut app.chat, &mut page_ctx)
+            }
+            crate::ui::Route::DeviceBattery => pages::device_battery::render(
+                ui,
+                &app.workspace,
+                &mut app.device_battery,
+                &mut page_ctx,
+            ),
+            crate::ui::Route::Recording => {
+                pages::recording::render(ui, &app.workspace, &mut app.recording, &mut page_ctx)
+            }
+            crate::ui::Route::SelectionToolbar => pages::selection_toolbar::render(
+                ui,
+                &app.workspace,
+                &mut app.selection_toolbar,
+                &mut page_ctx,
+            ),
+            crate::ui::Route::LocalSearch => pages::local_search::render(
+                ui,
+                &app.workspace,
+                &mut app.local_search,
+                &mut page_ctx,
+            ),
+            crate::ui::Route::SettingsFunction => pages::function_settings::render(
+                ui,
+                &app.workspace,
+                &mut app.function_settings,
+                &mut page_ctx,
+            ),
+            crate::ui::Route::Models => {
+                pages::models::render(ui, &app.workspace, &mut app.models, &mut page_ctx)
+            }
+            crate::ui::Route::SettingsSystem => pages::system_settings::render(
+                ui,
+                &app.workspace,
+                &mut app.system_settings,
+                &mut page_ctx,
+            ),
             crate::ui::Route::About => pages::about::render(ui, &app.workspace, &mut page_ctx),
-            other => pages::placeholder::render(ui, other, &mut page_ctx),
         }
         let actions = std::mem::take(&mut page_ctx.actions);
         drop(page_ctx);

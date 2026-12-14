@@ -374,6 +374,10 @@ function createSearchDomain(deps) {
     previewLimits = null,
     nativeImage = null
   } = deps
+  const openNativeSearch = typeof deps.openNativeSearch === 'function' ? deps.openNativeSearch : null
+  const closeNativeSearch = typeof deps.closeNativeSearch === 'function' ? deps.closeNativeSearch : null
+  const isNativeSearchOpen = typeof deps.isNativeSearchOpen === 'function' ? deps.isNativeSearchOpen : null
+  let nativeSearchOpen = false
 
   let searchWindow = null
   // W5: the last state the renderer reported. Retained across a reclaim (that is
@@ -506,6 +510,15 @@ function createSearchDomain(deps) {
 
   function showSearchWindow() {
     if (isGameModeEnabled()) return false
+    if (nativeSearchOpen && (!isNativeSearchOpen || isNativeSearchOpen())) {
+      hideSearchWindow()
+      return true
+    }
+    nativeSearchOpen = false
+    if (openNativeSearch && openNativeSearch()) {
+      nativeSearchOpen = true
+      return true
+    }
     // Any visible/open path cancels a pending release.
     windowReclaimer.disarm('search-window-shown')
     const win = searchWindow
@@ -518,6 +531,10 @@ function createSearchDomain(deps) {
 
   function createSearchWindow() {
     assertGameModeDisabled()
+    if (openNativeSearch && openNativeSearch()) {
+      nativeSearchOpen = true
+      return null
+    }
     if (searchWindow && !searchWindow.isDestroyed()) {
       if (searchWindow.isVisible()) {
         hideAndScheduleRelease()
@@ -561,6 +578,11 @@ function createSearchDomain(deps) {
   }
 
   function hideSearchWindow() {
+    if (nativeSearchOpen) {
+      nativeSearchOpen = false
+      try { closeNativeSearch?.() } catch { /* already closed */ }
+      return true
+    }
     return hideAndScheduleRelease()
   }
 

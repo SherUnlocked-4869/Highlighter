@@ -6,6 +6,7 @@ pub mod route;
 pub mod shell;
 pub mod widgets;
 
+use crate::bridge::Bridge;
 use crate::i18n::Language;
 use crate::icons::IconCache;
 use crate::theme::{Palette, ThemeMode};
@@ -24,6 +25,9 @@ pub enum AppAction {
     SetLanguage(Language),
     SetRadius(f32),
     SetAccent(String),
+    /// Persist an arbitrary settings patch through the Electron bridge. The
+    /// shell debounces consecutive patches into one `settings.update`.
+    SaveSettings(serde_json::Value),
 }
 
 pub struct PageCtx<'a> {
@@ -33,6 +37,9 @@ pub struct PageCtx<'a> {
     pub radius: f32,
     pub icons: &'a mut IconCache,
     pub images: &'a mut images::ImageCache,
+    /// Loopback RPC to the Electron main process. Pages poll the ids they get
+    /// back from `call()`; an offline bridge returns an error reply immediately.
+    pub bridge: &'a Bridge,
     pub actions: Vec<AppAction>,
 }
 
@@ -47,6 +54,11 @@ impl PageCtx<'_> {
 
     pub fn preview(&mut self, path: impl Into<String>) {
         self.actions.push(AppAction::Preview(path.into()));
+    }
+
+    /// Queue a settings patch for the main process (debounced by the shell).
+    pub fn save_settings(&mut self, patch: serde_json::Value) {
+        self.actions.push(AppAction::SaveSettings(patch));
     }
 
     pub fn primary_text(&self) -> egui::Color32 {

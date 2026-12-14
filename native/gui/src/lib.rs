@@ -6,6 +6,8 @@
 //! information architecture, no WebView.
 
 pub mod app;
+pub mod auxiliary;
+pub mod bridge;
 pub mod cli;
 pub mod data;
 pub mod fonts;

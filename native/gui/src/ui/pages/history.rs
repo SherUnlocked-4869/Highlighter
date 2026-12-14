@@ -1,10 +1,10 @@
-//! 截图历史 (Capture history): a read-only view of the capture index.
+//! 截图历史 (Capture history): the capture index plus its batch actions.
 //!
 //! The page keeps the WebView metrics from `config/config.css`: a four-column
 //! stats strip, one filter card, the batch bar and the auto-fill thumbnail grid
 //! (`minmax(240px, 1fr)`, 16px gap, 158px thumbnail plate). Only local view
-//! state (search, filters, selection, pagination) changes here; anything that
-//! would mutate the store stays a toast until the main process is wired in.
+//! state (search, filters, selection, pagination) changes here; mutations call
+//! the Electron bridge, which remains the only writer of the history store.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -34,9 +34,6 @@ const STATS_HEIGHT: f32 = 72.0;
 const FILTERS_HEIGHT: f32 = 58.0;
 const BATCH_HEIGHT: f32 = 46.0;
 const SECTION_GAP: f32 = 14.0;
-const READONLY_DELETE_ZH: &str = "只读预览中，删除仍由主进程处理";
-const READONLY_DELETE_EN: &str = "Read-only preview; deleting stays in the main process";
-
 pub struct HistoryState {
     pub query: String,
     pub source: String,
@@ -44,6 +41,8 @@ pub struct HistoryState {
     pub limit: usize,
     pub selected: std::collections::BTreeSet<String>,
     pub stats: Option<HistoryStats>,
+    pub confirm_clear: bool,
+    pending: Vec<(u64, String)>,
 }
 
 impl Default for HistoryState {
@@ -55,6 +54,8 @@ impl Default for HistoryState {
             limit: PAGE_SIZE,
             selected: Default::default(),
             stats: None,
+            confirm_clear: false,
+            pending: Vec::new(),
         }
     }
 }
@@ -70,6 +71,11 @@ pub struct HistoryStats {
 pub fn render(ui: &mut Ui, data: &Workspace, state: &mut HistoryState, ctx: &mut PageCtx) {
     let lang = ctx.lang;
     let palette = ctx.palette;
+    poll_requests(state, ctx);
+    if !state.pending.is_empty() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(60));
+    }
 
     widgets::page_header(
         ui,
@@ -85,11 +91,7 @@ pub fn render(ui: &mut Ui, data: &Workspace, state: &mut HistoryState, ctx: &mut
             )
             .clicked()
             {
-                ctx.toast(pick(
-                    lang,
-                    "只读预览中，清空仍由主进程处理",
-                    "Read-only preview; clearing stays in the main process",
-                ));
+                state.confirm_clear = true;
             }
             if widgets::button(
                 ui,
@@ -99,14 +101,63 @@ pub fn render(ui: &mut Ui, data: &Workspace, state: &mut HistoryState, ctx: &mut
             )
             .clicked()
             {
-                ctx.toast(pick(
-                    lang,
-                    "只读预览中，清理仍由主进程处理",
-                    "Read-only preview; cleanup stays in the main process",
-                ));
+                request(
+                    ctx,
+                    state,
+                    "history.cleanup",
+                    serde_json::json!({}),
+                    pick(lang, "已清理失效记录", "Invalid records cleaned up"),
+                );
             }
         },
     );
+
+    if state.confirm_clear {
+        ui.add_space(8.0);
+        widgets::card(ui, palette, |ui| {
+            ui.add_space(10.0);
+            widgets::section_note(
+                ui,
+                palette,
+                pick(
+                    lang,
+                    "确定清空全部截图历史？文件与记录都会被删除，此操作不可撤销。",
+                    "Clear all capture history? Files and records are deleted; this cannot be undone.",
+                ),
+            );
+            ui.add_space(8.0);
+            widgets::action_row(ui, |ui| {
+                if widgets::button(
+                    ui,
+                    palette,
+                    pick(lang, "确认清空", "Clear everything"),
+                    ButtonKind::Danger,
+                )
+                .clicked()
+                {
+                    request(
+                        ctx,
+                        state,
+                        "history.clear",
+                        serde_json::json!({}),
+                        pick(lang, "截图历史已清空", "Capture history cleared"),
+                    );
+                    state.confirm_clear = false;
+                }
+                if widgets::button(
+                    ui,
+                    palette,
+                    pick(lang, "取消", "Cancel"),
+                    ButtonKind::Subtle,
+                )
+                .clicked()
+                {
+                    state.confirm_clear = false;
+                }
+            });
+            ui.add_space(10.0);
+        });
+    }
 
     if state.stats.is_none() {
         state.stats = Some(collect_stats(data));
@@ -402,7 +453,19 @@ fn batch_bar(
                     )
                     .clicked()
                     {
-                        ctx.toast(pick(lang, READONLY_DELETE_ZH, READONLY_DELETE_EN));
+                        if selected_count == 0 {
+                            ctx.toast(pick(lang, "请先选择截图", "Select a capture first"));
+                        } else {
+                            let ids = state.selected.iter().cloned().collect::<Vec<_>>();
+                            request(
+                                ctx,
+                                state,
+                                "history.delete-many",
+                                serde_json::json!({ "ids": ids }),
+                                pick(lang, "已删除所选截图", "Selected captures deleted"),
+                            );
+                            state.selected.clear();
+                        }
                     }
                     if widgets::button(
                         ui,
@@ -412,7 +475,18 @@ fn batch_bar(
                     )
                     .clicked()
                     {
-                        batch_export_toast(lang, selected_count, ctx);
+                        if selected_count == 0 {
+                            ctx.toast(pick(lang, "请先选择截图", "Select a capture first"));
+                        } else {
+                            let ids = state.selected.iter().cloned().collect::<Vec<_>>();
+                            request(
+                                ctx,
+                                state,
+                                "history.export-pdf",
+                                serde_json::json!({ "ids": ids }),
+                                pick(lang, "PDF 已导出", "PDF exported"),
+                            );
+                        }
                     }
                     if widgets::button(
                         ui,
@@ -422,24 +496,23 @@ fn batch_bar(
                     )
                     .clicked()
                     {
-                        batch_export_toast(lang, selected_count, ctx);
+                        if selected_count == 0 {
+                            ctx.toast(pick(lang, "请先选择截图", "Select a capture first"));
+                        } else {
+                            let ids = state.selected.iter().cloned().collect::<Vec<_>>();
+                            request(
+                                ctx,
+                                state,
+                                "history.export",
+                                serde_json::json!({ "ids": ids }),
+                                pick(lang, "所选截图已导出", "Selected captures exported"),
+                            );
+                        }
                     }
                 });
             },
         );
     });
-}
-
-fn batch_export_toast(lang: Language, selected: usize, ctx: &mut PageCtx) {
-    if selected == 0 {
-        ctx.toast(pick(lang, "请先选择截图", "Select a capture first"));
-    } else {
-        ctx.toast(pick(
-            lang,
-            "只读预览中，导出仍由主进程处理",
-            "Read-only preview; export stays in the main process",
-        ));
-    }
 }
 
 fn history_grid(
@@ -672,8 +745,17 @@ fn history_card(
         )
         .clicked()
         {
-            ui.ctx().copy_text(original_path.clone());
-            ctx.toast(t(lang, "config.history.address-copied"));
+            request(
+                ctx,
+                state,
+                "history.copy",
+                serde_json::json!({ "id": entry.id }),
+                pick(
+                    lang,
+                    "截图已复制到剪贴板",
+                    "Capture copied to the clipboard",
+                ),
+            );
         }
         if widgets::button(
             &mut actions_ui,
@@ -683,11 +765,13 @@ fn history_card(
         )
         .clicked()
         {
-            ctx.toast(pick(
-                lang,
-                "只读预览中，打开位置仍由主进程处理",
-                "Read-only preview; revealing the file stays in the main process",
-            ));
+            request(
+                ctx,
+                state,
+                "history.reveal",
+                serde_json::json!({ "id": entry.id }),
+                pick(lang, "已在资源管理器中定位", "Revealed in Explorer"),
+            );
         }
         if widgets::button(
             &mut actions_ui,
@@ -697,7 +781,14 @@ fn history_card(
         )
         .clicked()
         {
-            ctx.toast(pick(lang, READONLY_DELETE_ZH, READONLY_DELETE_EN));
+            request(
+                ctx,
+                state,
+                "history.delete",
+                serde_json::json!({ "id": entry.id }),
+                pick(lang, "截图已删除", "Capture deleted"),
+            );
+            state.selected.remove(&entry.id);
         }
 
         let stroke = if selected {
@@ -773,6 +864,29 @@ fn selection_box(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response
+}
+
+fn request(
+    ctx: &mut PageCtx,
+    state: &mut HistoryState,
+    method: &str,
+    params: serde_json::Value,
+    success: &str,
+) {
+    let id = ctx.bridge.call(method, params);
+    state.pending.push((id, success.to_owned()));
+}
+
+fn poll_requests(state: &mut HistoryState, ctx: &mut PageCtx) {
+    let mut remaining = Vec::new();
+    for (id, success) in std::mem::take(&mut state.pending) {
+        match ctx.bridge.take(id) {
+            Some(crate::bridge::Reply::Ok(_)) => ctx.toast(success),
+            Some(crate::bridge::Reply::Err(message)) => ctx.toast(message),
+            None => remaining.push((id, success)),
+        }
+    }
+    state.pending = remaining;
 }
 
 fn filtered_entries<'a>(

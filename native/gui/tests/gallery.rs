@@ -40,49 +40,46 @@ fn capture(route: &str, theme: ThemeMode, name: &str, setup: impl FnOnce(&mut Ap
         });
     harness.run();
     let image = harness.render().expect("gallery render");
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join("screenshots");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = root.join("target").join("screenshots");
     std::fs::create_dir_all(&directory).unwrap();
     image.save(directory.join(format!("{name}.png"))).unwrap();
+    let docs = root
+        .join("..")
+        .join("..")
+        .join("docs")
+        .join("gui-rewrite")
+        .join("screenshots");
+    std::fs::create_dir_all(&docs).unwrap();
+    image.save(docs.join(format!("{name}.png"))).unwrap();
 }
 
 #[test]
 #[ignore = "writes the documentation screenshot gallery"]
 fn refresh_gallery() {
+    let routes = [
+        ("home", "home"),
+        ("translation", "translation"),
+        ("chat", "chat"),
+        ("history", "history"),
+        ("recording", "recording"),
+        ("device-battery", "device-battery"),
+        ("selection-toolbar", "selection-toolbar"),
+        ("local-search", "local-search"),
+        ("clipboard-history", "clipboard"),
+        ("usage", "usage"),
+        ("settings-general", "settings-general"),
+        ("settings-function", "settings-function"),
+        ("models", "models"),
+        ("settings-system", "settings-system"),
+        ("about", "about"),
+    ];
     for (theme, suffix) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
-        capture("home", theme, &format!("gallery-home-{suffix}"), |_| {});
-        capture(
-            "home",
-            theme,
-            &format!("gallery-home-shortcuts-{suffix}"),
-            |app| app.home.tab = HomeTab::Shortcuts,
-        );
-        capture(
-            "history",
-            theme,
-            &format!("gallery-history-{suffix}"),
-            |_| {},
-        );
-        capture("usage", theme, &format!("gallery-usage-{suffix}"), |_| {});
-        capture(
-            "settings-general",
-            theme,
-            &format!("gallery-settings-{suffix}"),
-            |_| {},
-        );
-        capture(
-            "clipboard-history",
-            theme,
-            &format!("gallery-clipboard-{suffix}"),
-            |_| {},
-        );
-        capture("about", theme, &format!("gallery-about-{suffix}"), |_| {});
-        capture(
-            "settings-function",
-            theme,
-            &format!("gallery-placeholder-{suffix}"),
-            |_| {},
-        );
+        for (route, name) in routes {
+            capture(route, theme, &format!("{name}-{suffix}"), |_| {});
+        }
+        capture("home", theme, &format!("home-shortcuts-{suffix}"), |app| {
+            app.home.tab = HomeTab::Shortcuts
+        });
     }
 }

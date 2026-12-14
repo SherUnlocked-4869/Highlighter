@@ -1,0 +1,82 @@
+# Rust GUI rewrite — validation record (2026-12-14)
+
+Branch: `rust/gui-main-window` (base `58e6dd77`).
+
+## Gates
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --manifest-path native/gui/Cargo.toml --check` | ok |
+| `cargo clippy --manifest-path native/gui/Cargo.toml --all-targets -- -D warnings` | ok |
+| `cargo test --manifest-path native/gui/Cargo.toml` | **115 passed / 0 failed / 2 ignored** (40 lib + 75 integration) |
+| `npm run test:gui` | same cargo test target |
+| `npm run build:gui` | `native/gui/bin/HighlighterGui.exe` **9,588,736 bytes** |
+| `HighlighterGui.exe --demo --smoke --route home` | exit 0 |
+| `HighlighterGui.exe --window clipboard --demo --smoke` | exit 0 |
+| `HighlighterGui.exe --window search --demo --smoke` | exit 0 |
+| `node --test test/gui-bridge.test.js test/gui-commands.test.js` | **11 passed** |
+| repo `npm test` (with the AGENTS.md spawn hook / TMP / E2E root) | **3863 passed / 0 failed** |
+| `npm run check` | ok (JS syntax 720 files, architecture, i18n, review evidence) |
+| `npx electron-builder --win dir --x64` | ok |
+| `npx electron-builder --win nsis portable --x64` | ok |
+| packaged `resources/native/gui/HighlighterGui.exe --demo --smoke --route models` | exit 0 |
+
+The two ignored tests are the real-user-data read-only probe (requires
+`HIGHLIGHTER_REAL_DATA_ROOT`) and the documentation gallery generator.
+
+## Real data read-only smoke
+
+Data root: `D:\documet\highlighter` (not written by this branch).
+
+```text
+HighlighterGui.exe --data-root D:\documet\highlighter --smoke --route settings-system
+exit 0
+```
+
+Size + mtime before/after, unchanged:
+
+| File | Bytes | Last write (UTC) |
+| --- | ---: | --- |
+| `config/config.json` | 172095 | 2026-12-11T07:28:07Z |
+| `config/history.json` | 22131 | 2026-08-19T11:06:22Z |
+| `usage/usage.db` | 7639040 | 2026-12-14T01:59:09Z |
+| `clipboard/clipboard.sqlite3` | 1855488 | 2026-12-14T03:37:34Z |
+
+## Release artifacts
+
+| Artifact | Bytes |
+| --- | ---: |
+| `dist/Highlighter-Setup-5.2.1.exe` | 165,472,513 |
+| `dist/Highlighter-5.2.1-portable.exe` | 151,774,384 |
+| `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 9,588,736 |
+
+`app.asar` contains `main/services/gui-bridge.js`, `gui-commands.js` and
+`gui-host.js`; `extraResources` contains the native executable at
+`resources/native/gui/HighlighterGui.exe`.
+
+Signing: no certificate is installed on this host. `electron-builder` logged
+`no code signing certificate configured, signing is skipped`; `Highlighter.exe`,
+the installer/portable executable and `HighlighterGui.exe` are `NotSigned`.
+Signing and the NSIS install/uninstall smoke test require a release host with a
+certificate and a real desktop session.
+
+## Evidence screenshots
+
+- 15 routes × light/dark: `docs/gui-rewrite/screenshots/`.
+- Sub-views: `native/gui/target/screenshots/` (`models-provider-editor-light`,
+  `models-feature-light`, `function-settings-*-{capture,ocr,record}`,
+  `local-search-editor-light`, `home-shortcuts-*`,
+  `selection-toolbar-light/dark`, `recording-light/dark`, etc.).
+- `tests/gallery.rs` regenerates both directories:
+  `cargo test --manifest-path native/gui/Cargo.toml --test gallery -- --ignored`.
+
+## Known gaps at this record
+
+- WebView windows not migrated: recognition result (table/QR/document),
+  paragraph review, recording control bar/editor, pin, long capture, image
+  split, capture/annotation toolbar. The main window, clipboard panel and local
+  search are native.
+- Recording page has no microphone level pre-flight equivalent.
+- No real-device dual-monitor/DPI/installer-update verification from this host.
+- Bridge is authenticated loopback RPC, not an OS-level ACL boundary.
+- Signing blocked on a certificate (external).

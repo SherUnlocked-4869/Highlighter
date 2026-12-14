@@ -15,10 +15,19 @@ function install({ ipcMain, app, powerMonitor, windowState, getMainWindow, state
   let resumeTimer = null
   let disposed = false
   let quitting = false
+  // The native page asks for snapshots over the GUI bridge instead of owning a
+  // renderer window. `nativeActive` keeps the helper awake while the Rust page
+  // is open even when Electron has no main BrowserWindow (native entry mode).
+  let nativeActive = false
+  let snapshotListener = null
 
   function visibleBatteryPage() {
     return !disposed && route === ROUTE && window && window === getMainWindow() &&
       !window.isDestroyed() && !window.webContents.isDestroyed() && window.isVisible() && !window.isMinimized()
+  }
+
+  function pageActive() {
+    return nativeActive || Boolean(visibleBatteryPage())
   }
 
   const service = createDeviceBatteryService({
@@ -30,12 +39,15 @@ function install({ ipcMain, app, powerMonitor, windowState, getMainWindow, state
     setTimer,
     clearTimer,
     onSnapshot(snapshot) {
+      if (snapshotListener) {
+        try { snapshotListener(snapshot) } catch (error) { log('Device battery listener failed:', error?.message || String(error)) }
+      }
       if (!visibleBatteryPage()) return
       try { window.webContents.send(FEED, snapshot) } catch { /* window closed before delivery */ }
     }
   })
 
-  function synchronize() { service.setActive(!suspended && Boolean(visibleBatteryPage())) }
+  function synchronize() { service.setActive(!suspended && pageActive()) }
 
   function invalidate() {
     route = null
@@ -136,7 +148,32 @@ function install({ ipcMain, app, powerMonitor, windowState, getMainWindow, state
     return true
   }
 
-  return { beforeNavigate: (target) => { if (target !== ROUTE) invalidate() }, shutdownBeforeQuit }
+  return {
+    beforeNavigate: (target) => { if (target !== ROUTE) invalidate() },
+    shutdownBeforeQuit,
+    // GUI bridge surface: no BrowserWindow is involved, so the caller owns the
+    // page lifetime with setNativeActive(). snapshots are still produced by the
+    // same helper process and state file.
+    setNativeActive(active) {
+      nativeActive = active === true
+      synchronize()
+      return { active: nativeActive }
+    },
+    snapshot() {
+      nativeActive = true
+      synchronize()
+      return service.getSnapshot()
+    },
+    refresh() {
+      nativeActive = true
+      synchronize()
+      return service.refresh()
+    },
+    onSnapshot(listener) {
+      snapshotListener = typeof listener === 'function' ? listener : null
+      return () => { if (snapshotListener === listener) snapshotListener = null }
+    }
+  }
 }
 
 module.exports = { install, FEED }

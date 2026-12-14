@@ -8,8 +8,18 @@ use crate::theme::ThemeMode;
 #[derive(Clone, Debug, Default)]
 pub struct Options {
     pub data_root: Option<PathBuf>,
+    /// Path to the Electron-issued bridge locator (`gui-bridge.json`).
+    pub bridge: Option<PathBuf>,
     pub demo: bool,
     pub readonly: bool,
+    /// Hide the main window on close instead of exiting; Electron keeps the tray
+    /// (and the bridge) alive, and a later `window.open` event restores it.
+    pub hide_on_close: bool,
+    /// Electron PID. Accepted now so the host can supervise the child; the
+    /// native side uses the bridge quit event for a clean shutdown.
+    pub parent_pid: Option<u32>,
+    /// Auxiliary native window kind (clipboard, search, recognition, ...).
+    pub window: Option<String>,
     pub theme: Option<ThemeMode>,
     pub route: Option<String>,
     pub lang: Option<Language>,
@@ -29,6 +39,18 @@ impl Options {
                 "--demo" => options.demo = true,
                 "--smoke" => options.smoke = true,
                 "--readonly" | "--read-only" => options.readonly = true,
+                "--hide-on-close" => options.hide_on_close = true,
+                "--bridge" => {
+                    let value = args.next().ok_or("--bridge needs a locator path")?;
+                    options.bridge = Some(PathBuf::from(value));
+                }
+                "--parent-pid" => {
+                    let value = args.next().ok_or("--parent-pid needs a number")?;
+                    options.parent_pid = Some(value.parse().map_err(|_| "invalid --parent-pid")?);
+                }
+                "--window" => {
+                    options.window = Some(args.next().ok_or("--window needs a kind")?);
+                }
                 "--data-root" => {
                     let value = args.next().ok_or("--data-root needs a path")?;
                     options.data_root = Some(PathBuf::from(value));
@@ -94,9 +116,12 @@ impl Options {
          Usage: highlighter-gui [options]\n\n\
          Options:\n\
            --data-root <path>   Use a specific Highlighter data root\n\
+           --bridge <path>      Electron bridge locator (gui-bridge.json)\n\
            --demo               Use deterministic demo data (no user data)\n\
            --smoke              Open a hidden window for ~60 frames, then exit\n\
-           --readonly           Never write settings back (default for now)\n\
+           --hide-on-close      Hide instead of exiting (Electron tray owns quit)\n\
+           --window <kind>      Run one auxiliary native window (clipboard, ...)\n\
+           --readonly           Never write settings back\n\
            --theme <mode>       light | dark | auto\n\
            --route <name>       Initial page (home, history, usage, ...)\n\
            --lang <code>        zh-CN | zh-TW | en-US\n\

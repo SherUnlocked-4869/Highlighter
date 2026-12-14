@@ -152,7 +152,9 @@ test('main process keeps data-root migration privileged, serialized, and restart
   assert.match(dataRootDomain, /function getInfo\(\)[\s\S]*customized: !!dataRootContext\.paths/)
   assert.match(dataRootDomain, /path: dataRootContext\.paths\?\.root \|\| dataRootContext\.legacyUserData/)
   assert.match(dataRootDomain, /function open\(\)[\s\S]*shell\.openPath\(dataRootContext\.paths\?\.root \|\| app\.getPath\('userData'\)\)/)
-  assert.match(ipcIndex, /registerDataRootIpc\(\{[\s\S]*controller: dataRootDomain\.createController\(\)/)
+  // The controller is created once and shared with the native GUI bridge; the
+  // registration still receives a data-root controller (never a raw domain).
+  assert.match(ipcIndex, /registerDataRootIpc\(\{[\s\S]*controller: (dataRootDomain\.createController\(\)|dataRootController)/)
   const change = section(dataRootDomain, 'async function changeDataRoot()', 'async function chooseInitialDataRoot()')
   assert.doesNotMatch(change, /只有便携版/)
   assert.match(change, /isMigrationInProgress\(\) \|\| fs\.existsSync\(dataRootContext\.pendingPath\)/)

@@ -86,7 +86,8 @@ function createClipboardDomain({ app, BrowserWindow, screen, nativeTheme, sessio
   // section 5.2 and the "wiring suggestion" block at the end of this domain.
   getOcrService, getPinDomain, clipboard: electronClipboard, writeClipboardText,
   buildTableFromOcr = defaultBuildTableFromOcr, buildXlsxBuffer = defaultBuildXlsxBuffer,
-  fs: fileSystem = fsDefault }) {
+  fs: fileSystem = fsDefault,
+  openNativePanel = null, closeNativePanel = null, isNativePanelOpen = null }) {
   const executable = path.join(app.isPackaged ? process.resourcesPath : rootDirectory, 'native', 'clipboard', ...(app.isPackaged ? [] : ['bin']), 'HighlighterClipboard.exe')
   const service = new ClipboardService({ executable, directory, getHook })
   // B01 (plan item 05): the capture domain publishes private screenshots through this.
@@ -94,6 +95,7 @@ function createClipboardDomain({ app, BrowserWindow, screen, nativeTheme, sessio
   let win = null; let generation = null; let releaseTimer = null; let panelSession = null
   let confirmationOpen = false; let readyToShow = false; let disposed = false
   let wantsVisible = false; let hiddenAt = null
+  let nativePanelOpen = false
   let targetId = null; let presentation = 0; let opening = false
   let pasteInProgress = false; let releaseAfterPaste = false; let pasteFeedback = null
   let shutdownPromise = null; let shutdownComplete = false
@@ -260,6 +262,11 @@ function createClipboardDomain({ app, BrowserWindow, screen, nativeTheme, sessio
     feedback.clear()
     notePanelVisibility(false)
     wantsVisible = false
+    if (nativePanelOpen) {
+      nativePanelOpen = false
+      try { closeNativePanel?.() } catch { /* native process already gone */ }
+      return
+    }
     targetId = null; ++presentation; opening = false
     if (!pasteInProgress) service.command('paste.clear').catch(() => {})
     if (!win || win.isDestroyed()) return
@@ -335,6 +342,19 @@ function createClipboardDomain({ app, BrowserWindow, screen, nativeTheme, sessio
     if (disposed || pasteInProgress || isMigrationInProgress() || isGameModeEnabled()) return false
     if (!getSettings().clipboard.enabled) return false
     clearTimeout(releaseTimer); releaseTimer = null
+    // Native entry: one Rust panel process per open. It reads the same sidecar
+    // through the GUI bridge, so no BrowserWindow is created here.
+    if (nativePanelOpen && (typeof isNativePanelOpen !== 'function' || isNativePanelOpen())) {
+      hide()
+      return true
+    }
+    nativePanelOpen = false
+    if (typeof openNativePanel === 'function' && openNativePanel()) {
+      nativePanelOpen = true
+      wantsVisible = true
+      notePanelVisibility(true)
+      return true
+    }
     if (win && !win.isDestroyed()) {
       if (feedback.active) { hide(); clearTimeout(releaseTimer); releaseTimer = null; if (win) { wantsVisible = true; notePanelVisibility(true); present() } else return show() }
       else if (win.isVisible() || wantsVisible) hide()
@@ -769,6 +789,24 @@ function createClipboardDomain({ app, BrowserWindow, screen, nativeTheme, sessio
     if (!claim || claim.owner !== event.sender.id || claim.expires < Date.now() || service.snapshot().datasetId !== claim.dataset) throw new Error('INVALID_CLEAR_TOKEN')
     return service.command('clear', { includePinned: claim.scope === 'all', revision: claim.revision, operationId })
   }
+  // GUI bridge: the native panel shows its own confirmation, so the bridge needs
+  // the two phases without a WebContents owner. The revision/dataset checks stay:
+  // a clear prepared against an older history revision is still rejected by the
+  // sidecar if the history changed in between.
+  async function bridgeClear(scope, operationId) {
+    if (!['ordinary', 'all'].includes(scope)) throw new Error('INVALID_SCOPE')
+    const state = await service.refresh()
+    const count = scope === 'all' ? state.itemCount : state.itemCount - state.pinnedCount
+    if (!count) return { cleared: false, count: 0 }
+    const result = await service.command('clear', { includePinned: scope === 'all', revision: state.revision, operationId })
+    return { cleared: true, count, result }
+  }
+  // The settings page asks for a fresh capacity snapshot; there is no panel
+  // visibility to gate a refresh on in the native window.
+  async function bridgeStatus() {
+    try { await service.refresh() } catch { /* keep the cached snapshot */ }
+    return statusSnapshot()
+  }
   async function applySettings() {
     if (automation) return
     const settings = getSettings().clipboard
@@ -796,6 +834,7 @@ function createClipboardDomain({ app, BrowserWindow, screen, nativeTheme, sessio
   // `thumbnails` is exposed alongside `service`: both are seams for the unit
   // tests, which replace the backend and assert on the byte cache directly.
   return { service, thumbnails, ownsWindow, show, hide, applySettings, start,
+    bridgeClear, bridgeStatus,
     // B01 (plan item 05): the private clipboard publication used by screenshots. It is a
     // direct native write (no history entry, works with history disabled) and it answers a
     // receipt, so the capture domain never has to guess whether the pixels landed.

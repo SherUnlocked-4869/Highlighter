@@ -18,7 +18,7 @@ const regionPresets = require('../../shared/region-presets')
 const { registerSettingsIpc } = require('./settings-ipc')
 const { createHistoryOcrIndexer } = require('../services/history-ocr-indexer')
 const { createCodingPlanIpcController, registerCodingPlanIpc } = require('./coding-plan-ipc')
-const { registerHistoryIpc } = require('./history-ipc')
+const { createHistoryPdfController, registerHistoryIpc } = require('./history-ipc')
 const { registerShortcutIpc } = require('./shortcut-ipc')
 const { registerAppIpc } = require('./app-ipc')
 const { createDiagnosticsIpcController, registerDiagnosticsIpc } = require('./diagnostics-ipc')
@@ -42,6 +42,9 @@ const {
   registerRegionFeatureIpc
 } = require('../services/feature-services-bootstrap')
 const usageFeature = require('../services/usage-feature')
+const { createGuiBridge } = require('../services/gui-bridge')
+const { createGuiCommands } = require('../services/gui-commands')
+const { createGuiHost } = require('../services/gui-host')
 
 function createSettingsFacade(getSettingsService) {
   return {
@@ -180,10 +183,12 @@ function registerAllIpc({
   recordDomain,
   searchDomain,
   selectionDomain,
+  clipboardDomain = null,
   ocrController,
   ocrServiceRef,
   functionRouter,
   resolveUpdateService,
+  deviceBattery = null,
   // Injectable only so the registration test can keep the usage feature (worker, SQLite) out of
   // the process; production always uses the real installer.
   installUsageFeature = (deps) => usageFeature.install(deps)
@@ -307,14 +312,16 @@ function registerAllIpc({
     })
   })
 
+  const dataRootController = dataRootDomain.createController()
   registerDataRootIpc({
     ipcMain,
-    controller: dataRootDomain.createController()
+    controller: dataRootController
   })
 
+  const historyFacade = createHistoryFacade({ getHistoryService, performanceMonitor, ocrIndexer: historyOcrIndexer })
   registerHistoryIpc({
     ipcMain,
-    historyService: createHistoryFacade({ getHistoryService, performanceMonitor, ocrIndexer: historyOcrIndexer }),
+    historyService: historyFacade,
     copyItem: (item) => {
       if (!fs.existsSync(item.filePath)) return false
       const width = Number(item.width) || 0
@@ -330,6 +337,11 @@ function registerAllIpc({
       return true
     },
     chooseExportDirectory: () => windowActions.pickDirectory({ title: '选择截图导出目录' }),
+    BrowserWindow
+  })
+  const historyPdfExport = createHistoryPdfController({
+    historyService: historyFacade,
+    getSettings,
     BrowserWindow
   })
 
@@ -398,9 +410,10 @@ function registerAllIpc({
     controller: ocrController
   })
 
+  const searchController = searchDomain.createSearchController()
   registerSearchIpc({
     ipcMain,
-    controller: searchDomain.createSearchController()
+    controller: searchController
   })
 
   const recordController = recordDomain.createRecordingController()
@@ -414,7 +427,7 @@ function registerAllIpc({
     controller: selectionDomain.createIpcController()
   })
 
-  installUsageFeature({
+  const usageFeatureInstance = installUsageFeature({
     ipcMain,
     app,
     getPaths: () => getPaths(),
@@ -425,7 +438,53 @@ function registerAllIpc({
 
   // The tray/selection-toolbar window listeners stay in main.js by design (D26): they are the
   // only channels the main page's preload owns directly and they need the reclaimer's arm().
-  return { recordController, isHistoryOcrBusy: historyOcrIndexer.isBusy }
+  //
+  // Native GUI bridge: registered last so every service above exists. The host
+  // is created after the command table only because the table needs a way to
+  // open native windows; the getter breaks that single cycle.
+  let guiHost = null
+  const guiCommands = createGuiCommands({
+    app,
+    getPaths: () => getPaths(),
+    getSettings,
+    settingsService,
+    settingsEffects,
+    preparePatch,
+    assertWritable,
+    historyService: historyFacade,
+    historyPdfExport,
+    usageFeature: usageFeatureInstance,
+    clipboardDomain,
+    windowActions,
+    dataRootController,
+    resolveUpdateService,
+    getInstallType,
+    aiClient,
+    resolveAiAssignment,
+    deviceBattery,
+    recordController,
+    searchController,
+    ocrController,
+    functionRouter,
+    clipboard,
+    nativeImage,
+    log,
+    getGuiHost: () => guiHost
+  })
+  const guiBridge = createGuiBridge({ app, commandRouter: guiCommands, log })
+  guiHost = createGuiHost({
+    app,
+    rootDirectory: path.join(__dirname, '..', '..'),
+    bridge: guiBridge,
+    getSettings,
+    getDataRoot: () => getPaths()?.root || null,
+    log
+  })
+  if (guiHost.enabled()) {
+    void guiBridge.start().catch((error) => log('GUI bridge failed to start:', error?.message || String(error)))
+  }
+
+  return { recordController, isHistoryOcrBusy: historyOcrIndexer.isBusy, guiHost, guiBridge, guiCommands }
 }
 
 module.exports = { registerAllIpc, createHistoryFacade, createSettingsFacade }

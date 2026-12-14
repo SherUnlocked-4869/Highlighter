@@ -192,14 +192,15 @@ fn appearance(ui: &mut Ui, palette: &Palette, draft: &mut SettingsDraft, ctx: &m
             },
         );
 
-        switch_row(
+        if switch_row(
             ui,
             palette,
-            ctx,
             t(lang, "config.appearance.compact"),
             None,
             &mut draft.compact,
-        );
+        ) {
+            ctx.save_settings(serde_json::json!({ "compact": draft.compact }));
+        }
 
         widgets::form_row(
             ui,
@@ -214,8 +215,8 @@ fn appearance(ui: &mut Ui, palette: &Palette, draft: &mut SettingsDraft, ctx: &m
                     r"D:\Pictures\skin.jpg",
                     360.0,
                 );
-                if response.changed() {
-                    preview_toast(ctx);
+                if response.lost_focus() {
+                    ctx.save_settings(serde_json::json!({ "skinPath": draft.skin_path.trim() }));
                 }
             },
         );
@@ -230,7 +231,7 @@ fn appearance(ui: &mut Ui, palette: &Palette, draft: &mut SettingsDraft, ctx: &m
                 let response = widgets::slider(ui, palette, &mut value, 0.0..=100.0, 240.0);
                 if response.changed() {
                     draft.skin_opacity = value.clamp(0.0, 100.0);
-                    preview_toast(ctx);
+                    ctx.save_settings(serde_json::json!({ "skinOpacity": draft.skin_opacity }));
                 }
             },
         );
@@ -251,8 +252,8 @@ fn appearance(ui: &mut Ui, palette: &Palette, draft: &mut SettingsDraft, ctx: &m
                     540.0,
                     130.0,
                 );
-                if response.changed() {
-                    preview_toast(ctx);
+                if response.lost_focus() {
+                    ctx.save_settings(serde_json::json!({ "customCss": draft.custom_css }));
                 }
             },
         );
@@ -308,38 +309,42 @@ fn startup(ui: &mut Ui, palette: &Palette, draft: &mut SettingsDraft, ctx: &mut 
     let lang = ctx.lang;
     widgets::section_title(ui, palette, t(lang, "config.general.startup-section"));
     widgets::form_card(ui, palette, |ui| {
-        switch_row(
+        if switch_row(
             ui,
             palette,
-            ctx,
             t(lang, "config.settings-system.auto-start"),
             None,
             &mut draft.auto_start,
-        );
-        switch_row(
+        ) {
+            ctx.save_settings(serde_json::json!({ "system": { "autoStart": draft.auto_start } }));
+        }
+        if switch_row(
             ui,
             palette,
-            ctx,
             t(lang, "config.settings-system.enable-tray"),
             None,
             &mut draft.enable_tray,
-        );
-        switch_row(
+        ) {
+            ctx.save_settings(serde_json::json!({ "system": { "enableTray": draft.enable_tray } }));
+        }
+        if switch_row(
             ui,
             palette,
-            ctx,
             t(lang, "config.settings-system.run-log"),
             None,
             &mut draft.run_log,
-        );
-        switch_row(
+        ) {
+            ctx.save_settings(serde_json::json!({ "system": { "runLog": draft.run_log } }));
+        }
+        if switch_row(
             ui,
             palette,
-            ctx,
             t(lang, "config.settings-system.game-mode"),
             Some(t(lang, "config.settings-system.game-mode-hint")),
             &mut draft.game_mode,
-        );
+        ) {
+            ctx.save_settings(serde_json::json!({ "system": { "gameMode": draft.game_mode } }));
+        }
 
         let stable = t(lang, "config.about.channel-stable");
         let beta = t(lang, "config.about.channel-beta");
@@ -363,18 +368,23 @@ fn startup(ui: &mut Ui, palette: &Palette, draft: &mut SettingsDraft, ctx: &mut 
                     "settings-update-channel",
                 ) {
                     draft.update_channel = if index == 1 { "beta" } else { "stable" }.to_owned();
-                    preview_toast(ctx);
+                    ctx.save_settings(
+                        serde_json::json!({ "system": { "updateChannel": draft.update_channel } }),
+                    );
                 }
             },
         );
-        switch_row(
+        if switch_row(
             ui,
             palette,
-            ctx,
             t(lang, "config.about.auto-check-updates"),
             Some(t(lang, "config.about.auto-check-updates-hint")),
             &mut draft.auto_check_updates,
-        );
+        ) {
+            ctx.save_settings(
+                serde_json::json!({ "system": { "autoCheckUpdates": draft.auto_check_updates } }),
+            );
+        }
     });
 }
 
@@ -384,34 +394,36 @@ fn modules(ui: &mut Ui, palette: &Palette, draft: &mut SettingsDraft, ctx: &mut 
     widgets::section_note(ui, palette, t(lang, "config.plugins.description"));
     ui.add_space(10.0);
     widgets::form_card(ui, palette, |ui| {
-        switch_row(
+        if switch_row(
             ui,
             palette,
-            ctx,
             t(lang, "config.plugin.ocr-title"),
             Some(t(lang, "config.plugin.ocr-description")),
             &mut draft.ocr_enabled,
-        );
-        switch_row(
+        ) {
+            ctx.save_settings(serde_json::json!({ "plugins": { "ocr": draft.ocr_enabled } }));
+        }
+        if switch_row(
             ui,
             palette,
-            ctx,
             t(lang, "config.plugin.ai-title"),
             Some(t(lang, "config.plugin.ai-description")),
             &mut draft.ai_enabled,
-        );
-        switch_row(
+        ) {
+            ctx.save_settings(serde_json::json!({ "plugins": { "ai": draft.ai_enabled } }));
+        }
+        if switch_row(
             ui,
             palette,
-            ctx,
             t(lang, "config.plugin.video-title"),
             Some(t(lang, "config.plugin.video-description")),
             &mut draft.record_enabled,
-        );
-        switch_row(
+        ) {
+            ctx.save_settings(serde_json::json!({ "plugins": { "video": draft.record_enabled } }));
+        }
+        if switch_row(
             ui,
             palette,
-            ctx,
             t(lang, "clipboard.title"),
             Some(pick(
                 lang,
@@ -419,11 +431,14 @@ fn modules(ui: &mut Ui, palette: &Palette, draft: &mut SettingsDraft, ctx: &mut 
                 "Local clipboard history capture and capacity management.",
             )),
             &mut draft.clipboard_enabled,
-        );
-        switch_row(
+        ) {
+            ctx.save_settings(
+                serde_json::json!({ "clipboard": { "enabled": draft.clipboard_enabled } }),
+            );
+        }
+        if switch_row(
             ui,
             palette,
-            ctx,
             t(lang, "config.route.usage"),
             Some(pick(
                 lang,
@@ -431,11 +446,12 @@ fn modules(ui: &mut Ui, palette: &Palette, draft: &mut SettingsDraft, ctx: &mut 
                 "Token usage from local AI CLIs.",
             )),
             &mut draft.usage_enabled,
-        );
-        switch_row(
+        ) {
+            ctx.save_settings(serde_json::json!({ "usage": { "enabled": draft.usage_enabled } }));
+        }
+        if switch_row(
             ui,
             palette,
-            ctx,
             t(lang, "config.route.local-search"),
             Some(pick(
                 lang,
@@ -443,7 +459,11 @@ fn modules(ui: &mut Ui, palette: &Palette, draft: &mut SettingsDraft, ctx: &mut 
                 "Search local file names and paths through Everything.",
             )),
             &mut draft.local_search_enabled,
-        );
+        ) {
+            ctx.save_settings(
+                serde_json::json!({ "search": { "useBundledEverything": draft.local_search_enabled } }),
+            );
+        }
     });
     ui.add_space(10.0);
     widgets::section_note(
@@ -451,8 +471,8 @@ fn modules(ui: &mut Ui, palette: &Palette, draft: &mut SettingsDraft, ctx: &mut 
         palette,
         pick(
             lang,
-            "功能模块开关当前只联动 GUI 预览，写回配置将在主进程接入后启用。",
-            "Module switches only drive the GUI preview for now; writing them back lands with the main-process bridge.",
+            "所有开关即时保存到 config.json；主题、语言、圆角和主色也会同步到主进程。",
+            "Every switch saves to config.json immediately; theme, language, radius and accent sync to the main process too.",
         ),
     );
 }
@@ -460,24 +480,17 @@ fn modules(ui: &mut Ui, palette: &Palette, draft: &mut SettingsDraft, ctx: &mut 
 fn switch_row(
     ui: &mut Ui,
     palette: &Palette,
-    ctx: &mut PageCtx,
     label: &str,
     hint: Option<&str>,
     value: &mut bool,
-) {
+) -> bool {
+    let mut clicked = false;
     widgets::form_row(ui, palette, label, hint, |ui| {
         if widgets::switch(ui, palette, value).clicked() {
-            preview_toast(ctx);
+            clicked = true;
         }
     });
-}
-
-fn preview_toast(ctx: &mut PageCtx) {
-    ctx.toast(pick(
-        ctx.lang,
-        "GUI 预览：设置尚未写回配置文件",
-        "GUI preview: settings are not written back to the config file yet",
-    ));
+    clicked
 }
 
 /// A form row whose control needs more than the 48px rhythm (textareas).

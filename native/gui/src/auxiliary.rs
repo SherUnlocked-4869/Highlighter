@@ -1,0 +1,1211 @@
+//! Standalone native windows (clipboard panel, search, recognition, ...).
+//!
+//! These run in their own `HighlighterGui.exe --window <kind>` process, one
+//! window per process. They share the bridge, theme, fonts and icon cache with
+//! the main window but never load a WebView. The main window remains the
+//! product entry; this module is the auxiliary-window host.
+
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use egui::{
+    Align, Color32, CornerRadius, FontId, Frame, Label, Layout, Margin, RichText, Sense, Stroke,
+    Ui, Vec2,
+};
+
+use crate::bridge::{Bridge, Reply};
+use crate::cli::Options;
+use crate::data::Workspace;
+use crate::fonts;
+use crate::i18n::{pick, t, Language};
+use crate::icons::{Icon, IconCache};
+use crate::theme::{display_font, Palette, Theme, ThemeMode, STATUS_RAIL_HEIGHT, TITLEBAR_HEIGHT};
+use crate::ui::images::ImageCache;
+use crate::ui::widgets;
+
+pub fn run(options: Options) -> eframe::Result<()> {
+    let kind = options
+        .window
+        .clone()
+        .unwrap_or_else(|| "clipboard".to_owned());
+    let workspace = Workspace::load(&options);
+    let (size, min, title, app_id) = match kind.as_str() {
+        "search" => (
+            [840.0, 620.0],
+            [620.0, 420.0],
+            "Highlighter 本地搜索",
+            "highlighter-search",
+        ),
+        "recognition" => (
+            [720.0, 640.0],
+            [480.0, 400.0],
+            "Highlighter 识别结果",
+            "highlighter-recognition",
+        ),
+        "paragraph-review" => (
+            [760.0, 680.0],
+            [520.0, 480.0],
+            "Highlighter 段落审阅",
+            "highlighter-paragraph-review",
+        ),
+        "record-control" => (
+            [420.0, 120.0],
+            [420.0, 120.0],
+            "Highlighter 录制",
+            "highlighter-record-control",
+        ),
+        _ => (
+            [480.0, 640.0],
+            [380.0, 420.0],
+            "Highlighter",
+            "highlighter-clipboard",
+        ),
+    };
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_app_id(app_id)
+        .with_inner_size(size)
+        .with_min_inner_size(min)
+        .with_decorations(false)
+        .with_resizable(true);
+    let viewport = if options.smoke {
+        viewport
+            .with_visible(false)
+            .with_position([-32000.0, -32000.0])
+    } else {
+        viewport
+    };
+    let native_options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    if options.smoke {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(2));
+            std::process::exit(0);
+        });
+    }
+    eframe::run_native(
+        title,
+        native_options,
+        Box::new(move |cc| {
+            fonts::install(&cc.egui_ctx);
+            Ok(Box::new(AuxApp::new(kind, workspace, options, cc)))
+        }),
+    )
+}
+
+struct AuxApp {
+    kind: String,
+    options: Options,
+    bridge: Bridge,
+    lang: Language,
+    theme_mode: ThemeMode,
+    theme: Theme,
+    radius: f32,
+    icons: IconCache,
+    images: ImageCache,
+    panel: ClipboardPanel,
+    search: SearchPanel,
+    quit_on_blur: bool,
+    was_focused: bool,
+}
+
+impl AuxApp {
+    fn new(
+        kind: String,
+        workspace: Workspace,
+        options: Options,
+        cc: &eframe::CreationContext<'_>,
+    ) -> Self {
+        let lang = options
+            .lang
+            .unwrap_or_else(|| Language::from_setting(&workspace.settings.language));
+        let theme_mode = options
+            .theme
+            .unwrap_or_else(|| ThemeMode::from_setting(&workspace.settings.theme));
+        let radius = workspace.settings.radius();
+        let accent = crate::theme::parse_hex_color(&workspace.settings.main_color)
+            .unwrap_or(Color32::from_rgb(0xc2, 0x41, 0x0c));
+        let mode = Theme::resolve_mode(theme_mode, &cc.egui_ctx);
+        let bridge = if options.demo {
+            Bridge::offline()
+        } else {
+            Bridge::discover(&options)
+        };
+        bridge.attach_context(&cc.egui_ctx);
+        Self {
+            kind,
+            quit_on_blur: !options.demo,
+            options,
+            bridge,
+            lang,
+            theme_mode,
+            theme: Theme::new(mode, accent, radius),
+            radius,
+            icons: IconCache::default(),
+            images: ImageCache::default(),
+            panel: ClipboardPanel::default(),
+            search: SearchPanel::default(),
+            was_focused: false,
+        }
+    }
+}
+
+impl eframe::App for AuxApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let mode = Theme::resolve_mode(self.theme_mode, ctx);
+        if mode != self.theme.mode {
+            self.theme = Theme::new(mode, self.theme.accent, self.radius);
+        }
+        self.theme.apply(ctx);
+        let palette = self.theme.palette.clone();
+        let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
+        let mut close = false;
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if self.quit_on_blur && self.was_focused && !focused {
+            close = true;
+        }
+        self.was_focused = focused;
+
+        match self.kind.as_str() {
+            "clipboard" => {
+                if self.panel.quit_after_copy {
+                    close = true;
+                }
+                clipboard_panel(
+                    ctx,
+                    &palette,
+                    self.lang,
+                    &self.bridge,
+                    &mut self.icons,
+                    &mut self.images,
+                    &mut self.panel,
+                );
+                if self.panel.quit_after_copy {
+                    close = true;
+                }
+            }
+            "search" => {
+                search_panel(
+                    ctx,
+                    &palette,
+                    self.lang,
+                    &self.bridge,
+                    &mut self.icons,
+                    &mut self.search,
+                );
+                if self.search.quit {
+                    close = true;
+                }
+            }
+            other => {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    widgets::empty_state(
+                        ui,
+                        &palette,
+                        &mut self.icons,
+                        Icon::Info,
+                        other,
+                        pick(
+                            self.lang,
+                            "该原生窗口将在下一批次接入。",
+                            "This native window lands in the next batch.",
+                        ),
+                    );
+                });
+            }
+        }
+        if close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if self.options.smoke {
+            ctx.request_repaint();
+        }
+    }
+}
+
+#[derive(Default)]
+struct ClipboardPanel {
+    entries: Vec<serde_json::Value>,
+    status: Option<serde_json::Value>,
+    query: String,
+    kind: String,
+    pinned_only: bool,
+    selected: Option<String>,
+    pending: Vec<(u64, Pending)>,
+    loaded: bool,
+    loading: bool,
+    error: Option<String>,
+    search_deadline: Option<Instant>,
+    quit_after_copy: bool,
+    confirm_clear: bool,
+    thumbnails: HashMap<String, Vec<u8>>,
+    requested_thumbs: HashSet<String>,
+}
+
+#[derive(Clone, Debug)]
+enum Pending {
+    List,
+    Status,
+    Copy,
+    Pin,
+    Delete,
+    Clear,
+    Thumb(String),
+    Detail,
+}
+
+fn clipboard_panel(
+    ctx: &egui::Context,
+    palette: &Palette,
+    lang: Language,
+    bridge: &Bridge,
+    icons: &mut IconCache,
+    images: &mut ImageCache,
+    state: &mut ClipboardPanel,
+) {
+    poll_panel(state, ctx, bridge);
+    if !state.pending.is_empty() {
+        ctx.request_repaint_after(Duration::from_millis(60));
+    }
+    if !state.loaded && state.pending.is_empty() {
+        state.loaded = true;
+        state.loading = true;
+        let id = bridge.call(
+            "clipboard.list",
+            serde_json::json!({ "search": "", "kind": "", "pinnedOnly": false, "limit": 60 }),
+        );
+        state.pending.push((id, Pending::List));
+        let id = bridge.call("clipboard.status", serde_json::json!({}));
+        state.pending.push((id, Pending::Status));
+    }
+    if let Some(deadline) = state.search_deadline {
+        if Instant::now() >= deadline {
+            state.search_deadline = None;
+            refresh_list(bridge, state);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+    }
+
+    egui::CentralPanel::default()
+        .frame(Frame::new().fill(palette.surface))
+        .show(ctx, |ui| {
+            let width = ui.available_width();
+            title_bar(ui, palette, icons, lang, width);
+            status_rail(ui, palette, state, width);
+            search_row(ui, palette, icons, state, width);
+            kind_chips(ui, palette, lang, state, width);
+            list(ui, palette, lang, bridge, icons, images, state);
+            footer(ui, palette, lang, bridge, state);
+        });
+}
+
+fn title_bar(
+    ui: &mut Ui,
+    palette: &Palette,
+    icons: &mut IconCache,
+    lang: crate::i18n::Language,
+    width: f32,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TITLEBAR_HEIGHT), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0_f32, palette.line),
+    );
+    let mut left = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_max(
+                rect.min + Vec2::new(16.0, 0.0),
+                egui::pos2(rect.right() - 48.0, rect.bottom()),
+            ))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    left.label(
+        RichText::new(t(lang, "clipboard.title"))
+            .font(display_font(16.0))
+            .color(palette.ink),
+    );
+    left.add_space(8.0);
+    let _ = widgets::pill(
+        &mut left,
+        palette,
+        t(lang, "clipboard.badge.local"),
+        widgets::PillTone::Accent,
+    );
+    let mut right = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_max(
+                egui::pos2(rect.right() - 48.0, rect.top()),
+                rect.right_bottom(),
+            ))
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    if widgets::icon_button(&mut right, palette, icons, Icon::Close, 13.0, "关闭").clicked() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+fn status_rail(ui: &mut Ui, palette: &Palette, state: &ClipboardPanel, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, STATUS_RAIL_HEIGHT), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(0), palette.rail);
+    let enabled = state
+        .status
+        .as_ref()
+        .and_then(|status| status.get("available").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false);
+    let label = if enabled {
+        pick(
+            crate::i18n::Language::ZhCn,
+            "剪贴板服务已连接",
+            "Clipboard service connected",
+        )
+    } else if state.error.is_some() {
+        pick(
+            crate::i18n::Language::ZhCn,
+            "主进程不可用",
+            "Main process unavailable",
+        )
+    } else {
+        pick(crate::i18n::Language::ZhCn, "正在连接…", "Connecting…")
+    };
+    ui.painter().circle_filled(
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        3.5,
+        if enabled { palette.ok } else { palette.warn },
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 30.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::new(11.0, egui::FontFamily::Proportional),
+        palette.muted,
+    );
+    if let Some(count) = state
+        .status
+        .as_ref()
+        .and_then(|status| status.get("itemCount").and_then(serde_json::Value::as_u64))
+    {
+        ui.painter().text(
+            egui::pos2(rect.right() - 14.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            format!("{count}"),
+            FontId::new(11.0, egui::FontFamily::Monospace),
+            palette.muted,
+        );
+    }
+}
+
+fn search_row(
+    ui: &mut Ui,
+    palette: &Palette,
+    icons: &mut IconCache,
+    state: &mut ClipboardPanel,
+    width: f32,
+) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        let response = widgets::search_field(
+            ui,
+            palette,
+            icons,
+            &mut state.query,
+            pick(
+                crate::i18n::Language::ZhCn,
+                "搜索剪贴板历史",
+                "Search clipboard history",
+            ),
+            width - 24.0,
+            false,
+        );
+        if response.changed() {
+            state.search_deadline = Some(Instant::now() + Duration::from_millis(220));
+        }
+    });
+    ui.add_space(8.0);
+}
+
+fn kind_chips(
+    ui: &mut Ui,
+    palette: &Palette,
+    lang: Language,
+    state: &mut ClipboardPanel,
+    width: f32,
+) {
+    let kinds = [
+        ("", t(lang, "clipboard.all")),
+        ("text", t(lang, "clipboard.text")),
+        ("url", t(lang, "clipboard.url")),
+        ("image", t(lang, "clipboard.image")),
+        ("files", t(lang, "clipboard.files")),
+    ];
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        for (kind, label) in kinds {
+            let active = state.kind == kind;
+            let button = egui::Button::new(RichText::new(label).size(11.5).color(if active {
+                palette.primary_text
+            } else {
+                palette.muted
+            }))
+            .fill(if active {
+                palette.primary_soft
+            } else {
+                palette.surface_2
+            })
+            .stroke(Stroke::new(
+                1.0_f32,
+                if active {
+                    palette.primary
+                } else {
+                    palette.line
+                },
+            ))
+            .corner_radius(CornerRadius::same(11))
+            .min_size(Vec2::new(0.0, 24.0));
+            if ui.add(button).clicked() {
+                state.kind = kind.to_owned();
+                refresh_list_from_ui(ui, state);
+            }
+            ui.add_space(4.0);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(12.0);
+            let pinned = ui.add(
+                egui::Button::new(RichText::new(t(lang, "clipboard.pinned")).size(11.5).color(
+                    if state.pinned_only {
+                        palette.primary_text
+                    } else {
+                        palette.muted
+                    },
+                ))
+                .fill(if state.pinned_only {
+                    palette.primary_soft
+                } else {
+                    palette.surface_2
+                })
+                .stroke(Stroke::new(1.0_f32, palette.line))
+                .corner_radius(CornerRadius::same(11))
+                .min_size(Vec2::new(0.0, 24.0)),
+            );
+            if pinned.clicked() {
+                state.pinned_only = !state.pinned_only;
+                refresh_list_from_ui(ui, state);
+            }
+        });
+        let _ = width;
+    });
+    ui.add_space(8.0);
+}
+
+fn list(
+    ui: &mut Ui,
+    palette: &Palette,
+    lang: Language,
+    bridge: &Bridge,
+    icons: &mut IconCache,
+    images: &mut ImageCache,
+    state: &mut ClipboardPanel,
+) {
+    let height = (ui.available_height() - 64.0).max(120.0);
+    Frame::new()
+        .fill(palette.surface)
+        .inner_margin(Margin::same(0))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if state.loading && state.entries.is_empty() {
+                        ui.add_space(40.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new(pick(lang, "加载中…", "Loading…"))
+                                    .size(12.5)
+                                    .color(palette.muted),
+                            );
+                        });
+                    } else if state.entries.is_empty() {
+                        ui.add_space(36.0);
+                        ui.vertical_centered(|ui| {
+                            let _ = icons.show(ui, Icon::Clipboard, palette.faint, 30.0);
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(t(lang, "clipboard.empty"))
+                                    .size(13.0)
+                                    .color(palette.ink),
+                            );
+                        });
+                    }
+                    let entries = state.entries.clone();
+                    for entry in &entries {
+                        entry_row(ui, palette, lang, bridge, icons, images, state, entry);
+                    }
+                });
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn entry_row(
+    ui: &mut Ui,
+    palette: &Palette,
+    lang: Language,
+    bridge: &Bridge,
+    icons: &mut IconCache,
+    images: &mut ImageCache,
+    state: &mut ClipboardPanel,
+    entry: &serde_json::Value,
+) {
+    let id = entry
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    if id.is_empty() {
+        return;
+    }
+    let kind = entry
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("text");
+    let selected = state.selected.as_deref() == Some(id.as_str());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::click());
+    if selected || response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(0),
+            if selected {
+                palette.primary_soft
+            } else {
+                palette.surface_2
+            },
+        );
+    }
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0_f32, palette.line),
+    );
+    if kind == "image" {
+        let thumbs_in_flight = state
+            .pending
+            .iter()
+            .filter(|(_, pending)| matches!(pending, Pending::Thumb(_)))
+            .count();
+        if !state.thumbnails.contains_key(&id)
+            && !state.requested_thumbs.contains(&id)
+            && thumbs_in_flight < 4
+        {
+            state.requested_thumbs.insert(id.clone());
+            let request = bridge.call("clipboard.thumbnail", serde_json::json!({ "id": id }));
+            state.pending.push((request, Pending::Thumb(id.clone())));
+        }
+        if let Some(bytes) = state.thumbnails.get(&id) {
+            if let Some(texture) = images.texture_bytes(ui.ctx(), &id, bytes, 96) {
+                let image_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.left() + 38.0, rect.center().y),
+                    Vec2::splat(40.0),
+                );
+                ui.painter()
+                    .rect_filled(image_rect, CornerRadius::same(6), palette.surface_3);
+                ui.put(
+                    image_rect.shrink(2.0),
+                    egui::Image::from_texture(egui::load::SizedTexture::from_handle(&texture))
+                        .fit_to_exact_size(Vec2::splat(36.0))
+                        .corner_radius(CornerRadius::same(4)),
+                );
+            }
+        }
+    } else {
+        let icon = match kind {
+            "url" => Icon::External,
+            "files" => Icon::File,
+            _ => Icon::Clipboard,
+        };
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 38.0, rect.center().y),
+            Vec2::splat(20.0),
+        );
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(icon_rect)
+                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+        );
+        let _ = icons.show(&mut child, icon, palette.muted, 18.0);
+    }
+    let text_left = rect.left() + 68.0;
+    let text_right = rect.right() - 12.0;
+    let preview = entry
+        .get("previewText")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let mut text_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_max(
+                egui::pos2(text_left, rect.top() + 6.0),
+                egui::pos2(text_right, rect.bottom() - 4.0),
+            ))
+            .layout(Layout::top_down(Align::Min)),
+    );
+    text_ui.add(
+        Label::new(
+            RichText::new(preview.replace(['\r', '\n'], " "))
+                .size(12.5)
+                .color(if selected { palette.ink } else { palette.ink_2 }),
+        )
+        .truncate(),
+    );
+    let meta = format!(
+        "{}{}{}",
+        kind_label(lang, kind),
+        if entry.get("isPinned").and_then(serde_json::Value::as_bool) == Some(true) {
+            " · 固定"
+        } else {
+            ""
+        },
+        entry
+            .get("sourceDisplayName")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(|value| format!(" · {value}"))
+            .unwrap_or_default()
+    );
+    text_ui.add(Label::new(RichText::new(meta).size(10.5).color(palette.faint)).truncate());
+    if response.clicked() {
+        state.selected = Some(id.clone());
+        let request = bridge.call("clipboard.detail", serde_json::json!({ "id": id }));
+        state.pending.push((request, Pending::Detail));
+    }
+    if response.double_clicked() {
+        state.selected = Some(id.clone());
+        let request = bridge.call("clipboard.copy", serde_json::json!({ "id": id }));
+        state.pending.push((request, Pending::Copy));
+    }
+}
+
+fn footer(
+    ui: &mut Ui,
+    palette: &Palette,
+    lang: Language,
+    bridge: &Bridge,
+    state: &mut ClipboardPanel,
+) {
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        let selected = state.selected.clone();
+        let pinned = state
+            .entries
+            .iter()
+            .find(|entry| {
+                entry.get("id").and_then(serde_json::Value::as_str) == selected.as_deref()
+            })
+            .and_then(|entry| entry.get("isPinned").and_then(serde_json::Value::as_bool))
+            .unwrap_or(false);
+        ui.add_enabled_ui(selected.is_some(), |ui| {
+            if widgets::button(
+                ui,
+                palette,
+                t(lang, "clipboard.copy"),
+                widgets::ButtonKind::Primary,
+            )
+            .clicked()
+            {
+                if let Some(id) = &selected {
+                    let request = bridge.call("clipboard.copy", serde_json::json!({ "id": id }));
+                    state.pending.push((request, Pending::Copy));
+                }
+            }
+            if widgets::button(
+                ui,
+                palette,
+                if pinned {
+                    pick(lang, "取消固定", "Unpin")
+                } else {
+                    t(lang, "clipboard.pin")
+                },
+                widgets::ButtonKind::Subtle,
+            )
+            .clicked()
+            {
+                if let Some(id) = &selected {
+                    let request = bridge.call(
+                        "clipboard.set-pinned",
+                        serde_json::json!({ "id": id, "pinned": !pinned }),
+                    );
+                    state.pending.push((request, Pending::Pin));
+                }
+            }
+            if widgets::button(
+                ui,
+                palette,
+                t(lang, "clipboard.delete"),
+                widgets::ButtonKind::Danger,
+            )
+            .clicked()
+            {
+                if let Some(id) = &selected {
+                    let request =
+                        bridge.call("clipboard.delete", serde_json::json!({ "ids": [id] }));
+                    state.pending.push((request, Pending::Delete));
+                }
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(12.0);
+            if widgets::button(
+                ui,
+                palette,
+                t(lang, "clipboard.clear-ordinary"),
+                widgets::ButtonKind::Ghost,
+            )
+            .clicked()
+            {
+                state.confirm_clear = true;
+            }
+            if widgets::button(
+                ui,
+                palette,
+                pick(lang, "刷新", "Refresh"),
+                widgets::ButtonKind::Ghost,
+            )
+            .clicked()
+            {
+                refresh_list(bridge, state);
+            }
+        });
+    });
+    if state.confirm_clear {
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            widgets::section_note(
+                ui,
+                palette,
+                pick(
+                    lang,
+                    "确定清空未固定记录？固定项会保留。",
+                    "Clear unpinned entries? Pinned entries are kept.",
+                ),
+            );
+            if widgets::button(
+                ui,
+                palette,
+                pick(lang, "确认", "Clear"),
+                widgets::ButtonKind::Danger,
+            )
+            .clicked()
+            {
+                let request = bridge.call(
+                    "clipboard.clear",
+                    serde_json::json!({ "scope": "ordinary" }),
+                );
+                state.pending.push((request, Pending::Clear));
+                state.confirm_clear = false;
+            }
+            if widgets::button(
+                ui,
+                palette,
+                pick(lang, "取消", "Cancel"),
+                widgets::ButtonKind::Subtle,
+            )
+            .clicked()
+            {
+                state.confirm_clear = false;
+            }
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
+    }
+}
+
+fn refresh_list_from_ui(ui: &Ui, state: &mut ClipboardPanel) {
+    // The actual request happens in poll_panel on the next frame so the click
+    // handler does not need the bridge handle.
+    state.search_deadline = Some(Instant::now());
+    ui.ctx().request_repaint();
+}
+
+fn refresh_list(bridge: &Bridge, state: &mut ClipboardPanel) {
+    state.loading = true;
+    let request = bridge.call(
+        "clipboard.list",
+        serde_json::json!({
+            "search": state.query,
+            "kind": state.kind,
+            "pinnedOnly": state.pinned_only,
+            "limit": 60
+        }),
+    );
+    state.pending.push((request, Pending::List));
+}
+
+fn poll_panel(state: &mut ClipboardPanel, _ctx: &egui::Context, bridge: &Bridge) {
+    let mut remaining = Vec::new();
+    for (id, pending) in std::mem::take(&mut state.pending) {
+        match bridge.take(id) {
+            Some(Reply::Ok(value)) => match pending {
+                Pending::List => {
+                    state.loading = false;
+                    state.entries = value
+                        .get("items")
+                        .and_then(serde_json::Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    if state.selected.as_deref().is_some_and(|id| {
+                        !state.entries.iter().any(|entry| {
+                            entry.get("id").and_then(serde_json::Value::as_str) == Some(id)
+                        })
+                    }) {
+                        state.selected = None;
+                    }
+                }
+                Pending::Status => {
+                    state.status = Some(value);
+                }
+                Pending::Copy => {
+                    state.quit_after_copy = true;
+                }
+                Pending::Pin | Pending::Delete | Pending::Clear => {
+                    refresh_list(bridge, state);
+                }
+                Pending::Thumb(id) => {
+                    if let Some(data) = value.get("data").and_then(serde_json::Value::as_str) {
+                        if let Some(bytes) = decode_base64(data) {
+                            state.thumbnails.insert(id, bytes);
+                        }
+                    }
+                }
+                Pending::Detail => {}
+            },
+            Some(Reply::Err(message)) => {
+                state.error = Some(message);
+                state.loading = false;
+            }
+            None => remaining.push((id, pending)),
+        }
+    }
+    state.pending = remaining;
+}
+
+fn kind_label(lang: Language, kind: &str) -> &'static str {
+    match kind {
+        "url" => pick(lang, "链接", "Link"),
+        "image" => pick(lang, "图片", "Image"),
+        "files" => pick(lang, "文件", "Files"),
+        _ => pick(lang, "文本", "Text"),
+    }
+}
+
+#[derive(Default)]
+struct SearchPanel {
+    query: String,
+    results: Vec<serde_json::Value>,
+    total: u64,
+    status: Option<serde_json::Value>,
+    selected: Option<usize>,
+    pending: Vec<(u64, SearchPending)>,
+    loaded: bool,
+    loading: bool,
+    error: Option<String>,
+    notice: Option<String>,
+    deadline: Option<Instant>,
+    quit: bool,
+}
+
+enum SearchPending {
+    Query,
+    Status,
+    Action(String),
+}
+
+fn search_panel(
+    ctx: &egui::Context,
+    palette: &Palette,
+    lang: Language,
+    bridge: &Bridge,
+    icons: &mut IconCache,
+    state: &mut SearchPanel,
+) {
+    poll_search(state, bridge, lang);
+    if !state.pending.is_empty() {
+        ctx.request_repaint_after(Duration::from_millis(60));
+    }
+    if !state.loaded {
+        state.loaded = true;
+        let id = bridge.call("search.status", serde_json::json!({}));
+        state.pending.push((id, SearchPending::Status));
+    }
+    if let Some(deadline) = state.deadline {
+        if Instant::now() >= deadline {
+            state.deadline = None;
+            run_search(state, bridge);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+    }
+
+    egui::CentralPanel::default()
+        .frame(Frame::new().fill(palette.surface))
+        .show(ctx, |ui| {
+            let width = ui.available_width();
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TITLEBAR_HEIGHT), Sense::hover());
+            ui.painter()
+                .hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, palette.line));
+            let mut left = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_max(
+                        rect.min + Vec2::new(16.0, 0.0),
+                        egui::pos2(rect.right() - 48.0, rect.bottom()),
+                    ))
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            left.label(
+                RichText::new(t(lang, "search.title.window"))
+                    .font(display_font(16.0))
+                    .color(palette.ink),
+            );
+            let mut right = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_max(
+                        egui::pos2(rect.right() - 48.0, rect.top()),
+                        rect.right_bottom(),
+                    ))
+                    .layout(Layout::right_to_left(Align::Center)),
+            );
+            if widgets::icon_button(&mut right, palette, icons, Icon::Close, 13.0, "关闭").clicked() {
+                state.quit = true;
+            }
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                let response = widgets::search_field(
+                    ui,
+                    palette,
+                    icons,
+                    &mut state.query,
+                    t(lang, "search.input.placeholder"),
+                    width - 28.0,
+                    true,
+                );
+                if response.changed() {
+                    state.deadline = Some(Instant::now() + Duration::from_millis(160));
+                }
+            });
+            ui.add_space(8.0);
+            let status_text = if state.loading {
+                pick(lang, "搜索中…", "Searching…").to_owned()
+            } else if let Some(notice) = state.notice.take() {
+                notice
+            } else if let Some(error) = &state.error {
+                error.clone()
+            } else {
+                format!(
+                    "{} / {}",
+                    state.results.len(),
+                    state.total.max(state.results.len() as u64)
+                )
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                ui.label(RichText::new(status_text).size(11.0).color(palette.muted));
+            });
+            ui.add_space(6.0);
+            let height = (ui.available_height() - 20.0).max(120.0);
+            egui::ScrollArea::vertical()
+                .max_height(height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if state.results.is_empty() && !state.loading {
+                        widgets::empty_state(
+                            ui,
+                            palette,
+                            icons,
+                            Icon::Search,
+                            pick(lang, "输入关键词开始搜索", "Type to search"),
+                            pick(
+                                lang,
+                                "搜索本机文件名与路径；Everything 未就绪时会显示错误。",
+                                "Search local file names and paths; an error appears when Everything is not ready.",
+                            ),
+                        );
+                    }
+                    let results = state.results.clone();
+                    for (index, item) in results.iter().enumerate() {
+                        let selected = state.selected == Some(index);
+                        let (row, response) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 48.0),
+                            Sense::click(),
+                        );
+                        if selected || response.hovered() {
+                            ui.painter().rect_filled(
+                                row,
+                                CornerRadius::same(0),
+                                if selected { palette.primary_soft } else { palette.surface_2 },
+                            );
+                        }
+                        ui.painter().hline(
+                            row.x_range(),
+                            row.bottom() - 0.5,
+                            Stroke::new(1.0_f32, palette.line),
+                        );
+                        let name = item
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|value| !value.is_empty())
+                            .or_else(|| item.get("fullPath").and_then(serde_json::Value::as_str))
+                            .unwrap_or("");
+                        let path = item
+                            .get("fullPath")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        let mut text = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(egui::Rect::from_min_max(
+                                    row.min + Vec2::new(14.0, 4.0),
+                                    egui::pos2(row.right() - 150.0, row.bottom() - 2.0),
+                                ))
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        text.add(Label::new(RichText::new(name).size(12.5).color(palette.ink)).truncate());
+                        text.add(
+                            Label::new(RichText::new(path).size(10.5).color(palette.muted))
+                                .truncate(),
+                        );
+                        let size = item.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                        let mut meta = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(egui::Rect::from_min_max(
+                                    egui::pos2(row.right() - 140.0, row.top()),
+                                    egui::pos2(row.right() - 10.0, row.bottom()),
+                                ))
+                                .layout(Layout::right_to_left(Align::Center)),
+                        );
+                        meta.label(
+                            RichText::new(widgets::format_bytes(size))
+                                .size(10.5)
+                                .family(egui::FontFamily::Monospace)
+                                .color(palette.muted),
+                        );
+                        if response.clicked() {
+                            state.selected = Some(index);
+                            let path = path.to_owned();
+                            let id = bridge.call(
+                                "search.open-path",
+                                serde_json::json!({ "path": path }),
+                            );
+                            state.pending.push((id, SearchPending::Action(String::new())));
+                        }
+                        if response.double_clicked() {
+                            let path = path.to_owned();
+                            let id = bridge.call(
+                                "search.reveal-path",
+                                serde_json::json!({ "path": path }),
+                            );
+                            state.pending.push((id, SearchPending::Action(String::new())));
+                        }
+                        if response.secondary_clicked() {
+                            let path = path.to_owned();
+                            let id = bridge.call(
+                                "search.copy-path",
+                                serde_json::json!({ "path": path }),
+                            );
+                            state.pending.push((
+                                id,
+                                SearchPending::Action(pick(lang, "路径已复制", "Path copied").to_owned()),
+                            ));
+                        }
+                    }
+                });
+        });
+}
+
+fn run_search(state: &mut SearchPanel, bridge: &Bridge) {
+    let query = state.query.trim();
+    if query.is_empty() {
+        state.results.clear();
+        state.total = 0;
+        return;
+    }
+    state.loading = true;
+    let id = bridge.call(
+        "search.query",
+        serde_json::json!({
+            "search": query,
+            "maxResults": 600,
+            "sortMode": "modified-desc",
+            "matchPath": true
+        }),
+    );
+    state.pending.push((id, SearchPending::Query));
+}
+
+fn poll_search(state: &mut SearchPanel, bridge: &Bridge, lang: Language) {
+    let mut remaining = Vec::new();
+    for (id, pending) in std::mem::take(&mut state.pending) {
+        match bridge.take(id) {
+            Some(Reply::Ok(value)) => match pending {
+                SearchPending::Query => {
+                    state.loading = false;
+                    state.results = value
+                        .get("items")
+                        .and_then(serde_json::Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    state.total = value
+                        .get("total")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(state.results.len() as u64);
+                    state.error = None;
+                    state.selected = None;
+                }
+                SearchPending::Status => {
+                    state.status = Some(value);
+                }
+                SearchPending::Action(success) => {
+                    if !success.is_empty() {
+                        state.notice = Some(success);
+                    }
+                }
+            },
+            Some(Reply::Err(message)) => {
+                state.loading = false;
+                state.error = Some(message);
+                let _ = lang;
+            }
+            None => remaining.push((id, pending)),
+        }
+    }
+    state.pending = remaining;
+}
+
+fn decode_base64(value: &str) -> Option<Vec<u8>> {
+    let mut output = Vec::with_capacity(value.len() * 3 / 4);
+    let mut buffer = 0u32;
+    let mut bits = 0u8;
+    for byte in value.bytes() {
+        let digit = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | u32::from(digit);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            output.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(output)
+}

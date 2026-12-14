@@ -46,9 +46,9 @@
     "test:long-capture": "node tests/long-capture.test.js",
     "prestart": "npm run build:native",
     "start": "electron .",
-    "prebuild:win": "npm run build:native",
+    "prebuild:win": "npm run build:native && npm run build:gui",
     "build:win": "electron-builder --win nsis --x64",
-    "prebuild:win:portable": "npm run build:native",
+    "prebuild:win:portable": "npm run build:native && npm run build:gui",
     "build:win:portable": "electron-builder --win portable --x64",
     "build:gui": "node scripts/build-gui.js",
     "gui:dev": "cargo run --manifest-path native/gui/Cargo.toml",
@@ -68,6 +68,10 @@
       "node_modules/selection-hook/build/Release/*.node"
     ],
     "extraResources": [
+      {
+        "from": "native/gui/bin/HighlighterGui.exe",
+        "to": "native/gui/HighlighterGui.exe"
+      },
       {
         "from": "native/smart-select/SmartSelect.exe",
         "to": "native/smart-select/SmartSelect.exe"

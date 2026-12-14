@@ -44,6 +44,7 @@ impl HomeTab {
 pub struct HomeState {
     pub tab: HomeTab,
     pub recording_shortcut: Option<String>,
+    pending: Vec<(u64, String)>,
 }
 
 impl Default for HomeState {
@@ -51,6 +52,7 @@ impl Default for HomeState {
         Self {
             tab: HomeTab::Screenshot,
             recording_shortcut: None,
+            pending: Vec::new(),
         }
     }
 }
@@ -301,6 +303,24 @@ fn all_functions() -> impl Iterator<Item = &'static Function> {
 pub fn render(ui: &mut Ui, data: &Workspace, state: &mut HomeState, ctx: &mut PageCtx) {
     let lang = ctx.lang;
     let palette = ctx.palette;
+    poll_requests(state, ctx);
+    if !state.pending.is_empty() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(60));
+    }
+    if let Some(id) = state.recording_shortcut.clone() {
+        match capture_shortcut(ui.ctx()) {
+            ShortcutCapture::Combo(combo) => {
+                ctx.save_settings(serde_json::json!({ "shortcuts": { id: combo } }));
+                state.recording_shortcut = None;
+                ctx.toast(pick(lang, "快捷键已保存", "Shortcut saved"));
+            }
+            ShortcutCapture::Cancel => {
+                state.recording_shortcut = None;
+            }
+            ShortcutCapture::Waiting => {}
+        }
+    }
     widgets::page_header(
         ui,
         palette,
@@ -310,7 +330,7 @@ pub fn render(ui: &mut Ui, data: &Workspace, state: &mut HomeState, ctx: &mut Pa
     );
 
     if !data.settings.system.first_run_guidance_done {
-        first_run_card(ui, ctx);
+        first_run_card(ui, state, ctx);
         ui.add_space(18.0);
     }
 
@@ -355,16 +375,17 @@ pub fn render(ui: &mut Ui, data: &Workspace, state: &mut HomeState, ctx: &mut Pa
             recording,
         );
         if row.clicked() {
-            ctx.toast(format!(
-                "{} · {}{}",
-                t(lang, function.label),
+            request(
+                ctx,
+                state,
+                "app.execute-function",
+                serde_json::json!({ "name": function.id, "payload": {} }),
                 pick(
                     lang,
-                    "该动作仍由主进程执行，原生接入将在下一阶段完成。",
-                    "This action still runs in the main process; native wiring lands next."
+                    "动作已发送到主进程",
+                    "Action sent to the main process",
                 ),
-                ""
-            ));
+            );
         }
         if badge.clicked() {
             if state.recording_shortcut.as_deref() == Some(function.id) {
@@ -373,8 +394,8 @@ pub fn render(ui: &mut Ui, data: &Workspace, state: &mut HomeState, ctx: &mut Pa
                 state.recording_shortcut = Some(function.id.to_owned());
                 ctx.toast(pick(
                     lang,
-                    "快捷键录入需要主进程的全局键盘钩子，当前仅展示。",
-                    "Shortcut recording needs the main process keyboard hook; this is display-only for now.",
+                    "请按下新的组合键，Esc 取消。",
+                    "Press the new shortcut, Esc to cancel.",
                 ));
             }
         }
@@ -384,7 +405,7 @@ pub fn render(ui: &mut Ui, data: &Workspace, state: &mut HomeState, ctx: &mut Pa
     }
 }
 
-fn first_run_card(ui: &mut Ui, ctx: &mut PageCtx) {
+fn first_run_card(ui: &mut Ui, state: &mut HomeState, ctx: &mut PageCtx) {
     let lang = ctx.lang;
     let palette = ctx.palette;
     widgets::card(ui, palette, |ui| {
@@ -406,11 +427,9 @@ fn first_run_card(ui: &mut Ui, ctx: &mut PageCtx) {
                 )
                 .clicked()
                 {
-                    ctx.toast(pick(
-                        lang,
-                        "首次引导已关闭（预览）",
-                        "First-run guidance dismissed (preview)",
-                    ));
+                    ctx.save_settings(
+                        serde_json::json!({ "system": { "firstRunGuidanceDone": true } }),
+                    );
                 }
             });
         });
@@ -434,11 +453,13 @@ fn first_run_card(ui: &mut Ui, ctx: &mut PageCtx) {
             )
             .clicked()
             {
-                ctx.toast(pick(
-                    lang,
-                    "截图动作由主进程执行",
-                    "Capture runs in the main process",
-                ));
+                request(
+                    ctx,
+                    state,
+                    "app.execute-function",
+                    serde_json::json!({ "name": "screenshot", "payload": {} }),
+                    pick(lang, "截图已开始", "Capture started"),
+                );
             }
             if widgets::button(
                 ui,
@@ -448,11 +469,146 @@ fn first_run_card(ui: &mut Ui, ctx: &mut PageCtx) {
             )
             .clicked()
             {
-                ctx.toast(pick(lang, "快捷键页已切换", "Shortcut tab selected"));
+                state.tab = HomeTab::Shortcuts;
             }
         });
         ui.add_space(16.0);
     });
+}
+
+fn request(
+    ctx: &mut PageCtx,
+    state: &mut HomeState,
+    method: &str,
+    params: serde_json::Value,
+    success: &str,
+) {
+    let id = ctx.bridge.call(method, params);
+    state.pending.push((id, success.to_owned()));
+}
+
+enum ShortcutCapture {
+    Waiting,
+    Cancel,
+    Combo(String),
+}
+
+fn capture_shortcut(ctx: &egui::Context) -> ShortcutCapture {
+    let events = ctx.input(|input| input.events.clone());
+    for event in events {
+        let egui::Event::Key {
+            key,
+            pressed: true,
+            repeat: false,
+            modifiers,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        if key == egui::Key::Escape && !modifiers.any() {
+            return ShortcutCapture::Cancel;
+        }
+        let Some(name) = key_name(key) else {
+            continue;
+        };
+        let mut parts = Vec::new();
+        if modifiers.ctrl {
+            parts.push("Ctrl");
+        }
+        if modifiers.alt {
+            parts.push("Alt");
+        }
+        if modifiers.shift {
+            parts.push("Shift");
+        }
+        if modifiers.command {
+            parts.push("Super");
+        }
+        parts.push(name);
+        return ShortcutCapture::Combo(parts.join("+"));
+    }
+    ShortcutCapture::Waiting
+}
+
+fn key_name(key: egui::Key) -> Option<&'static str> {
+    Some(match key {
+        egui::Key::A => "A",
+        egui::Key::B => "B",
+        egui::Key::C => "C",
+        egui::Key::D => "D",
+        egui::Key::E => "E",
+        egui::Key::F => "F",
+        egui::Key::G => "G",
+        egui::Key::H => "H",
+        egui::Key::I => "I",
+        egui::Key::J => "J",
+        egui::Key::K => "K",
+        egui::Key::L => "L",
+        egui::Key::M => "M",
+        egui::Key::N => "N",
+        egui::Key::O => "O",
+        egui::Key::P => "P",
+        egui::Key::Q => "Q",
+        egui::Key::R => "R",
+        egui::Key::S => "S",
+        egui::Key::T => "T",
+        egui::Key::U => "U",
+        egui::Key::V => "V",
+        egui::Key::W => "W",
+        egui::Key::X => "X",
+        egui::Key::Y => "Y",
+        egui::Key::Z => "Z",
+        egui::Key::Num0 => "0",
+        egui::Key::Num1 => "1",
+        egui::Key::Num2 => "2",
+        egui::Key::Num3 => "3",
+        egui::Key::Num4 => "4",
+        egui::Key::Num5 => "5",
+        egui::Key::Num6 => "6",
+        egui::Key::Num7 => "7",
+        egui::Key::Num8 => "8",
+        egui::Key::Num9 => "9",
+        egui::Key::F1 => "F1",
+        egui::Key::F2 => "F2",
+        egui::Key::F3 => "F3",
+        egui::Key::F4 => "F4",
+        egui::Key::F5 => "F5",
+        egui::Key::F6 => "F6",
+        egui::Key::F7 => "F7",
+        egui::Key::F8 => "F8",
+        egui::Key::F9 => "F9",
+        egui::Key::F10 => "F10",
+        egui::Key::F11 => "F11",
+        egui::Key::F12 => "F12",
+        egui::Key::Space => "Space",
+        egui::Key::Enter => "Enter",
+        egui::Key::Tab => "Tab",
+        egui::Key::Backspace => "Backspace",
+        egui::Key::Delete => "Delete",
+        egui::Key::Insert => "Insert",
+        egui::Key::Home => "Home",
+        egui::Key::End => "End",
+        egui::Key::PageUp => "PageUp",
+        egui::Key::PageDown => "PageDown",
+        egui::Key::ArrowUp => "Up",
+        egui::Key::ArrowDown => "Down",
+        egui::Key::ArrowLeft => "Left",
+        egui::Key::ArrowRight => "Right",
+        _ => return None,
+    })
+}
+
+fn poll_requests(state: &mut HomeState, ctx: &mut PageCtx) {
+    let mut remaining = Vec::new();
+    for (id, success) in std::mem::take(&mut state.pending) {
+        match ctx.bridge.take(id) {
+            Some(crate::bridge::Reply::Ok(_)) => ctx.toast(success),
+            Some(crate::bridge::Reply::Err(message)) => ctx.toast(message),
+            None => remaining.push((id, success)),
+        }
+    }
+    state.pending = remaining;
 }
 
 #[cfg(test)]

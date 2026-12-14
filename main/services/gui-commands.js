@@ -1,0 +1,510 @@
+'use strict'
+
+// Command table exposed to the Rust GUI over the local bridge.
+//
+// This module is deliberately transport-free: gui-bridge.js owns HTTP/auth and
+// this file only maps a method name to the same services the WebView IPC layer
+// uses. Keeping it separate is what lets `node --test` drive every command with
+// fake collaborators and no Electron process.
+
+const crypto = require('node:crypto')
+const fs = require('node:fs')
+const path = require('node:path')
+
+function commandError(code, message) {
+  const error = new Error(message || code)
+  error.code = code
+  return error
+}
+
+function plainObject(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw commandError('INVALID_ARGUMENT', 'expected an object')
+  return value
+}
+
+function optionalObject(value) {
+  if (value === undefined || value === null) return {}
+  return plainObject(value)
+}
+
+function text(value, name, maxLength = 4096) {
+  if (typeof value !== 'string' || value.length > maxLength) throw commandError('INVALID_ARGUMENT', `${name} must be a string up to ${maxLength} characters`)
+  return value
+}
+
+function id(value, name = 'id', maxLength = 128) {
+  const result = text(value, name, maxLength).trim()
+  if (!result) throw commandError('INVALID_ARGUMENT', `${name} is required`)
+  return result
+}
+
+function stringList(value, name, maxItems = 1000, maxLength = 1024) {
+  if (!Array.isArray(value) || value.length > maxItems) throw commandError('INVALID_ARGUMENT', `${name} must be an array up to ${maxItems} items`)
+  return value.map((item) => text(item, name, maxLength))
+}
+
+function optionalBoolean(value, name) {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'boolean') throw commandError('INVALID_ARGUMENT', `${name} must be a boolean`)
+  return value
+}
+
+function integer(value, name, min, max, fallback) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return fallback
+  return Math.min(max, Math.max(min, Math.trunc(number)))
+}
+
+function statSignature(filePath) {
+  try {
+    const stat = fs.statSync(filePath)
+    return `${stat.size}:${Math.round(stat.mtimeMs)}`
+  } catch (_error) {
+    return '-'
+  }
+}
+
+function createGuiCommands({
+  app,
+  getPaths,
+  getSettings,
+  settingsService,
+  settingsEffects,
+  preparePatch = null,
+  assertWritable = () => {},
+  historyService,
+  historyPdfExport = null,
+  usageFeature = null,
+  clipboardDomain = null,
+  windowActions,
+  dataRootController,
+  resolveUpdateService,
+  getInstallType,
+  aiClient,
+  resolveAiAssignment,
+  deviceBattery = null,
+  recordController = null,
+  searchController = null,
+  ocrController = null,
+  functionRouter,
+  clipboard,
+  nativeImage,
+  shell,
+  log = () => {},
+  getGuiHost = () => null
+} = {}) {
+  if (!settingsService) throw new TypeError('GUI commands require settingsService')
+  if (!historyService) throw new TypeError('GUI commands require historyService')
+  if (!windowActions) throw new TypeError('GUI commands require windowActions')
+  if (!functionRouter) throw new TypeError('GUI commands require functionRouter')
+
+  function dataRootPaths() {
+    try {
+      return getPaths() || null
+    } catch (_error) {
+      return null
+    }
+  }
+
+  function settingsPayload(settings) {
+    return settingsService.getPublicSettings(settings)
+  }
+
+  function historyExportIds(value) {
+    const ids = stringList(value, 'ids', 500)
+    if (!ids.length) throw commandError('INVALID_ARGUMENT', 'ids is required')
+    return ids
+  }
+
+  function historyItemOrThrow(itemId) {
+    const item = historyService.getItem(id(itemId))
+    if (!item) throw commandError('HISTORY_NOT_FOUND', 'history item not found')
+    return item
+  }
+
+  function copyHistoryItem(item) {
+    if (!item.filePath || !fs.existsSync(item.filePath)) return false
+    const width = Number(item.width) || 0
+    const height = Number(item.height) || 0
+    if (Math.max(width, height) > 65535 || width * height > 80000000) return false
+    const image = nativeImage.createFromPath(item.filePath)
+    if (image.isEmpty()) return false
+    clipboard.writeImage(image)
+    return true
+  }
+
+  function copyHistoryPath(item) {
+    if (!item.filePath || !fs.existsSync(item.filePath)) return false
+    clipboard.writeText(path.resolve(item.filePath))
+    return true
+  }
+
+  function resolveShell() {
+    if (shell) return shell
+    try {
+      return require('electron').shell
+    } catch (_error) {
+      return null
+    }
+  }
+
+  function historyFolder() {
+    const paths = dataRootPaths()
+    return paths?.history || path.join(app.getPath('userData'), 'history')
+  }
+
+  function clipboardOperationId(value) {
+    if (typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) return value
+    return crypto.randomUUID()
+  }
+
+  function requireClipboard() {
+    if (!clipboardDomain || !clipboardDomain.service) throw commandError('CLIPBOARD_UNAVAILABLE', 'clipboard service is unavailable')
+    return clipboardDomain
+  }
+
+  function clipboardFilter(params) {
+    const search = params.search === undefined ? '' : text(params.search, 'search', 200)
+    const kind = params.kind === undefined ? '' : text(params.kind, 'kind', 16)
+    if (!['', 'text', 'url', 'image', 'files'].includes(kind)) throw commandError('INVALID_ARGUMENT', 'invalid clipboard kind')
+    const pinnedOnly = optionalBoolean(params.pinnedOnly, 'pinnedOnly') === true
+    const limit = integer(params.limit, 'limit', 1, 100, 40)
+    return { search, kind, pinnedOnly, limit, ...(params.cursor ? { cursor: params.cursor } : {}) }
+  }
+
+  async function refreshClipboardStatus() {
+    const domain = requireClipboard()
+    try {
+      await domain.service.refresh()
+    } catch (error) {
+      log('gui bridge: clipboard refresh failed:', error?.message || String(error))
+    }
+    return domain.statusSnapshot()
+  }
+
+  function requireUsage() {
+    if (!usageFeature) throw commandError('USAGE_UNAVAILABLE', 'usage feature is unavailable')
+    return usageFeature
+  }
+
+  function requireUpdate() {
+    if (typeof resolveUpdateService !== 'function') throw commandError('UPDATE_UNAVAILABLE', 'updater is unavailable')
+    return resolveUpdateService()
+  }
+
+  function requireRecord() {
+    if (!recordController) throw commandError('RECORD_UNAVAILABLE', 'recording workbench is unavailable')
+    return recordController
+  }
+
+  async function invokeRecord(method, params) {
+    const controller = requireRecord()
+    if (typeof controller[method] !== 'function') throw commandError('RECORD_UNAVAILABLE', `recording controller has no ${method}`)
+    return controller[method](null, params)
+  }
+
+  const handlers = {
+    'ping': () => ({
+      protocol: 1,
+      pid: process.pid,
+      appVersion: app.getVersion(),
+      startedAt: new Date().toISOString()
+    }),
+
+    'settings.get': () => settingsPayload(),
+    'settings.update': (params) => {
+      const patch = plainObject(params.patch)
+      assertWritable()
+      const undo = typeof preparePatch === 'function' ? preparePatch(patch) : null
+      let result
+      try {
+        result = settingsService.updateSettings(patch)
+      } catch (error) {
+        try { undo?.() } catch (_error) {}
+        throw error
+      }
+      settingsEffects?.applyUpdate?.(result.patch, result.settings)
+      return settingsPayload(result.settings)
+    },
+    'settings.reset': () => {
+      assertWritable()
+      const settings = settingsService.resetSettings()
+      settingsEffects?.applyReset?.(settings)
+      return settingsPayload(settings)
+    },
+    'models.test': async (params) => {
+      const provider = plainObject(params.provider)
+      if (!aiClient) throw commandError('AI_UNAVAILABLE', 'AI client is unavailable')
+      const prepared = settingsService.prepareProviderConnection(provider)
+      if (params.fetchModels === true) return aiClient.discoverProviderModels(prepared)
+      return aiClient.testProviderConnection(prepared)
+    },
+    'ai.complete': async (params) => {
+      if (!aiClient) throw commandError('AI_UNAVAILABLE', 'AI client is unavailable')
+      if (!Array.isArray(params.messages) || !params.messages.length) throw commandError('INVALID_ARGUMENT', 'messages are required')
+      if (params.messages.length > 64) throw commandError('INVALID_ARGUMENT', 'too many messages')
+      const messages = params.messages.map((message) => {
+        const value = plainObject(message)
+        const role = text(value.role, 'role', 16)
+        if (!['system', 'user', 'assistant'].includes(role)) throw commandError('INVALID_ARGUMENT', 'invalid message role')
+        return { role, content: text(value.content, 'content', 200000) }
+      })
+      const settings = getSettings()
+      const options = {
+        maxTokens: settings.ai.maxTokens,
+        temperature: settings.ai.temperature,
+        ...(plainObject(params.options) || {})
+      }
+      return aiClient.completeChat(resolveAiAssignment(settings, 'chat'), messages, options)
+    },
+    'ai.translate': async (params) => {
+      if (!aiClient) throw commandError('AI_UNAVAILABLE', 'AI client is unavailable')
+      const source = text(params.text, 'text', 200000)
+      if (!source.trim()) return ''
+      const settings = getSettings()
+      return aiClient.translateText(
+        resolveAiAssignment(settings, 'translation'),
+        source,
+        params.sourceLanguage === undefined ? 'auto' : text(params.sourceLanguage, 'sourceLanguage', 32),
+        params.targetLanguage === undefined ? settings.ai.targetLanguage : text(params.targetLanguage, 'targetLanguage', 32)
+      )
+    },
+
+    'history.list': (params) => historyService.list(optionalObject(params.filter)),
+    'history.sources': () => historyService.listSources(),
+    'history.stats': (params) => historyService.stats({ cached: optionalBoolean(params.cached, 'cached') === true }),
+    'history.delete': (params) => historyService.delete(id(params.id)),
+    'history.delete-many': (params) => {
+      const ids = stringList(params.ids, 'ids', 500)
+      if (!ids.length) throw commandError('INVALID_ARGUMENT', 'ids is required')
+      return historyService.deleteMany(ids)
+    },
+    'history.clear': () => historyService.clear(),
+    'history.cleanup': () => historyService.cleanup(),
+    'history.export': async (params) => {
+      const ids = historyExportIds(params.ids)
+      const directory = await windowActions.pickDirectory({ title: '选择截图导出目录' })
+      if (!directory) return { canceled: true }
+      return historyService.exportMany(ids, directory)
+    },
+    'history.copy': (params) => copyHistoryItem(historyItemOrThrow(params.id)),
+    'history.copy-path': (params) => copyHistoryPath(historyItemOrThrow(params.id)),
+    'history.reveal': async (params) => {
+      const item = historyItemOrThrow(params.id)
+      if (!item.filePath || !fs.existsSync(item.filePath)) throw commandError('HISTORY_NOT_FOUND', 'history file is missing')
+      const activeShell = resolveShell()
+      if (!activeShell || typeof activeShell.showItemInFolder !== 'function') throw commandError('OPEN_FAILED', 'reveal is unavailable')
+      activeShell.showItemInFolder(path.resolve(item.filePath))
+      return { ok: true }
+    },
+    'history.export-pdf': async (params) => {
+      if (typeof historyPdfExport !== 'function') throw commandError('PDF_UNAVAILABLE', 'PDF export is unavailable')
+      const ids = historyExportIds(params.ids)
+      return historyPdfExport(null, ids)
+    },
+    'history.open-folder': async () => {
+      const directory = historyFolder()
+      fs.mkdirSync(directory, { recursive: true })
+      const activeShell = resolveShell()
+      if (!activeShell) throw commandError('OPEN_FAILED', 'shell is unavailable')
+      const error = await activeShell.openPath(directory)
+      if (error) throw commandError('OPEN_FAILED', error)
+      return { ok: true, directory }
+    },
+    'history.tags': () => historyService.listTags(),
+    'history.ocr-state': () => historyService.ocrState(),
+    'history.index-ocr': (params) => {
+      if (!params.all && !Array.isArray(params.ids)) throw commandError('INVALID_ARGUMENT', 'ids or all is required')
+      return historyService.indexOcr({ ids: Array.isArray(params.ids) ? stringList(params.ids, 'ids', 500) : null, all: params.all === true })
+    },
+
+    'usage.status': () => requireUsage().getStatus(),
+    'usage.refresh': (params) => requireUsage().refresh(optionalObject(params)),
+    'usage.clear': () => requireUsage().clear(),
+    'usage.export': (params) => requireUsage().handlers.export(optionalObject(params)),
+    'usage.import': (params) => requireUsage().handlers.import(optionalObject(params)),
+
+    'clipboard.status': () => refreshClipboardStatus(),
+    'clipboard.list': async (params) => {
+      const domain = requireClipboard()
+      return domain.service.command('list', clipboardFilter(params))
+    },
+    'clipboard.detail': async (params) => {
+      const domain = requireClipboard()
+      return domain.service.command('detail', { id: id(params.id) })
+    },
+    'clipboard.thumbnail': async (params) => {
+      const domain = requireClipboard()
+      const result = await domain.service.command('thumbnail', { id: id(params.id) })
+      if (result && result.bytes) {
+        return {
+          mime: result.value?.mime || 'image/png',
+          data: result.bytes.toString('base64')
+        }
+      }
+      return result
+    },
+    'clipboard.copy': async (params) => {
+      const domain = requireClipboard()
+      return domain.service.command('copy', { id: id(params.id), operationId: clipboardOperationId(params.operationId) })
+    },
+    'clipboard.paste': async (params) => {
+      const domain = requireClipboard()
+      return domain.service.command('paste.prepare', { id: id(params.id), operationId: clipboardOperationId(params.operationId) })
+    },
+    'clipboard.set-pinned': async (params) => {
+      const domain = requireClipboard()
+      if (typeof params.pinned !== 'boolean') throw commandError('INVALID_ARGUMENT', 'pinned must be a boolean')
+      return domain.service.command('set-pinned', { id: id(params.id), pinned: params.pinned, operationId: clipboardOperationId(params.operationId) })
+    },
+    'clipboard.delete': async (params) => {
+      const domain = requireClipboard()
+      const ids = stringList(params.ids, 'ids', 100)
+      if (!ids.length) throw commandError('INVALID_ARGUMENT', 'ids is required')
+      return domain.service.command('delete', { ids, operationId: clipboardOperationId(params.operationId) })
+    },
+    'clipboard.set-paused': async (params) => {
+      const domain = requireClipboard()
+      if (typeof params.paused !== 'boolean') throw commandError('INVALID_ARGUMENT', 'paused must be a boolean')
+      const result = settingsService.updateSettings({ clipboard: { paused: params.paused } })
+      settingsEffects?.applyUpdate?.(result.patch, result.settings)
+      await domain.applySettings()
+      return domain.statusSnapshot()
+    },
+    'clipboard.clear': async (params) => {
+      const domain = requireClipboard()
+      if (typeof domain.bridgeClear !== 'function') throw commandError('CLIPBOARD_UNAVAILABLE', 'clipboard bridge clear is unavailable')
+      const scope = params.scope === 'all' ? 'all' : 'ordinary'
+      const result = await domain.bridgeClear(scope, clipboardOperationId(params.operationId))
+      return { ...result, status: domain.statusSnapshot() }
+    },
+    'clipboard.copy-text': (params) => {
+      const value = text(params.text, 'text', 1024 * 1024)
+      if (!clipboard) throw commandError('CLIPBOARD_UNAVAILABLE', 'clipboard is unavailable')
+      clipboard.writeText(value)
+      return { ok: true }
+    },
+    'clipboard.open-panel': async () => {
+      const host = getGuiHost()
+      if (!host || typeof host.openWindow !== 'function') throw commandError('GUI_UNAVAILABLE', 'native GUI host is unavailable')
+      return host.openWindow('clipboard')
+    },
+    'clipboard.close': () => {
+      const host = getGuiHost()
+      return host?.closeWindow ? host.closeWindow('clipboard') : { ok: true }
+    },
+
+    'app.info': () => ({
+      version: app.getVersion(),
+      platform: process.platform,
+      installType: getInstallType(),
+      dataDirectory: dataRootPaths()?.root || app.getPath('userData')
+    }),
+    'app.open-external': async (params) => {
+      const url = text(params.url, 'url', 2048)
+      return windowActions.openExternal(url)
+    },
+    'app.open-data-directory': () => windowActions.openDataDirectory(),
+    'app.open-save-directory': () => windowActions.openSaveDirectory(),
+    'app.choose-directory': () => windowActions.chooseDirectory(),
+    'app.execute-function': async (params) => {
+      const name = text(params.name, 'name', 80)
+      if (!name) throw commandError('INVALID_ARGUMENT', 'name is required')
+      return functionRouter.executeFunction(name, params.payload)
+    },
+    'app.open-log-directory': async () => {
+      const directory = dataRootPaths()?.logs || path.join(app.getPath('userData'), 'logs')
+      fs.mkdirSync(directory, { recursive: true })
+      const activeShell = resolveShell()
+      if (!activeShell) throw commandError('OPEN_FAILED', 'shell is unavailable')
+      const error = await activeShell.openPath(directory)
+      if (error) throw commandError('OPEN_FAILED', error)
+      return { ok: true, directory }
+    },
+    'app.export-diagnostics': (params) => windowActions.exportDiagnostics?.(params) || { supported: false },
+
+    'data-root.get': () => dataRootController.get(),
+    'data-root.open': () => dataRootController.open(),
+    'data-root.change': () => dataRootController.change(),
+    'data-root.backup-create': (params) => dataRootController.backupCreate(optionalObject(params)),
+    'data-root.backup-inspect': (params) => dataRootController.backupInspect(text(params.directory, 'directory', 4096)),
+    'data-root.backup-restore': (params) => dataRootController.backupRestore(optionalObject(params)),
+    'data-root.backup-delete': (params) => dataRootController.backupDelete(text(params.directory, 'directory', 4096)),
+
+    'update.status': () => requireUpdate().getStatus(),
+    'update.check': () => requireUpdate().check({ manual: true }),
+    'update.download': () => requireUpdate().download(),
+    'update.install': () => requireUpdate().install(),
+    'update.open-download-page': () => requireUpdate().openDownloadPage(),
+
+    'device-battery.snapshot': async () => {
+      if (!deviceBattery) throw commandError('DEVICE_BATTERY_UNAVAILABLE', 'device battery service is unavailable')
+      return deviceBattery.snapshot()
+    },
+    'device-battery.refresh': async () => {
+      if (!deviceBattery) throw commandError('DEVICE_BATTERY_UNAVAILABLE', 'device battery service is unavailable')
+      return deviceBattery.refresh()
+    },
+    'device-battery.set-active': (params) => {
+      if (!deviceBattery) throw commandError('DEVICE_BATTERY_UNAVAILABLE', 'device battery service is unavailable')
+      if (typeof deviceBattery.setNativeActive !== 'function') return { active: false }
+      return deviceBattery.setNativeActive(params.active === true)
+    },
+
+    'search.status': async () => {
+      if (!searchController) throw commandError('SEARCH_UNAVAILABLE', 'search service is unavailable')
+      return searchController.getStatus()
+    },
+    'search.query': async (params) => {
+      if (!searchController) throw commandError('SEARCH_UNAVAILABLE', 'search service is unavailable')
+      return searchController.query(null, params)
+    },
+    'search.open-path': (params) => searchController.openPath(null, { path: text(params.path, 'path', 4096) }),
+    'search.reveal-path': (params) => searchController.revealPath(null, { path: text(params.path, 'path', 4096) }),
+    'search.copy-path': (params) => searchController.copyPath(null, { path: text(params.path, 'path', 4096) }),
+
+    'ocr.status': () => {
+      if (!ocrController || typeof ocrController.ocrStatus !== 'function') throw commandError('OCR_UNAVAILABLE', 'OCR service is unavailable')
+      return ocrController.ocrStatus()
+    },
+
+    'record.workbench-state': () => invokeRecord('workbenchState', {}),
+    'record.workbench-windows': () => invokeRecord('workbenchWindows', {}),
+    'record.workbench-start': (params) => invokeRecord('workbenchStart', optionalObject(params)),
+    'record.workbench-focus': () => invokeRecord('workbenchFocus', {}),
+    'record.project-list': (params) => invokeRecord('projectList', optionalObject(params)),
+    'record.project-open': (params) => invokeRecord('projectOpen', optionalObject(params)),
+    'record.project-rename': (params) => invokeRecord('projectRename', optionalObject(params)),
+    'record.project-delete': (params) => invokeRecord('projectDelete', optionalObject(params)),
+    'record.project-reveal': (params) => invokeRecord('projectReveal', optionalObject(params)),
+    'record.project-salvage': (params) => invokeRecord('projectSalvage', optionalObject(params)),
+    'record.project-salvage-cancel': (params) => invokeRecord('projectSalvageCancel', optionalObject(params)),
+
+    'workspace.revision': () => {
+      const paths = dataRootPaths()
+      if (!paths) return 'no-data-root'
+      return [
+        paths.root,
+        statSignature(path.join(paths.config, 'config.json')),
+        statSignature(path.join(paths.config, 'history.json')),
+        statSignature(path.join(paths.history, 'history.json')),
+        statSignature(path.join(paths.usage, 'usage.db')),
+        statSignature(path.join(paths.clipboard, 'clipboard.sqlite3'))
+      ].join('|')
+    }
+  }
+
+  async function invoke(method, params = {}) {
+    const handler = handlers[method]
+    if (typeof handler !== 'function') throw commandError('BRIDGE_UNKNOWN_METHOD', `unknown method: ${method}`)
+    return handler(plainObject(params))
+  }
+
+  return { handlers, invoke, workspaceRevision: handlers['workspace.revision'] }
+}
+
+module.exports = {
+  commandError,
+  createGuiCommands,
+  statSignature
+}

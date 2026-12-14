@@ -19,6 +19,12 @@ fn main() -> eframe::Result<()> {
     }
 
     let workspace = Workspace::load(&options);
+    if let Some(parent) = options.parent_pid {
+        watch_parent(parent);
+    }
+    if options.window.is_some() {
+        return highlighter_gui::auxiliary::run(options);
+    }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Highlighter")
         .with_app_id("highlighter-gui")
@@ -55,4 +61,30 @@ fn main() -> eframe::Result<()> {
         native_options,
         Box::new(move |cc| Ok(Box::new(AppState::new(workspace, options, cc)))),
     )
+}
+
+/// The Electron host owns the tray and the lifecycle. If it disappears without
+/// sending `window.quit` (crash, task manager, update install), the native
+/// window must not outlive it as an orphan process.
+fn watch_parent(parent_pid: u32) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+        std::thread::spawn(move || {
+            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) };
+            let Ok(handle) = handle else { return };
+            unsafe {
+                WaitForSingleObject(handle, u32::MAX);
+                let _ = CloseHandle(handle);
+            }
+            std::process::exit(0);
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = parent_pid;
+    }
 }

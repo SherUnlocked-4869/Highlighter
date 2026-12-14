@@ -40,6 +40,8 @@ pub enum UsagePeriod {
 pub struct UsageState {
     pub period: UsagePeriod,
     pub source_filter: Option<String>,
+    pub confirm_clear: bool,
+    pending: Vec<(u64, String)>,
 }
 
 impl Default for UsageState {
@@ -47,6 +49,8 @@ impl Default for UsageState {
         Self {
             period: UsagePeriod::Total,
             source_filter: None,
+            confirm_clear: false,
+            pending: Vec::new(),
         }
     }
 }
@@ -83,6 +87,11 @@ impl UsagePeriod {
 pub fn render(ui: &mut Ui, data: &Workspace, state: &mut UsageState, ctx: &mut PageCtx) {
     let lang = ctx.lang;
     let palette = ctx.palette;
+    poll_requests(state, ctx);
+    if !state.pending.is_empty() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(80));
+    }
     widgets::page_header(
         ui,
         palette,
@@ -98,15 +107,63 @@ pub fn render(ui: &mut Ui, data: &Workspace, state: &mut UsageState, ctx: &mut P
                 pick(lang, "刷新用量", "Refresh usage"),
             );
             if response.clicked() {
-                ctx.toast(pick(
-                    lang,
-                    "重新扫描由主进程执行，原生刷新将在接入后生效。",
-                    "Scanning runs in the main process; native refresh lands with the data layer.",
-                ));
+                request(
+                    ctx,
+                    state,
+                    "usage.refresh",
+                    serde_json::json!({}),
+                    pick(lang, "用量扫描完成", "Usage scan finished"),
+                );
             }
         },
     );
-    coverage_card(ui, data, ctx);
+    if state.confirm_clear {
+        ui.add_space(10.0);
+        widgets::card(ui, palette, |ui| {
+            ui.add_space(10.0);
+            widgets::section_note(
+                ui,
+                palette,
+                pick(
+                    lang,
+                    "确定删除本地用量数据库？统计数据会被清空，扫描源文件不受影响。",
+                    "Delete the local usage database? Counters are cleared; the source logs are untouched.",
+                ),
+            );
+            ui.add_space(8.0);
+            widgets::action_row(ui, |ui| {
+                if widgets::button(
+                    ui,
+                    palette,
+                    pick(lang, "确认清除", "Clear usage data"),
+                    widgets::ButtonKind::Danger,
+                )
+                .clicked()
+                {
+                    request(
+                        ctx,
+                        state,
+                        "usage.clear",
+                        serde_json::json!({}),
+                        pick(lang, "用量数据已清除", "Usage data cleared"),
+                    );
+                    state.confirm_clear = false;
+                }
+                if widgets::button(
+                    ui,
+                    palette,
+                    pick(lang, "取消", "Cancel"),
+                    widgets::ButtonKind::Subtle,
+                )
+                .clicked()
+                {
+                    state.confirm_clear = false;
+                }
+            });
+            ui.add_space(10.0);
+        });
+    }
+    coverage_card(ui, data, state, ctx);
     if !data.usage.has_data() {
         ui.add_space(14.0);
         empty_card(ui, data, ctx);
@@ -225,7 +282,7 @@ fn coverage_chip(
     response
 }
 
-fn coverage_card(ui: &mut Ui, data: &Workspace, ctx: &mut PageCtx) {
+fn coverage_card(ui: &mut Ui, data: &Workspace, state: &mut UsageState, ctx: &mut PageCtx) {
     let lang = ctx.lang;
     let palette = ctx.palette;
     let usage = &data.usage;
@@ -260,24 +317,12 @@ fn coverage_card(ui: &mut Ui, data: &Workspace, ctx: &mut PageCtx) {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(CARD_PAD_X);
-                let clear = link_button(
-                    ui,
-                    pick(lang, "清除数据", "Clear data"),
-                    palette.danger,
-                );
+                let clear = link_button(ui, pick(lang, "清除数据", "Clear data"), palette.danger);
                 if clear.clicked() {
-                    ctx.toast(pick(
-                        lang,
-                        "清除用量数据需要主进程确认，当前仅展示入口。",
-                        "Clearing usage data needs main-process confirmation; this entry is display-only for now.",
-                    ));
+                    state.confirm_clear = true;
                 }
                 meta_separator(ui, palette);
-                meta_label(
-                    ui,
-                    palette,
-                    pick(lang, "保留 24 个月", "Kept 24 months"),
-                );
+                meta_label(ui, palette, pick(lang, "保留 24 个月", "Kept 24 months"));
                 meta_separator(ui, palette);
                 let database = format!(
                     "{} {}",
@@ -1454,6 +1499,29 @@ fn last_scan_text(lang: Language, usage: &UsageSummary) -> String {
         }
         None => format!("{label} —"),
     }
+}
+
+fn request(
+    ctx: &mut PageCtx,
+    state: &mut UsageState,
+    method: &str,
+    params: serde_json::Value,
+    success: &str,
+) {
+    let id = ctx.bridge.call(method, params);
+    state.pending.push((id, success.to_owned()));
+}
+
+fn poll_requests(state: &mut UsageState, ctx: &mut PageCtx) {
+    let mut remaining = Vec::new();
+    for (id, success) in std::mem::take(&mut state.pending) {
+        match ctx.bridge.take(id) {
+            Some(crate::bridge::Reply::Ok(_)) => ctx.toast(success),
+            Some(crate::bridge::Reply::Err(message)) => ctx.toast(message),
+            None => remaining.push((id, success)),
+        }
+    }
+    state.pending = remaining;
 }
 
 fn meta_label(ui: &mut Ui, palette: &Palette, text: &str) {
