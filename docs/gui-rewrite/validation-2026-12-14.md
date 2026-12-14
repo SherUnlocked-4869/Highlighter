@@ -267,3 +267,4 @@ delta so no pointer movement is lost.
 - tests: `aux_record_control` 9 passed (adds error/save-progress kittest); takeover 6 tests (adds
   the controlState round-trip of the two fields); clippy + `npm run check` ok; screenshots refreshed.
 - remaining WebView-only parity: countdown, audio preflight.
+- `npm test` after this change: 3893 tests — first run had one load-sensitive flake (`capture-skip-history.test.js` canvas save), which passed 38/38 standalone and in the second full run (3893 passed / 0 failed).
