@@ -280,3 +280,13 @@ delta so no pointer movement is lost.
 - tests: `cargo test --test aux_record_editor` → 4 passed; fmt/clippy ok.
 - NOT wired: no `--window record-editor` host branch, no bridge commands, no product entry yet;
   the WebView editor still owns preview/timeline/export.
+## Record editor host branch (2026-12-14 late 10)
+
+- `auxiliary.rs`: new `record-editor` window kind (1120×760 / min 820×600), parses the editor
+  payload (editorInitPayload shape) into `RecordEditorPayload`, renders `aux_record_editor::render`
+  with `RecordEditorState::new`, Close closes the window, Export calls the
+  `record.editor-export` bridge method (not implemented in the main process yet — the reply is an
+  unknown-method error, no visible effect).
+- smoke: `highlighter-gui.exe --window record-editor --payload .tmp-test/record-editor-smoke.json
+  --demo --smoke` → exit 0; fmt/clippy ok.
+- still WebView product entry: the record domain keeps opening record/editor.html.

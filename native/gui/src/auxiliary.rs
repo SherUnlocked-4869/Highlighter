@@ -30,6 +30,9 @@ use crate::aux_recognition::{
 use crate::aux_record_control::{
     self, RecordControlAction, RecordControlCtx, RecordControlPayload, RecordControlState,
 };
+use crate::aux_record_editor::{
+    self, RecordEditorAction, RecordEditorCtx, RecordEditorPayload, RecordEditorState,
+};
 use crate::bridge::{Bridge, Reply};
 use crate::cli::Options;
 use crate::data::Workspace;
@@ -97,6 +100,12 @@ pub fn run(options: Options) -> eframe::Result<()> {
             [420.0, 120.0],
             "Highlighter 录制",
             "highlighter-record-control",
+        ),
+        "record-editor" => (
+            [1120.0, 760.0],
+            [820.0, 600.0],
+            "Highlighter 录屏编辑器",
+            "highlighter-record-editor",
         ),
         "long-capture-overlay" => {
             let width = long_overlay_payload.display_bounds.width.max(80.0);
@@ -259,6 +268,8 @@ struct AuxApp {
     long_overlay_state: LongCaptureOverlayState,
     long_overlay_poll_pending: Option<u64>,
     long_overlay_editing_applied: bool,
+    record_editor_payload: RecordEditorPayload,
+    record_editor_state: RecordEditorState,
     action_payload: ActionPayload,
     action_state: ActionState,
     action_cursor: u64,
@@ -371,6 +382,13 @@ impl AuxApp {
             .and_then(|text| LongCaptureOverlayPayload::from_json_text(&text).ok())
             .unwrap_or_default();
         let long_overlay_state = LongCaptureOverlayState::new(&long_overlay_payload);
+        let record_editor_payload = options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| RecordEditorPayload::from_json_text(&text).ok())
+            .unwrap_or_default();
+        let record_editor_state = RecordEditorState::new(&record_editor_payload);
         let action_payload = options
             .payload
             .as_deref()
@@ -428,6 +446,8 @@ impl AuxApp {
             long_overlay_state,
             long_overlay_poll_pending: None,
             long_overlay_editing_applied: false,
+            record_editor_payload,
+            record_editor_state,
             action_payload,
             action_state,
             action_cursor,
@@ -1333,6 +1353,32 @@ impl eframe::App for AuxApp {
                             }
                             ParagraphAction::Restore { id } => {
                                 call("restore", &id, serde_json::Value::Null)
+                            }
+                        }
+                    });
+            }
+            "record-editor" => {
+                let payload = self.record_editor_payload.clone();
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(palette.bg))
+                    .show(ctx, |ui| {
+                        let editor_ctx = RecordEditorCtx {
+                            palette: &palette,
+                            lang: self.lang,
+                        };
+                        match aux_record_editor::render(
+                            ui,
+                            &payload,
+                            &mut self.record_editor_state,
+                            &editor_ctx,
+                        ) {
+                            RecordEditorAction::None => {}
+                            RecordEditorAction::Close => close = true,
+                            RecordEditorAction::Export { start_ms, end_ms } => {
+                                self.bridge.call(
+                                    "record.editor-export",
+                                    serde_json::json!({ "startMs": start_ms, "endMs": end_ms }),
+                                );
                             }
                         }
                     });
