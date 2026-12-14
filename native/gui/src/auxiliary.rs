@@ -593,7 +593,7 @@ impl eframe::App for AuxApp {
                             DocumentAction::FrameFigure {
                                 figure_id,
                                 block_id,
-                                ..
+                                box_,
                             } => {
                                 self.bridge.call(
                                     "document.figure-frame",
@@ -601,7 +601,7 @@ impl eframe::App for AuxApp {
                                         "requestId": payload.request_id,
                                         "figureId": figure_id,
                                         "blockId": block_id,
-                                        "box": null
+                                        "box": box_
                                     }),
                                 );
                             }

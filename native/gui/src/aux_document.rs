@@ -21,8 +21,8 @@
 use std::collections::{HashMap, HashSet};
 
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Label, Layout, Margin, Rect,
-    RichText, Sense, Stroke, StrokeKind, TextWrapMode, Ui, UiBuilder, Vec2,
+    Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Label, Layout, Margin, Pos2,
+    Rect, RichText, Sense, Stroke, StrokeKind, TextWrapMode, Ui, UiBuilder, Vec2,
 };
 use serde_json::Value;
 
@@ -348,6 +348,16 @@ pub struct DocumentState {
     drafts: HashMap<String, String>,
     formula_drafts: HashMap<String, String>,
     submitted: HashMap<String, String>,
+    framing: Option<FrameTarget>,
+    frame_start: Option<Pos2>,
+    frame_current: Option<Pos2>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FrameTarget {
+    figure_id: String,
+    block_id: String,
+    region_id: String,
 }
 
 impl DocumentState {
@@ -357,6 +367,30 @@ impl DocumentState {
 
     pub fn markdown_preview(&self) -> bool {
         self.show_markdown
+    }
+
+    pub fn is_framing(&self) -> bool {
+        self.framing.is_some()
+    }
+
+    fn start_framing(&mut self, figure_id: String, block_id: String, region_id: String) {
+        let activate = !region_id.is_empty();
+        self.framing = Some(FrameTarget {
+            figure_id,
+            block_id,
+            region_id,
+        });
+        self.frame_start = None;
+        self.frame_current = None;
+        if activate {
+            self.active_region = self.framing.as_ref().map(|target| target.region_id.clone());
+        }
+    }
+
+    fn cancel_framing(&mut self) {
+        self.framing = None;
+        self.frame_start = None;
+        self.frame_current = None;
     }
 
     /// The Markdown currently shown by the window, including uncommitted text
@@ -544,7 +578,11 @@ pub fn render(
         .rect_filled(ui.max_rect(), CornerRadius::same(0), ctx.palette.bg);
 
     if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-        action = DocumentAction::Close;
+        if state.is_framing() {
+            state.cancel_framing();
+        } else {
+            action = DocumentAction::Close;
+        }
     }
 
     title_bar(ui, ctx, payload, &mut action);
@@ -595,7 +633,7 @@ fn body(
             .layout(Layout::top_down(Align::Min)),
     );
     left_ui.spacing_mut().item_spacing = Vec2::ZERO;
-    source_pane(&mut left_ui, left, payload, state, ctx);
+    source_pane(&mut left_ui, left, payload, state, ctx, action);
     let mut right_ui = ui.new_child(
         UiBuilder::new()
             .max_rect(right)
@@ -758,6 +796,7 @@ fn source_pane(
     payload: &DocumentPayload,
     state: &mut DocumentState,
     ctx: &mut DocumentCtx<'_>,
+    action: &mut DocumentAction,
 ) {
     let palette = ctx.palette;
     let lang = ctx.lang;
@@ -833,6 +872,81 @@ fn source_pane(
         stage_ui.spacing_mut().item_spacing = Vec2::ZERO;
         if let Some(image_rect) = draw_source_image(&mut stage_ui, stage, payload, ctx) {
             draw_frames(&stage_ui, payload, state, image_rect, palette);
+            if state.is_framing() && image_rect.is_positive() {
+                let response = stage_ui.interact(
+                    image_rect,
+                    stage_ui.id().with("document-frame-draw"),
+                    Sense::drag(),
+                );
+                let region = payload
+                    .region(state.active_region().unwrap_or_default())
+                    .filter(|region| region.width > 0 && region.height > 0);
+                let to_source = |point: Pos2| -> Option<Pos2> {
+                    let region = region?;
+                    Some(egui::pos2(
+                        ((point.x - image_rect.left()) / image_rect.width() * region.width as f32)
+                            .clamp(0.0, region.width as f32),
+                        ((point.y - image_rect.top()) / image_rect.height() * region.height as f32)
+                            .clamp(0.0, region.height as f32),
+                    ))
+                };
+                if response.drag_started() {
+                    state.frame_start = response.interact_pointer_pos().and_then(to_source);
+                    state.frame_current = state.frame_start;
+                }
+                if response.dragged() {
+                    if let Some(point) = response.interact_pointer_pos().and_then(to_source) {
+                        state.frame_current = Some(point);
+                    }
+                }
+                if let (Some(start), Some(current)) = (state.frame_start, state.frame_current) {
+                    let preview = Rect::from_two_pos(
+                        image_rect.min
+                            + Vec2::new(
+                                start.x / region.map_or(1.0, |region| region.width as f32)
+                                    * image_rect.width(),
+                                start.y / region.map_or(1.0, |region| region.height as f32)
+                                    * image_rect.height(),
+                            ),
+                        image_rect.min
+                            + Vec2::new(
+                                current.x / region.map_or(1.0, |region| region.width as f32)
+                                    * image_rect.width(),
+                                current.y / region.map_or(1.0, |region| region.height as f32)
+                                    * image_rect.height(),
+                            ),
+                    );
+                    stage_ui.painter().rect_stroke(
+                        preview,
+                        CornerRadius::same(1),
+                        Stroke::new(1.5_f32, palette.primary),
+                        StrokeKind::Inside,
+                    );
+                }
+                if response.drag_stopped() {
+                    if let (Some(start), Some(current)) = (state.frame_start, state.frame_current) {
+                        let box_ = [
+                            start.x.min(current.x),
+                            start.y.min(current.y),
+                            start.x.max(current.x),
+                            start.y.max(current.y),
+                        ];
+                        if box_[2] - box_[0] >= 4.0 && box_[3] - box_[1] >= 4.0 {
+                            if let Some(target) = state.framing.clone() {
+                                *action = DocumentAction::FrameFigure {
+                                    figure_id: target.figure_id,
+                                    block_id: target.block_id,
+                                    box_: Some(box_),
+                                };
+                                state.cancel_framing();
+                            }
+                        } else {
+                            state.frame_start = None;
+                            state.frame_current = None;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1479,7 +1593,7 @@ fn block_card(
                     1,
                 ),
                 BlockKind::Formula => formula_block(ui, state, block, action, palette, lang),
-                BlockKind::Figure => figure_block(ui, payload, block, action, ctx),
+                BlockKind::Figure => figure_block(ui, payload, block, state, action, ctx),
             }
 
             if !block.issues.is_empty() {
@@ -1631,6 +1745,7 @@ fn figure_block(
     ui: &mut Ui,
     payload: &DocumentPayload,
     block: &DocumentBlock,
+    state: &mut DocumentState,
     action: &mut DocumentAction,
     ctx: &mut DocumentCtx<'_>,
 ) {
@@ -1762,14 +1877,7 @@ fn figure_block(
             && frame_enabled
         {
             if let Some(figure) = figure {
-                offer(
-                    action,
-                    DocumentAction::FrameFigure {
-                        figure_id: figure.id.clone(),
-                        block_id: block.id.clone(),
-                        box_: None,
-                    },
-                );
+                state.start_framing(figure.id.clone(), block.id.clone(), block.region_id.clone());
             }
         }
         let export_enabled = figure.is_some_and(|figure| figure.status == FigureStatus::Ok);

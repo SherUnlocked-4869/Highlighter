@@ -490,7 +490,7 @@ fn figure_actions_emit_export_and_copy() {
 }
 
 #[test]
-fn unframed_figure_requests_a_manual_frame() {
+fn unframed_figure_enters_manual_framing_mode() {
     let mut json = sample_json();
     json["blocks"][3]["bbox"] = serde_json::Value::Null;
     json["figures"][0]["bbox"] = serde_json::Value::Null;
@@ -502,15 +502,13 @@ fn unframed_figure_requests_a_manual_frame() {
     assert!(harness.get_all_by_label_contains("尚未框选范围").count() >= 1);
     harness.get_by_label("框选图表").click_accesskit();
     harness.run();
+    assert!(harness.state().document.is_framing());
     assert!(
-        harness
+        !harness
             .state()
             .actions
-            .contains(&DocumentAction::FrameFigure {
-                figure_id: "f1".to_owned(),
-                block_id: "b4".to_owned(),
-                box_: None
-            }),
+            .iter()
+            .any(|action| matches!(action, DocumentAction::FrameFigure { .. })),
         "actions: {:?}",
         harness.state().actions
     );
