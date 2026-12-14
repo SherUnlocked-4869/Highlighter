@@ -561,3 +561,46 @@ delta so no pointer movement is lost.
 - `npm run check` ok；`npm run build:gui` → 10,205,696 bytes；6 条 --smoke exit 0。
 - gui-* node tests 32 passed。
 
+
+## 第 28 轮（2026-12-14 深夜三）：原生 pin 标注、capture toolbar 颜色/宽度、record 草稿保存
+
+三条支线从 4d90c82 并行，cherry-pick 回 rust/gui-main-window：
+1375e25 pin annotate 重入 → 1712cc7 capture toolbar 颜色/宽度 → 7ad72e0 record 草稿保存 → 127a97f rustfmt。
+
+### 原生 pin 标注重入（1375e25）
+- auxiliary.rs：PinAction::StartAnnotation → bridge `pin.action` {pinId, action:'annotate'}。
+- pin 域 handleNativePinAction 增 case 'annotate'：in-flight 守卫；live 先 freezeLivePin（失败拒绝）→
+  startPinReannotation(win, {})（隐藏 pin → capture editor image 模式）；startNativePinWindow 的 annotate =
+  !longCapture && !pinEditable && !textAnnotations（普通位图原生 pin + opt-in live pin 可用）。
+- sendPinImage 对原生 pin 走 pin-session `image` 命令（带 imageBase64 + 宽高，不带 generation/sequence，
+  所以不发 frame-shown 回执）；updatePinWindow 对原生 pin 先 pushNativePinState 再 sendPinImage；
+  capture 取消/关闭 → bringPinToFront → 原生 show。
+- tests：test/pin-native-annotate.test.js 7；pin-native-session 更新；aux_pin 30 ktest（新 static image ack test）。
+  仍 WebView-only：OCR 文本层/识别结果发布（sendToRenderer 对原生 pin 无效）、long capture、editable snapshot。
+
+### capture toolbar 颜色/宽度（1712cc7）
+- capture.toolbar-state 增 color(#rrggbb)/width(2|4|8)/styleEditable；capture 域 normalize 校验（复用
+  capture/annotation-style.js 的 WIDTHS/DEFAULT_COLOR/TOOL_STYLE_TOOLS）；CAPTURE_TOOLBAR_ACTIONS 增
+  set-color/set-width；gui-commands 校验；capture.js applyToolbarCommand → setAnnotationColor/setAnnotationWidth。
+- Rust CaptureToolbarState 增 color/width/style_editable（parse 校验 7 色 PALETTE + WIDTH_PRESETS）；toolbar
+  加 7 色 swatches + 3 宽度按钮（styleEditable=false 禁用）；pending 守卫改 CaptureToolbarPending
+  {tool,color,width}（1.5s TTL）；1260x150 压缩间距保持一行（亮暗截图刷新）。
+- tests：aux_capture_toolbar 12 ktest（+4）；新 test/capture-toolbar-style.test.js 6。
+  仍 WebView-only：per-tool 选项/自定义取色/水印/放大镜/遮挡/输出样式等面板。
+
+### record editor 草稿保存（7ad72e0）
+- 新桥 record.editor-save-draft → editorSaveDraftFromBridge → bridgeEditorSaveDraft：把单段 keepRanges
+  {id: firstRange?.id || 'keep-1', startMs, endMs} 并入 project.edit（保留 style/zoom 等）→ sanitizeDraftEdit →
+  service.updateDraft CAS → {ok:true, revision} 或 {ok:false, code:'revision-conflict', revision, project}。
+- payload 读 project.edit.revision + 第一段 keepRanges → RecordEditorState::new trim 初值；DraftStatus
+  (Idle/Dirty/Saving/Saved/Conflict/Failed)，400ms debounce，拖完/重置标脏，Close/Esc 先 flush，成功采纳 revision。
+- nativeEditorEditCompatible 现接受恰好一段 keepRanges（多段仍回退 WebView）。
+- tests：新 test/record-editor-draft-save.test.js 7；aux_record_editor 22 ktest（+6）；headless full npm test ok。
+  仍缺：OS Alt+F4 关闭不拦截 flush；其余 parity（多段/zoom/demo/audio/GIF选项/export progress/rename/recovery UI）未变。
+
+### 合并后全量门禁（第 28 轮）
+- `cargo test` → 317 passed / 0 failed / 2 ignored（44 lib + 273 集成）。
+- `npm test` → 3994 passed / 0 failed（首跑即全绿）。
+- 合并后 cargo fmt --check 失败（aux_pin 新 ktest 格式）→ 127a97f rustfmt → ok；clippy、npm run check ok。
+- `npm run build:gui` → 10,221,568 bytes；6 条 --smoke exit 0；gui-* node tests 32 passed。
+
