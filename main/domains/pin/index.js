@@ -788,6 +788,11 @@ function createPinDomain(deps) {
       const win = createPinWindow(bytes, entry.meta || {}, { reuseImageId: entry.imageId })
       try {
         applyRecoveredPlacement(win, entry.placement)
+        // A native recovery window is opened from the default create state; unlike
+        // the WebView pin it never receives pin:init, so the placement restored just
+        // now (rotation / zoom / opacity / click-through / bounds) has to be pushed
+        // to its command queue before the first frame is shown.
+        if (win._nativePin) pushNativePinState(win)
       } catch (error) {
         // Never leave a half-restored window owning a reference the ticket also
         // holds: destroy it (which releases the window's share) and fail cleanly.
@@ -3464,8 +3469,16 @@ function createPinDomain(deps) {
       // A plain bitmap pin can live in its own native process. Every renderer-only
       // feature (recognition actions, editable snapshots, live pins, long captures)
       // is excluded here and keeps the WebView window, so nothing is half-wired.
+      // Crash recovery passes `reuseImageId`: the rebuilt window is a flat bitmap pin
+      // (the editable snapshot does not survive a crash), so it is eligible too — the
+      // retained store reference is the same picture the payload inlines; recoverPin
+      // pushes the restored placement once the window exists.
+      // A resolved OCR text layer is painted only by the WebView pin, so a pin that
+      // loads stored marks (by digest, including a recovered or snapshot-restored one)
+      // stays on the WebView path instead of silently losing that layer.
+      const hasTextLayer = !!win._pinData.textAnnotations
       const useNativePin = !options.disableNative && !options.editableSnapshot &&
-        options.reuseImageId == null && !meta?.longCapture &&
+        !meta?.longCapture && !hasTextLayer &&
         nativePinAvailable() && startNativePinWindow(win, image)
       if (useNativePin) return win
       win.loadFile(pagePath)?.catch((error) => {
