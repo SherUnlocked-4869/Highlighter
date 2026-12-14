@@ -1057,7 +1057,10 @@ fn a_static_image_command_is_applied_without_a_live_acknowledgement() {
         "a re-annotation image is not a live frame and must not be acknowledged as one"
     );
     assert_eq!((state.width(), state.height()), (8, 6));
-    assert!(approx(state.zoom(), 1.5), "the view state survives the image swap");
+    assert!(
+        approx(state.zoom(), 1.5),
+        "the view state survives the image swap"
+    );
     assert_eq!(state.rotation(), 90);
     assert_eq!(state.source(), "capture");
 }
