@@ -154,6 +154,7 @@ clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 以下窗口尚未迁移，原生入口启用时仍由 Electron 创建（不影响主窗与已迁移面板）：
 
 - 段落审阅；
+- 划词 action/结果窗：`--window action` 的原生渲染模块已实现并通过 kittest，但 SelectionWindowManager 仍用 WebView 管理流式回合、置顶与持久化，产品入口尚未切换；
 - 录屏工作台控制条、录制编辑器；
 - 贴图窗口：`--window pin` 的原生渲染模块已实现并通过 kittest，但 Pin 域仍由 WebView 管理窗口生命周期、标注与托盘状态，产品入口尚未切换；
 - 长截图覆盖层；
@@ -181,19 +182,19 @@ npm run check
 最近一次本分支结果：
 
 ```text
-cargo test         196 passed / 2 ignored（43 lib + 153 集成）
+cargo test         226 passed / 2 ignored（43 lib + 183 集成）
 cargo clippy       ok
 cargo fmt --check  ok
-npm run build:gui  ok（HighlighterGui.exe 9,921,536 bytes）
+npm run build:gui  ok（HighlighterGui.exe 10,010,112 bytes）
 native\gui\bin\HighlighterGui.exe --demo --smoke                exit 0
 native\gui\bin\HighlighterGui.exe --window clipboard --demo --smoke exit 0
 native\gui\bin\HighlighterGui.exe --window search --demo --smoke    exit 0
 node --test gui-*  11 passed
 npm run verify:gui ok（bin 与 packaged 哈希一致；--require-signature 在无证书时按预期失败）
 electron-builder --win dir / nsis portable --x64  ok
-  dist/Highlighter-Setup-5.2.1.exe      165,562,421 bytes
-  dist/Highlighter-5.2.1-portable.exe   151,896,543 bytes
-  resources/native/gui/HighlighterGui.exe 9,921,536 bytes；packaged --demo --smoke exit 0
+  dist/Highlighter-Setup-5.2.1.exe      165,587,314 bytes
+  dist/Highlighter-5.2.1-portable.exe   151,930,093 bytes
+  resources/native/gui/HighlighterGui.exe 10,010,112 bytes；packaged --demo --smoke exit 0
 仓库 npm test      3865 passed / 0 failed
 npm run check      ok
 真实数据 --smoke   exit 0；config/history/usage/clipboard size+mtime 不变
@@ -230,7 +231,7 @@ cargo test --manifest-path native/gui/Cargo.toml --test gallery -- --ignored
 | 系统设置 | ![系统亮色](gui-rewrite/screenshots/settings-system-light.png) | ![系统暗色](gui-rewrite/screenshots/settings-system-dark.png) |
 | 关于 | ![关于亮色](gui-rewrite/screenshots/about-light.png) | ![关于暗色](gui-rewrite/screenshots/about-dark.png) |
 
-子视图证据：`home-shortcuts-*`、`models-provider-editor-light`、`models-feature-light`、`function-settings-*-{capture,ocr,record}`、`local-search-editor-light`、`selection-toolbar-*`，位于 `native/gui/target/screenshots/`，可按需复制到文档目录。原生识别窗：![识别表格](gui-rewrite/screenshots/recognition-table-light.png) ![识别二维码暗色](gui-rewrite/screenshots/recognition-qr-dark.png) ![识别文档亮色](gui-rewrite/screenshots/recognition-document-light.png)。原生文档识别窗：![文档识别亮色](gui-rewrite/screenshots/document-recognition-light.png) ![文档识别暗色](gui-rewrite/screenshots/document-recognition-dark.png)。原生拆分编辑器：![拆分亮色](gui-rewrite/screenshots/image-split-light.png) ![拆分暗色](gui-rewrite/screenshots/image-split-dark.png)。贴图渲染器：![贴图亮色](gui-rewrite/screenshots/pin-light.png) ![贴图暗色](gui-rewrite/screenshots/pin-dark.png)。
+子视图证据：`home-shortcuts-*`、`models-provider-editor-light`、`models-feature-light`、`function-settings-*-{capture,ocr,record}`、`local-search-editor-light`、`selection-toolbar-*`，位于 `native/gui/target/screenshots/`，可按需复制到文档目录。原生识别窗：![识别表格](gui-rewrite/screenshots/recognition-table-light.png) ![识别二维码暗色](gui-rewrite/screenshots/recognition-qr-dark.png) ![识别文档亮色](gui-rewrite/screenshots/recognition-document-light.png)。原生文档识别窗：![文档识别亮色](gui-rewrite/screenshots/document-recognition-light.png) ![文档识别暗色](gui-rewrite/screenshots/document-recognition-dark.png)。原生拆分编辑器：![拆分亮色](gui-rewrite/screenshots/image-split-light.png) ![拆分暗色](gui-rewrite/screenshots/image-split-dark.png)。贴图渲染器：![贴图亮色](gui-rewrite/screenshots/pin-light.png) ![贴图暗色](gui-rewrite/screenshots/pin-dark.png)。划词结果渲染器：![划词亮色](gui-rewrite/screenshots/action-result-light.png) ![划词暗色](gui-rewrite/screenshots/action-result-dark.png)。
 
 ### 5.3 真实数据只读冒烟
 

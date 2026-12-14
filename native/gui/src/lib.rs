@@ -6,6 +6,7 @@
 //! information architecture, no WebView.
 
 pub mod app;
+pub mod aux_action;
 pub mod aux_document;
 pub mod aux_image_split;
 pub mod aux_pin;

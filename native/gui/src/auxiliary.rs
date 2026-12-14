@@ -13,6 +13,7 @@ use egui::{
     Ui, Vec2,
 };
 
+use crate::aux_action::{self, ActionCtx, ActionIntent, ActionPayload, ActionState};
 use crate::aux_document::{self, DocumentAction, DocumentCtx, DocumentPayload, DocumentState};
 use crate::aux_image_split::{
     self, ImageSplitAction, ImageSplitCtx, ImageSplitPayload, ImageSplitState, OcrBox,
@@ -93,6 +94,12 @@ pub fn run(options: Options) -> eframe::Result<()> {
                 "highlighter-pin",
             )
         }
+        "action" => (
+            [620.0, 720.0],
+            [480.0, 480.0],
+            "Highlighter",
+            "highlighter-action",
+        ),
         _ => (
             [480.0, 640.0],
             [380.0, 420.0],
@@ -161,6 +168,8 @@ struct AuxApp {
     pin_payload: PinPayload,
     pin_state: PinState,
     pin_file_path: String,
+    action_payload: ActionPayload,
+    action_state: ActionState,
     quit_on_blur: bool,
     was_focused: bool,
 }
@@ -240,6 +249,14 @@ impl AuxApp {
             })
             .unwrap_or_default();
         let pin_window = kind == "pin";
+        let action_payload = options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| ActionPayload::from_json_text(&text).ok())
+            .unwrap_or_default();
+        let mut action_state = ActionState::default();
+        action_state.load(&action_payload);
         Self {
             kind,
             quit_on_blur: !options.demo && !pin_window,
@@ -267,6 +284,8 @@ impl AuxApp {
             pin_payload,
             pin_state,
             pin_file_path,
+            action_payload,
+            action_state,
             was_focused: false,
         }
     }
@@ -663,6 +682,28 @@ impl eframe::App for AuxApp {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(
                                     value,
                                 ));
+                            }
+                            _ => {}
+                        }
+                    });
+            }
+            "action" => {
+                let payload = self.action_payload.clone();
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(palette.bg))
+                    .show(ctx, |ui| {
+                        let mut actx = ActionCtx {
+                            palette: &palette,
+                            lang: self.lang,
+                            icons: &mut self.icons,
+                            images: &mut self.images,
+                        };
+                        match aux_action::render(ui, &payload, &mut self.action_state, &mut actx) {
+                            ActionIntent::Close => close = true,
+                            ActionIntent::CopyAll => {
+                                ui.ctx().copy_text(
+                                    self.action_state.conversation_text(&payload, self.lang),
+                                );
                             }
                             _ => {}
                         }
