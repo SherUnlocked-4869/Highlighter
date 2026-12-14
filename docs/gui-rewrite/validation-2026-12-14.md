@@ -10,7 +10,7 @@ Branch: `rust/gui-main-window` (base `58e6dd77`).
 | `cargo clippy --manifest-path native/gui/Cargo.toml --all-targets -- -D warnings` | ok |
 | `cargo test --manifest-path native/gui/Cargo.toml` | **132 passed / 0 failed / 2 ignored** (40 lib + 92 integration) |
 | `npm run test:gui` | same cargo test target |
-| `npm run build:gui` | `native/gui/bin/HighlighterGui.exe` **9,588,736 bytes** |
+| `npm run build:gui` | `native/gui/bin/HighlighterGui.exe` **9,661,952 bytes** |
 | `HighlighterGui.exe --demo --smoke --route home` | exit 0 |
 | `HighlighterGui.exe --window clipboard --demo --smoke` | exit 0 |
 | `HighlighterGui.exe --window search --demo --smoke` | exit 0 |
@@ -46,9 +46,9 @@ Size + mtime before/after, unchanged:
 
 | Artifact | Bytes |
 | --- | ---: |
-| `dist/Highlighter-Setup-5.2.1.exe` | 165,472,732 |
-| `dist/Highlighter-5.2.1-portable.exe` | 151,774,685 |
-| `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 9,588,736 |
+| `dist/Highlighter-Setup-5.2.1.exe` | 165,499,188 |
+| `dist/Highlighter-5.2.1-portable.exe` | 151,797,125 |
+| `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 9,661,952 |
 
 `app.asar` contains `main/services/gui-bridge.js`, `gui-commands.js` and
 `gui-host.js`; `extraResources` contains the native executable at
