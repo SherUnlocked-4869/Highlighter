@@ -15,7 +15,7 @@ use egui::{
 
 use crate::aux_action::{self, ActionCtx, ActionEvent, ActionIntent, ActionPayload, ActionState};
 use crate::aux_capture_toolbar::{
-    self, CaptureToolbarAction, CaptureToolbarCtx, CaptureToolbarState,
+    self, CaptureTool, CaptureToolbarAction, CaptureToolbarCtx, CaptureToolbarState,
 };
 use crate::aux_document::{self, DocumentAction, DocumentCtx, DocumentPayload, DocumentState};
 use crate::aux_image_split::{
@@ -49,6 +49,11 @@ use crate::icons::{Icon, IconCache};
 use crate::theme::{display_font, Palette, Theme, ThemeMode, STATUS_RAIL_HEIGHT, TITLEBAR_HEIGHT};
 use crate::ui::images::ImageCache;
 use crate::ui::widgets;
+
+/// Poll cadence of the native capture toolbar (same order as record-control).
+const CAPTURE_TOOLBAR_POLL_INTERVAL: Duration = Duration::from_millis(160);
+/// How long a locally clicked tool outranks a polled snapshot while main echoes it.
+const CAPTURE_TOOLBAR_PENDING_TTL: Duration = Duration::from_millis(1500);
 
 pub fn run(options: Options) -> eframe::Result<()> {
     let kind = options
@@ -299,6 +304,8 @@ struct AuxApp {
     record_editor_thumbnail_requested: bool,
     record_editor_thumbnail_time_ms: u64,
     capture_toolbar_state: CaptureToolbarState,
+    capture_toolbar_poll_pending: Option<u64>,
+    capture_toolbar_pending_tool: Option<(CaptureTool, Instant)>,
     long_controller_payload: LongCaptureControllerPayload,
     long_controller_state: LongCaptureControllerState,
     action_payload: ActionPayload,
@@ -503,6 +510,8 @@ impl AuxApp {
             record_editor_thumbnail_requested: false,
             record_editor_thumbnail_time_ms: 0,
             capture_toolbar_state,
+            capture_toolbar_poll_pending: None,
+            capture_toolbar_pending_tool: None,
             long_controller_payload,
             long_controller_state,
             action_payload,
@@ -900,6 +909,34 @@ impl eframe::App for AuxApp {
                     .call("record.control-state", serde_json::json!({}));
                 self.record_poll_pending = Some(id);
                 ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        }
+        if self.kind == "capture-toolbar" && self.bridge.online() {
+            if let Some(id) = self.capture_toolbar_poll_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.capture_toolbar_poll_pending = None;
+                    match reply {
+                        Reply::Ok(value) if value.is_null() => close = true,
+                        Reply::Ok(value) if value.is_object() => {
+                            let next = CaptureToolbarState::parse(&value);
+                            let pending_tool = self
+                                .capture_toolbar_pending_tool
+                                .filter(|(_, at)| at.elapsed() < CAPTURE_TOOLBAR_PENDING_TTL)
+                                .map(|(tool, _)| tool);
+                            if self.capture_toolbar_state.adopt_polled(next, pending_tool) {
+                                self.capture_toolbar_pending_tool = None;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                ctx.request_repaint_after(CAPTURE_TOOLBAR_POLL_INTERVAL);
+            } else {
+                let id = self
+                    .bridge
+                    .call("capture.toolbar-state", serde_json::json!({}));
+                self.capture_toolbar_poll_pending = Some(id);
+                ctx.request_repaint_after(CAPTURE_TOOLBAR_POLL_INTERVAL);
             }
         }
         if self.kind == "record-editor" && self.bridge.online() {
@@ -1659,6 +1696,7 @@ impl eframe::App for AuxApp {
                             action => {
                                 let payload = match action {
                                     CaptureToolbarAction::SelectTool(tool) => {
+                                        self.capture_toolbar_pending_tool = Some((tool, Instant::now()));
                                         serde_json::json!({ "action": "select-tool", "tool": tool.id() })
                                     }
                                     CaptureToolbarAction::Undo => serde_json::json!({ "action": "undo" }),

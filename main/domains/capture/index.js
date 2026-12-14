@@ -35,6 +35,32 @@ const CURSOR_QUERY_BUDGET_MS = 120
 // and floating-placement tests derive back from this value whether it is tall enough.
 const DOCUMENT_EDITOR_INFO_HEIGHT = 26
 
+// Native capture toolbar bridge (Rust `--window capture-toolbar`). The renderer reports a
+// snapshot with these keys; `CaptureToolbarState::parse` in native/gui/src/aux_capture_toolbar.rs
+// reads the exact same camelCase shape. The 12 ids are the `data-tool` values in capture.html.
+const CAPTURE_TOOLBAR_TOOLS = Object.freeze([
+  'select', 'rect', 'ellipse', 'arrow', 'line', 'pen',
+  'highlight', 'blur', 'text', 'serial', 'watermark', 'magnifier'
+])
+const CAPTURE_TOOLBAR_ACTIONS = Object.freeze(['select-tool', 'undo', 'redo', 'copy', 'pin', 'save', 'close'])
+// Mirrors CaptureToolbarState::default() so a toolbar opened before the renderer's first
+// report already has a usable state (select tool, copy/pin/save allowed).
+const CAPTURE_TOOLBAR_DEFAULT_STATE = Object.freeze({
+  tool: 'select', canUndo: false, canRedo: false, hasSelection: true
+})
+
+function normalizeCaptureToolbarState(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
+  const tool = typeof payload.tool === 'string' ? payload.tool : ''
+  if (!CAPTURE_TOOLBAR_TOOLS.includes(tool)) return null
+  return {
+    tool,
+    canUndo: payload.canUndo === true,
+    canRedo: payload.canRedo === true,
+    hasSelection: payload.hasSelection === true
+  }
+}
+
 // ---------------------------------------------------------------------------
 // B03 (docs/review 2026-11-24, "pin and copy in one confirmation"): the output
 // plan for the combined action.
@@ -685,6 +711,53 @@ function createCaptureDomain(deps) {
     if (getSettings()?.screenshot?.keepSerialAcrossCaptures !== true) return
     const reported = Math.round(Number(meta?.serialNumber))
     if (Number.isFinite(reported) && reported > captureSerialSeq) captureSerialSeq = reported
+  }
+
+  // Native capture toolbar state, stored on the capture window: the renderer reports
+  // it through `capture:toolbar-state`, the Rust toolbar polls `capture.toolbar-state`,
+  // and a click comes back through `capture.toolbar-action` -> `capture:toolbar-command`.
+  function toolbarStateOf(win) {
+    if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return null
+    if (!win._captureToolbarState) win._captureToolbarState = { ...CAPTURE_TOOLBAR_DEFAULT_STATE }
+    return win._captureToolbarState
+  }
+
+  function reportToolbarState(win, payload) {
+    if (!win || win !== currentCaptureWindow || win.isDestroyed()) return false
+    const next = normalizeCaptureToolbarState(payload)
+    if (!next) return false
+    win._captureToolbarState = next
+    return true
+  }
+
+  function toolbarSnapshot() {
+    const win = currentCaptureWindow
+    if (!win || win.isDestroyed()) return null
+    const state = toolbarStateOf(win)
+    return state ? { ...state } : null
+  }
+
+  function applyToolbarAction(payload) {
+    const win = currentCaptureWindow
+    if (!win || win.isDestroyed()) return { ok: false, code: 'no-active-capture' }
+    const request = payload && typeof payload === 'object' ? payload : {}
+    const action = typeof request.action === 'string' ? request.action : ''
+    if (!CAPTURE_TOOLBAR_ACTIONS.includes(action)) return { ok: false, code: 'unknown-action' }
+    const command = { action }
+    if (action === 'select-tool') {
+      const tool = typeof request.tool === 'string' ? request.tool : ''
+      if (!CAPTURE_TOOLBAR_TOOLS.includes(tool)) return { ok: false, code: 'invalid-tool' }
+      command.tool = tool
+      // Echo the choice in the snapshot right away so the next poll shows the clicked
+      // tool; the renderer's report (after its setTool) is the authoritative echo.
+      const state = toolbarStateOf(win)
+      if (state) win._captureToolbarState = { ...state, tool }
+    }
+    if (!win.webContents || typeof win.webContents.send !== 'function') {
+      return { ok: false, code: 'window-unavailable' }
+    }
+    win.webContents.send('capture:toolbar-command', command)
+    return { ok: true, action, ...(command.tool ? { tool: command.tool } : {}) }
   }
 
   async function createSmartSelectSession() {
@@ -1449,6 +1522,12 @@ function createCaptureDomain(deps) {
         const win = BrowserWindow.fromWebContents(event.sender)
         win?.close()
       },
+      // Renderer -> main snapshot for the native capture toolbar (capture:toolbar-state).
+      // Only the live capture window may write it: a stale editor is ignored.
+      toolbarState: (event, payload = {}) => {
+        const win = BrowserWindow.fromWebContents(event.sender)
+        return reportToolbarState(win, payload)
+      },
       // The single commit entry point (batch-0 contract §4 / §12) and the only write path for an
       // editable document. The renderer's payload carries just sessionId + requestId + intent +
       // the frozen snapshot and result image; captureDocumentService generates and validates
@@ -1768,12 +1847,17 @@ function createCaptureDomain(deps) {
     probeSelectionWindowFrames,
     ownsWindow,
     getCurrentWindow,
-    isTaskActive
+    isTaskActive,
+    toolbarSnapshot,
+    applyToolbarAction
   }
 }
 
 module.exports = {
   createCaptureDomain,
+  CAPTURE_TOOLBAR_TOOLS,
+  CAPTURE_TOOLBAR_ACTIONS,
+  normalizeCaptureToolbarState,
   // B03 pure contracts (no Electron): the two-output plan behind one confirmation.
   PIN_COPY_OUTPUTS,
   planPinCopyAttempts,

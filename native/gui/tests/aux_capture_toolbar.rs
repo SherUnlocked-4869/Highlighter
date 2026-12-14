@@ -249,3 +249,37 @@ fn state_parse_reads_tool_undo_and_selection_flags() {
     assert_eq!(CaptureTool::parse("BLUR"), CaptureTool::Blur);
     assert_eq!(CaptureTool::parse("nope"), CaptureTool::Select);
 }
+
+#[test]
+fn polled_state_is_adopted_unless_a_clicked_tool_is_still_pending() {
+    let mut state = CaptureToolbarState::default();
+    let next = CaptureToolbarState {
+        tool: CaptureTool::Arrow,
+        can_undo: true,
+        can_redo: false,
+        has_selection: false,
+    };
+    // No pending click: the whole polled snapshot is adopted.
+    assert!(state.adopt_polled(next.clone(), None));
+    assert_eq!(state.tool, CaptureTool::Arrow);
+    assert!(state.can_undo);
+    assert!(!state.has_selection);
+
+    // A pending local click outranks a stale poll answer carrying the previous tool.
+    let stale = CaptureToolbarState::default();
+    assert!(!state.adopt_polled(stale, Some(CaptureTool::Pen)));
+    assert_eq!(state.tool, CaptureTool::Arrow);
+    assert!(state.can_undo);
+
+    // Once main echoes the clicked tool the whole snapshot is adopted (undo/redo too).
+    let echo = CaptureToolbarState {
+        tool: CaptureTool::Pen,
+        can_undo: false,
+        can_redo: true,
+        has_selection: true,
+    };
+    assert!(state.adopt_polled(echo.clone(), Some(CaptureTool::Pen)));
+    assert_eq!(state, echo);
+    assert_eq!(state.tool, CaptureTool::Pen);
+    assert!(state.can_redo);
+}

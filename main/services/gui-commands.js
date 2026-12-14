@@ -11,6 +11,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const { t } = require('./i18n-bootstrap')
+const { CAPTURE_TOOLBAR_TOOLS, CAPTURE_TOOLBAR_ACTIONS } = require('../domains/capture')
 
 function commandError(code, message) {
   const error = new Error(message || code)
@@ -98,6 +99,7 @@ function createGuiCommands({
   getParagraphNativeSession = null,
   getNativePinSession = null,
   getLongCaptureDomain = null,
+  getCaptureDomain = null,
   log = () => {},
   getGuiHost = () => null
 } = {}) {
@@ -938,6 +940,32 @@ function createGuiCommands({
       const domain = typeof getLongCaptureDomain === 'function' ? getLongCaptureDomain() : null
       if (!domain || typeof domain.applyOverlayBounds !== 'function') return null
       return domain.applyOverlayBounds(optionalObject(params))
+    },
+
+    // Native capture toolbar (Rust `--window capture-toolbar`): polled state snapshot and
+    // the button actions it forwards to the capture window. The action vocabulary is the
+    // one aux_capture_toolbar.rs emits; `select-tool` additionally carries a tool id.
+    'capture.toolbar-state': () => {
+      const domain = typeof getCaptureDomain === 'function' ? getCaptureDomain() : null
+      if (!domain || typeof domain.toolbarSnapshot !== 'function') return null
+      return domain.toolbarSnapshot()
+    },
+
+    'capture.toolbar-action': (params) => {
+      const domain = typeof getCaptureDomain === 'function' ? getCaptureDomain() : null
+      if (!domain || typeof domain.applyToolbarAction !== 'function') {
+        throw commandError('CAPTURE_UNAVAILABLE', 'capture domain is unavailable')
+      }
+      const action = text(params.action, 'action', 40)
+      if (!CAPTURE_TOOLBAR_ACTIONS.includes(action)) {
+        throw commandError('INVALID_ARGUMENT', `unknown capture toolbar action: ${action}`)
+      }
+      if (action !== 'select-tool') return domain.applyToolbarAction({ action })
+      const tool = text(params.tool, 'tool', 40)
+      if (!CAPTURE_TOOLBAR_TOOLS.includes(tool)) {
+        throw commandError('INVALID_ARGUMENT', `unknown capture toolbar tool: ${tool}`)
+      }
+      return domain.applyToolbarAction({ action, tool })
     },
 
     'record.editor-export': (params) => invokeRecord('editorExportFromBridge', optionalObject(params)),

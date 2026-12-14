@@ -1066,6 +1066,7 @@ function render() {
   renderRequest = requestAnimationFrame(() => {
     renderRequest = 0
     renderOverlay()
+    reportToolbarState()
   })
 }
 
@@ -1598,6 +1599,7 @@ function setTool(tool) {
   syncWatermarkPanel()
   syncMagnifierPanel()
   syncRedactPanel()
+  reportToolbarState()
 }
 
 // A1/A4: one place paints the toolbar's width and colour controls, so the
@@ -5330,6 +5332,47 @@ function showResult(type,result) {
   }
   resultPanel.classList.remove('hidden'); resultSource.classList.add('hidden'); resultTitle.textContent=t('capture.result.title-ocr'); resultSource.textContent=''; resultText.value=result||''
 }
+
+// ---------- native capture toolbar bridge (Rust `--window capture-toolbar`) ----------
+// The Rust toolbar polls main for this snapshot (tool / canUndo / canRedo / hasSelection)
+// and its clicks arrive as capture:toolbar-command. Every command runs the same handler
+// the in-page button uses, so the two toolbars stay in step without duplicating logic.
+function toolbarStateSnapshot() {
+  return {
+    tool: currentTool,
+    canUndo: historyIndex > 0,
+    canRedo: historyIndex < annotationHistory.length - 1,
+    hasSelection: !!selection && selection.w >= 2 && selection.h >= 2 && selectState !== 'auto'
+  }
+}
+let lastToolbarStateKey = ''
+function reportToolbarState(force = false) {
+  if (typeof window.captureAPI?.reportToolbarState !== 'function') return
+  const state = toolbarStateSnapshot()
+  const key = [state.tool, state.canUndo ? 1 : 0, state.canRedo ? 1 : 0, state.hasSelection ? 1 : 0].join('|')
+  if (!force && key === lastToolbarStateKey) return
+  lastToolbarStateKey = key
+  window.captureAPI.reportToolbarState(state)
+}
+function applyToolbarCommand(command) {
+  if (!command || typeof command !== 'object') return
+  if (command.action === 'select-tool') {
+    const button = Array.from(document.querySelectorAll('[data-tool]')).find((entry) => entry.dataset.tool === command.tool)
+    if (!button) return
+    setTool(button.dataset.tool)
+    reportToolbarState()
+    return
+  }
+  if (command.action === 'undo') undoAnnotations()
+  else if (command.action === 'redo') redoAnnotations()
+  else if (command.action === 'copy') void performAction('copy')
+  else if (command.action === 'pin') void performAction('pin')
+  else if (command.action === 'save') void performAction('save')
+  else if (command.action === 'close') closeCaptureWindow()
+  else return
+  reportToolbarState()
+}
+window.captureAPI.onToolbarCommand?.((command) => applyToolbarCommand(command))
 
 document.querySelectorAll('[data-tool]').forEach((button)=>button.addEventListener('click',()=>setTool(button.dataset.tool)))
 // N01: the smart-redaction panel's one-shot button and its scope toggle. Both are

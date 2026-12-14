@@ -10,6 +10,8 @@ function registerCaptureIpc({ ipcMain, controller }) {
   ipcMain.handle('capture:smart-select', controller.smartSelect)
   ipcMain.handle('capture:copy', controller.copy)
   ipcMain.on('capture:save', controller.save)
+  // Native capture toolbar: the renderer reports tool / undo / redo / selection state.
+  ipcMain.on('capture:toolbar-state', controller.toolbarState)
   ipcMain.handle('capture:pin', controller.pin)
   ipcMain.handle('capture:pin-reannotate', controller.pinReannotate)
   // §2 live pin: capture toolbar entry opens a pin that follows its source window.

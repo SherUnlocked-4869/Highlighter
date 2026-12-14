@@ -168,7 +168,9 @@ const IPC_SURFACES = Object.freeze([
       'capture:render-ready',
       'capture:render-error',
       'capture:close',
-      'capture:save'
+      'capture:save',
+      // Native capture toolbar: the renderer reports tool / undo / redo / selection state.
+      'capture:toolbar-state'
     ]
   },
   {

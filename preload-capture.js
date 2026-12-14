@@ -18,6 +18,15 @@ contextBridge.exposeInMainWorld('captureAPI', {
     ipcRenderer.on('capture:shown', handler)
     return () => ipcRenderer.removeListener('capture:shown', handler)
   },
+  // Native capture toolbar (Rust `--window capture-toolbar`): report the in-page
+  // toolbar snapshot (tool / canUndo / canRedo / hasSelection) and receive the
+  // native toolbar's button commands from main.
+  reportToolbarState: (state) => ipcRenderer.send('capture:toolbar-state', state),
+  onToolbarCommand: (callback) => {
+    const handler = (_event, command) => callback(command)
+    ipcRenderer.on('capture:toolbar-command', handler)
+    return () => ipcRenderer.removeListener('capture:toolbar-command', handler)
+  },
   renderReady: () => ipcRenderer.send('capture:render-ready'),
   renderError: (message) => ipcRenderer.send('capture:render-error', message),
   // serialNumber 只在本次截图落过序号时才有值（0 = 没落过），用于主进程精确接续序号（P0-7-T7）。

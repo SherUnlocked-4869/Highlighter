@@ -144,6 +144,20 @@ impl CaptureToolbarState {
                 .unwrap_or(true),
         }
     }
+
+    /// Adopt one polled `capture.toolbar-state` snapshot.
+    ///
+    /// A tool the user just clicked is applied locally *before* the bridge round trip
+    /// finishes, so a poll answer that still carries the previous tool is stale: keep
+    /// the local highlight and let main echo the click. Any other snapshot (and a
+    /// snapshot that already agrees with the pending click) is adopted as-is.
+    pub fn adopt_polled(&mut self, next: Self, pending_tool: Option<CaptureTool>) -> bool {
+        if matches!(pending_tool, Some(tool) if tool != next.tool) {
+            return false;
+        }
+        *self = next;
+        true
+    }
 }
 
 /// What the host should forward to the capture domain.
