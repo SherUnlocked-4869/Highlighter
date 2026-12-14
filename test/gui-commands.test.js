@@ -100,7 +100,22 @@ function create({ overrides = {} } = {}) {
       revealPath: () => ({ ok: true }),
       copyPath: () => ({ ok: true })
     },
-    ocrController: { ocrStatus: () => ({ available: true }) },
+    ocrController: {
+      ocrStatus: () => ({ available: true }),
+      ocr: () => ({
+        imageWidth: 120,
+        imageHeight: 90,
+        textBlocks: [{
+          text: 'hello',
+          box_points: [
+            { x: 10, y: 10 },
+            { x: 60, y: 10 },
+            { x: 60, y: 30 },
+            { x: 10, y: 30 }
+          ]
+        }]
+      })
+    },
     recordController: {
       workbenchState: async () => ({ active: null }),
       workbenchWindows: async () => [],
@@ -221,5 +236,29 @@ test('image-split smart cuts use the shared profile search', async () => {
   assert.ok(Array.isArray(result.positions))
   assert.ok(result.positions.length >= 1)
   assert.ok(result.positions.every((at) => at > 0 && at < 120))
+  fs.rmSync(root, { recursive: true, force: true })
+})
+
+test('image-split OCR boxes map back to source coordinates', async () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const path = require('node:path')
+  const sharp = require('sharp')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-ocr-boxes-'))
+  const file = path.join(root, 'source.png')
+  await sharp({ create: { width: 120, height: 90, channels: 3, background: '#ffffff' } })
+    .png()
+    .toFile(file)
+  const { commands } = create()
+  const result = await commands.invoke('image-split.ocr-boxes', {
+    filePath: file,
+    width: 120,
+    height: 90
+  })
+  assert.equal(result.boxes.length, 1)
+  assert.equal(result.boxes[0].x0, 10)
+  assert.equal(result.boxes[0].y0, 10)
+  assert.equal(result.boxes[0].x1, 60)
+  assert.equal(result.boxes[0].y1, 30)
   fs.rmSync(root, { recursive: true, force: true })
 })

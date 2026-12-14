@@ -127,6 +127,7 @@ struct AuxApp {
     image_split_pending: Option<u64>,
     image_split_smart_pending: Option<u64>,
     image_split_smart_requested: bool,
+    image_split_ocr_pending: Option<u64>,
     quit_on_blur: bool,
     was_focused: bool,
 }
@@ -200,6 +201,7 @@ impl AuxApp {
             image_split_pending: None,
             image_split_smart_pending: None,
             image_split_smart_requested: false,
+            image_split_ocr_pending: None,
             was_focused: false,
         }
     }
@@ -253,6 +255,33 @@ impl eframe::App for AuxApp {
                 None => ctx.request_repaint_after(Duration::from_millis(50)),
             }
         }
+        if let Some(id) = self.image_split_ocr_pending {
+            if let Some(reply) = self.bridge.take(id) {
+                let boxes = match reply {
+                    Reply::Ok(value) => value
+                        .get("boxes")
+                        .and_then(serde_json::Value::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                    Reply::Err(_) => Vec::new(),
+                };
+                self.image_split_ocr_pending = None;
+                let id = self.bridge.call(
+                    "image-split.smart-cuts",
+                    serde_json::json!({
+                        "filePath": self.image_split_file_path,
+                        "width": self.image_split_payload.width,
+                        "height": self.image_split_payload.height,
+                        "axis": self.image_split_state.axis().as_str(),
+                        "count": self.image_split_state.count(),
+                        "ocrBoxes": boxes
+                    }),
+                );
+                self.image_split_smart_pending = Some(id);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        }
         if self.kind == "image-split"
             && !self.image_split_smart_requested
             && self.image_split_payload.mode == "smart"
@@ -261,16 +290,14 @@ impl eframe::App for AuxApp {
         {
             self.image_split_smart_requested = true;
             let id = self.bridge.call(
-                "image-split.smart-cuts",
+                "image-split.ocr-boxes",
                 serde_json::json!({
                     "filePath": self.image_split_file_path,
                     "width": self.image_split_payload.width,
-                    "height": self.image_split_payload.height,
-                    "axis": self.image_split_state.axis().as_str(),
-                    "count": self.image_split_state.count()
+                    "height": self.image_split_payload.height
                 }),
             );
-            self.image_split_smart_pending = Some(id);
+            self.image_split_ocr_pending = Some(id);
         }
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
         let mut close = false;

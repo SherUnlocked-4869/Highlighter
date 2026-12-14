@@ -10,12 +10,12 @@ Branch: `rust/gui-main-window` (base `58e6dd77`).
 | `cargo clippy --manifest-path native/gui/Cargo.toml --all-targets -- -D warnings` | ok |
 | `cargo test --manifest-path native/gui/Cargo.toml` | **157 passed / 0 failed / 2 ignored** (43 lib + 114 integration) |
 | `npm run test:gui` | same cargo test target |
-| `npm run build:gui` | `native/gui/bin/HighlighterGui.exe` **9,752,576 bytes** |
+| `npm run build:gui` | `native/gui/bin/HighlighterGui.exe` **9,753,600 bytes** |
 | `HighlighterGui.exe --demo --smoke --route home` | exit 0 |
 | `HighlighterGui.exe --window clipboard --demo --smoke` | exit 0 |
 | `HighlighterGui.exe --window search --demo --smoke` | exit 0 |
 | `node --test test/gui-bridge.test.js test/gui-commands.test.js` | **11 passed** |
-| repo `npm test` (with the AGENTS.md spawn hook / TMP / E2E root) | **3864 passed / 0 failed** |
+| repo `npm test` (with the AGENTS.md spawn hook / TMP / E2E root) | **3865 passed / 0 failed** |
 | `npm run check` | ok (JS syntax 720 files, architecture, i18n, review evidence) |
 | `npx electron-builder --win dir --x64` | ok |
 | `npx electron-builder --win nsis portable --x64` | ok |
@@ -48,9 +48,9 @@ Size + mtime before/after, unchanged:
 
 | Artifact | Bytes |
 | --- | ---: |
-| `dist/Highlighter-Setup-5.2.1.exe` | 165,518,527 |
-| `dist/Highlighter-5.2.1-portable.exe` | 151,823,467 |
-| `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 9,752,576 |
+| `dist/Highlighter-Setup-5.2.1.exe` | 165,519,119 |
+| `dist/Highlighter-5.2.1-portable.exe` | 151,827,923 |
+| `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 9,753,600 |
 
 `app.asar` contains `main/services/gui-bridge.js`, `gui-commands.js` and
 `gui-host.js`; `extraResources` contains the native executable at
@@ -82,8 +82,8 @@ with a certificate and a real desktop session.
   recording control bar/editor, pin, long capture,
   capture/annotation toolbar. The main window, clipboard panel, local search
   and the table/QR recognition window are native. The image split editor is native
-  (smart blank-gap profiles, equal/precise/grid cuts and export; OCR text-box
-  overlay is still pending). PDF export is triggered from the native history page and
+  (smart blank-gap profiles with OCR-box protection, equal/precise/grid cuts and
+  export; drawing the OCR text boxes is still pending). PDF export is triggered from the native history page and
   uses the main process's offscreen `printToPDF` helper; there is no visible
   print WebView window.
 - Recording page has no microphone level pre-flight equivalent.

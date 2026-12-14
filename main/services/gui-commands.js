@@ -646,6 +646,54 @@ function createGuiCommands({
       }
     },
 
+    'image-split.ocr-boxes': async (params) => {
+      const filePath = text(params.filePath, 'filePath', 4096)
+      if (!fs.existsSync(filePath)) throw commandError('INVALID_IMAGE', 'the image is missing')
+      if (!ocrController || typeof ocrController.ocr !== 'function') {
+        return { boxes: [], warning: 'ocr-unavailable' }
+      }
+      const width = Number(params.width) || 0
+      const height = Number(params.height) || 0
+      if (width < 2 || height < 2) throw commandError('INVALID_ARGUMENT', 'invalid image dimensions')
+      const crop = await splitService().previewTile({
+        filePath,
+        maxEdge: 1600
+      })
+      const result = await ocrController.ocr(null, { imageBuffer: crop.png, scaleFactor: 1 })
+      const blocks = Array.isArray(result?.textBlocks) ? result.textBlocks : []
+      const pageWidth = Math.max(1, Number(result?.imageWidth) || crop.width)
+      const pageHeight = Math.max(1, Number(result?.imageHeight) || crop.height)
+      const scaleX = crop.sourceWidth / pageWidth
+      const scaleY = crop.sourceHeight / pageHeight
+      const boxes = []
+      for (const block of blocks) {
+        const points = Array.isArray(block?.box_points) ? block.box_points : []
+        let minX = Infinity
+        let minY = Infinity
+        let maxX = -Infinity
+        let maxY = -Infinity
+        for (const point of points) {
+          const x = Number(point?.x)
+          const y = Number(point?.y)
+          if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+          if (x < minX) minX = x
+          if (y < minY) minY = y
+          if (x > maxX) maxX = x
+          if (y > maxY) maxY = y
+        }
+        if (!Number.isFinite(minX) || !Number.isFinite(minY)) continue
+        const box = {
+          x0: Math.max(0, Math.min(width - 1, Math.floor(crop.x0 + minX * scaleX))),
+          y0: Math.max(0, Math.min(height - 1, Math.floor(crop.y0 + minY * scaleY))),
+          x1: Math.max(0, Math.min(width, Math.ceil(crop.x0 + maxX * scaleX))),
+          y1: Math.max(0, Math.min(height, Math.ceil(crop.y0 + maxY * scaleY)))
+        }
+        if (box.x1 > box.x0 && box.y1 > box.y0) boxes.push(box)
+        if (boxes.length >= 12000) break
+      }
+      return { boxes, warning: boxes.length ? '' : 'ocr-empty' }
+    },
+
     'record.workbench-state': () => invokeRecord('workbenchState', {}),
     'record.workbench-windows': () => invokeRecord('workbenchWindows', {}),
     'record.workbench-start': (params) => invokeRecord('workbenchStart', optionalObject(params)),
