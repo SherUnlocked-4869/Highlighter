@@ -57,8 +57,12 @@ Size + mtime before/after, unchanged:
 Signing: no certificate is installed on this host. `electron-builder` logged
 `no code signing certificate configured, signing is skipped`; `Highlighter.exe`,
 the installer/portable executable and `HighlighterGui.exe` are `NotSigned`.
-Signing and the NSIS install/uninstall smoke test require a release host with a
-certificate and a real desktop session.
+`scripts/sign-gui-exe.js` is wired as `build.afterPack`, so a release host that
+sets `WINDOWS_CERTIFICATE_FILE` (or a file-path `CSC_LINK`) signs
+`HighlighterGui.exe` with `@electron/windows-sign`; a signing failure fails the
+build. This host has no certificate, so the hook logged the skip. Signing
+verification and the NSIS install/uninstall smoke test require a release host
+with a certificate and a real desktop session.
 
 ## Evidence screenshots
 
@@ -75,7 +79,9 @@ certificate and a real desktop session.
 - WebView windows not migrated: recognition result (table/QR/document),
   paragraph review, recording control bar/editor, pin, long capture, image
   split, capture/annotation toolbar. The main window, clipboard panel and local
-  search are native.
+  search are native. PDF export is triggered from the native history page and
+  uses the main process's offscreen `printToPDF` helper; there is no visible
+  print WebView window.
 - Recording page has no microphone level pre-flight equivalent.
 - No real-device dual-monitor/DPI/installer-update verification from this host.
 - Bridge is authenticated loopback RPC, not an OS-level ACL boundary.

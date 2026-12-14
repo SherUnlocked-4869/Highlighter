@@ -59,6 +59,7 @@
     "appId": "com.highlighter.desktop",
     "productName": "Highlighter",
     "npmRebuild": false,
+    "afterPack": "scripts/sign-gui-exe.js",
     "directories": {
       "output": "dist"
     },

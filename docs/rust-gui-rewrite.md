@@ -2,7 +2,7 @@
 
 本文档记录把 Electron 主设置窗口（`config/config.html`）迁移到 Rust + eframe/egui 原生 GUI 的目标、架构、逐页状态与验收方式。工作分支为 `rust/gui-main-window`，crate 位于 `native/gui`。
 
-> 当前状态（2026-12-14）：主窗口 15 个路由全部由原生 egui 渲染；设置、历史、用量、剪贴板、模型、更新、数据目录等写操作经本地认证桥回到 Electron 主进程（唯一写入者）；打包版默认由 Rust 主窗接管入口，可用设置/环境变量回滚。剪贴板面板与本地搜索已迁为原生窗口；识别/段落审阅/录制工作台与编辑器/贴图/长截图/图片拆分/截图标注工具栏仍由 WebView 渲染，属于本分支剩余工作。
+> 当前状态（2026-12-14）：主窗口 15 个路由全部由原生 egui 渲染；设置、历史、用量、剪贴板、模型、更新、数据目录等写操作经本地认证桥回到 Electron 主进程（唯一写入者）；打包版默认由 Rust 主窗接管入口，可用设置/环境变量回滚。剪贴板面板与本地搜索已迁为原生窗口；识别/段落审阅/录制工作台与编辑器/贴图/长截图/图片拆分/截图标注工具栏仍由 WebView 渲染，属于本分支剩余工作。PDF/打印导出已由原生页面触发，复用主进程 `printToPDF` 的不可见辅助页，不存在用户可见的打印 WebView 窗口。
 
 ## 1. 目标与边界
 
@@ -153,7 +153,7 @@ clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 - 录屏工作台控制条、录制编辑器；
 - 贴图窗口、长截图覆盖层、图片拆分编辑器；
 - 截图选择/标注工具栏；
-- PDF/打印辅助页（`capture/print.html`，不可见辅助窗口）。
+- PDF/打印：没有用户可见窗口；原生历史页的 PDF 按钮已调用主进程 `history.export-pdf`，主进程用不可见的 `capture/print.html` + `printToPDF` 生成文件。该页面不参与用户界面，保留为打印后端。
 
 这些是后续批次的工作；本轮不把主窗页面当成全部，但也不会在文档里把未迁移项写成已完成。
 
@@ -255,4 +255,4 @@ $env:HIGHLIGHTER_GUI_MAIN="0"; npm start
 - **繁体中文回退**：`pick()` 调用点回退简体；`pick3()` 才有独立繁体。
 - **依赖系统字体**：精简 Windows/N 版可能缺少 Semibold/微软雅黑。
 - **桥是本地信任边界**：token + loopback，不防同机同用户进程；如果要防本地恶意程序，需要额外 ACL/命名管道，本轮未做。
-- **签名未配置**：本机没有代码签名证书，`electron-builder` 日志为 “no code signing certificate configured, signing is skipped”，`Highlighter.exe`、安装包和 `HighlighterGui.exe` 均为 `NotSigned`。签名是发布流程的外部依赖，需要在有证书的环境重跑构建。
+- **签名证书未配置**：本机没有代码签名证书，`electron-builder` 日志为 “no code signing certificate configured, signing is skipped”，`Highlighter.exe`、安装包和 `HighlighterGui.exe` 均为 `NotSigned`。`scripts/sign-gui-exe.js` 已作为 `afterPack` 钩子接入：发布机设置 `WINDOWS_CERTIFICATE_FILE`（或文件路径形式的 `CSC_LINK`）后会签名 `HighlighterGui.exe`，签名失败会让构建失败；证书本身是外部依赖。
