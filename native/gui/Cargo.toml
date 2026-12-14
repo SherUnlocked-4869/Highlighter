@@ -1,0 +1,35 @@
+[package]
+name = "highlighter-gui"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Native Rust GUI host for the Highlighter main window"
+
+# The Electron application still owns capture, recording and the tray. This
+# crate is the first page of the Rust+GUI rewrite: one native window that draws
+# the settings pages with egui instead of a WebView, keeping the existing
+# layout metrics (224px sidebar, 48px titlebar, 980px content column).
+
+[dependencies]
+eframe = "0.32.3"
+egui = "0.32.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+resvg = { version = "0.45", default-features = false }
+tiny-skia = "0.11"
+rusqlite = { version = "0.32", features = ["bundled"] }
+chrono = "0.4"
+
+[dev-dependencies]
+egui_kittest = { version = "0.32.3", features = ["wgpu", "eframe"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[[bin]]
+name = "highlighter-gui"
+path = "src/main.rs"

@@ -1,0 +1,15 @@
+//! Native Rust GUI host for Highlighter.
+//!
+//! The Electron build still owns capture, recording, the tray and the main
+//! process. This crate starts the page-by-page replacement of the settings
+//! window with egui: one native window, the same layout metrics and the same
+//! information architecture, no WebView.
+
+pub mod app;
+pub mod cli;
+pub mod data;
+pub mod fonts;
+pub mod i18n;
+pub mod icons;
+pub mod theme;
+pub mod ui;
