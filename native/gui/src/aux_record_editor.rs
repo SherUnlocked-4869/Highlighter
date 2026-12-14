@@ -78,11 +78,104 @@ enum TrimEdge {
     End,
 }
 
+/// Export container choices of the editor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportFormat {
+    #[default]
+    Mp4,
+    Gif,
+    Webm,
+}
+
+impl ExportFormat {
+    pub fn all() -> [ExportFormat; 3] {
+        [Self::Mp4, Self::Gif, Self::Webm]
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::Gif => "gif",
+            Self::Webm => "webm",
+        }
+    }
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Mp4 => "recording.editor.format.mp4",
+            Self::Gif => "recording.editor.format.gif",
+            Self::Webm => "recording.editor.format.webm",
+        }
+    }
+}
+
+/// Export resolution cap choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportResolution {
+    #[default]
+    Source,
+    P1080,
+    P720,
+    P480,
+}
+
+impl ExportResolution {
+    pub fn all() -> [ExportResolution; 4] {
+        [Self::Source, Self::P1080, Self::P720, Self::P480]
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::P1080 => "1080p",
+            Self::P720 => "720p",
+            Self::P480 => "480p",
+        }
+    }
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Source => "recording.editor.resolution.source",
+            Self::P1080 => "recording.editor.resolution.p1080",
+            Self::P720 => "recording.editor.resolution.p720",
+            Self::P480 => "recording.editor.resolution.p480",
+        }
+    }
+}
+
+/// Export quality choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportQuality {
+    #[default]
+    Standard,
+    High,
+    Ultra,
+}
+
+impl ExportQuality {
+    pub fn all() -> [ExportQuality; 3] {
+        [Self::Standard, Self::High, Self::Ultra]
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::High => "high",
+            Self::Ultra => "ultra",
+        }
+    }
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Standard => "recording.editor.quality.standard",
+            Self::High => "recording.editor.quality.high",
+            Self::Ultra => "recording.editor.quality.ultra",
+        }
+    }
+}
+
 /// Per-window editor state: the trim selection the user is editing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordEditorState {
     pub trim_start_ms: u64,
     pub trim_end_ms: u64,
+    pub format: ExportFormat,
+    pub resolution: ExportResolution,
+    pub quality: ExportQuality,
     dragging: Option<TrimEdge>,
     drag_pointer_x: f32,
 }
@@ -92,6 +185,9 @@ impl RecordEditorState {
         Self {
             trim_start_ms: 0,
             trim_end_ms: payload.duration_ms,
+            format: ExportFormat::default(),
+            resolution: ExportResolution::default(),
+            quality: ExportQuality::default(),
             dragging: None,
             drag_pointer_x: 0.0,
         }
@@ -116,6 +212,9 @@ pub enum RecordEditorAction {
     Export {
         start_ms: u64,
         end_ms: u64,
+        format: ExportFormat,
+        resolution: ExportResolution,
+        quality: ExportQuality,
     },
 }
 
@@ -239,7 +338,7 @@ pub fn render(
     }
 
     // Stage placeholder: video playback stays in the WebView editor for now.
-    let stage_height = (body.available_height() - 210.0).max(140.0);
+    let stage_height = (body.available_height() - 245.0).max(120.0);
     let (stage_rect, _) = body.allocate_exact_size(
         Vec2::new(body.available_width(), stage_height),
         Sense::hover(),
@@ -350,6 +449,78 @@ pub fn render(
         .wrap_mode(egui::TextWrapMode::Wrap),
     );
 
+    body.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.add(Label::new(
+            RichText::new(t(lang, "recording.editor.format"))
+                .size(11.0)
+                .color(palette.muted),
+        ));
+        for format in ExportFormat::all() {
+            let selected = state.format == format;
+            if widgets::button(
+                ui,
+                palette,
+                t(lang, format.label_key()),
+                if selected {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Subtle
+                },
+            )
+            .clicked()
+            {
+                state.format = format;
+            }
+        }
+        ui.add_space(8.0);
+        ui.add(Label::new(
+            RichText::new(t(lang, "recording.editor.resolution"))
+                .size(11.0)
+                .color(palette.muted),
+        ));
+        for resolution in ExportResolution::all() {
+            let selected = state.resolution == resolution;
+            if widgets::button(
+                ui,
+                palette,
+                t(lang, resolution.label_key()),
+                if selected {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Subtle
+                },
+            )
+            .clicked()
+            {
+                state.resolution = resolution;
+            }
+        }
+        ui.add_space(8.0);
+        ui.add(Label::new(
+            RichText::new(t(lang, "recording.editor.quality"))
+                .size(11.0)
+                .color(palette.muted),
+        ));
+        for quality in ExportQuality::all() {
+            let selected = state.quality == quality;
+            if widgets::button(
+                ui,
+                palette,
+                t(lang, quality.label_key()),
+                if selected {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Subtle
+                },
+            )
+            .clicked()
+            {
+                state.quality = quality;
+            }
+        }
+    });
+
     body.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         if widgets::button(
@@ -373,6 +544,9 @@ pub fn render(
                 action = RecordEditorAction::Export {
                     start_ms: state.trim_start_ms,
                     end_ms: state.trim_end_ms,
+                    format: state.format,
+                    resolution: state.resolution,
+                    quality: state.quality,
                 };
             }
         });

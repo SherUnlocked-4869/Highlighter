@@ -1431,10 +1431,22 @@ impl eframe::App for AuxApp {
                         ) {
                             RecordEditorAction::None => {}
                             RecordEditorAction::Close => close = true,
-                            RecordEditorAction::Export { start_ms, end_ms } => {
+                            RecordEditorAction::Export {
+                                start_ms,
+                                end_ms,
+                                format,
+                                resolution,
+                                quality,
+                            } => {
                                 self.bridge.call(
                                     "record.editor-export",
-                                    serde_json::json!({ "startMs": start_ms, "endMs": end_ms }),
+                                    serde_json::json!({
+                                        "startMs": start_ms,
+                                        "endMs": end_ms,
+                                        "format": format.as_str(),
+                                        "resolution": resolution.as_str(),
+                                        "quality": quality.as_str()
+                                    }),
                                 );
                             }
                         }

@@ -321,3 +321,13 @@ delta so no pointer movement is lost.
 - state: pin static path native; record control native bar+takeover; long-capture selection overlay
   native; record editor + capture toolbar renderer seeds and `--window` host branches exist but are
   NOT wired to product entries; long-capture controller still WebView.
+## Record editor export settings slice (2026-12-14 late 13)
+
+- `aux_record_editor.rs`: added `ExportFormat` (Mp4/Gif/Webm), `ExportResolution` (Source/P1080/P720/P480)
+  and `ExportQuality` (Standard/High/Ultra) with locale label keys; `RecordEditorState` fields
+  `format/resolution/quality`; a settings row (format / resolution / quality chips, selected =
+  Primary style); `RecordEditorAction::Export` now carries the three settings and the host's
+  `record.editor-export` payload includes `format`, `resolution`, `quality` strings.
+- tests: `cargo test --test aux_record_editor` → 5 passed (export literal updated; new
+  export-settings kittest); fmt/clippy ok; screenshots refreshed (record-editor-{light,dark}.png).
+- still not product-wired: export bridge not implemented; no native editor takeover.

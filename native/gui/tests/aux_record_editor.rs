@@ -7,7 +7,8 @@ use egui::Color32;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_record_editor::{
-    render, RecordEditorAction, RecordEditorCtx, RecordEditorPayload, RecordEditorState,
+    render, ExportFormat, ExportQuality, ExportResolution, RecordEditorAction, RecordEditorCtx,
+    RecordEditorPayload, RecordEditorState,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::theme::{Mode, Theme};
@@ -148,7 +149,10 @@ fn export_uses_the_current_trim_selection_and_close_emits_close() {
         .actions
         .contains(&RecordEditorAction::Export {
             start_ms: 1000,
-            end_ms: 5000
+            end_ms: 5000,
+            format: ExportFormat::Mp4,
+            resolution: ExportResolution::Source,
+            quality: ExportQuality::Standard,
         }));
 
     let p = payload();
@@ -200,4 +204,39 @@ fn payload_parsing_reads_the_editor_init_payload_shape() {
         RecordEditorPayload::default()
     );
     assert!(RecordEditorPayload::from_json_text("[]").is_err());
+}
+
+#[test]
+fn export_settings_choices_update_state_and_travel_in_the_export_action() {
+    let p = payload();
+    let state = RecordEditorState::new(&p);
+    let mut harness = build_harness(p, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    harness.get_by_label("GIF 动图").click();
+    harness.run();
+    assert_eq!(harness.state().state.format, ExportFormat::Gif);
+    harness.get_by_label("720p（长边上限 1280）").click();
+    harness.run();
+    assert_eq!(harness.state().state.resolution, ExportResolution::P720);
+    harness.get_by_label("高清").click();
+    harness.run();
+    assert_eq!(harness.state().state.quality, ExportQuality::High);
+    harness.get_by_label("导出").click();
+    harness.run();
+    assert!(harness
+        .state()
+        .actions
+        .contains(&RecordEditorAction::Export {
+            start_ms: 0,
+            end_ms: 15_000,
+            format: ExportFormat::Gif,
+            resolution: ExportResolution::P720,
+            quality: ExportQuality::High,
+        }));
+    assert_eq!(ExportFormat::all().len(), 3);
+    assert_eq!(ExportResolution::P480.as_str(), "480p");
+    assert_eq!(
+        ExportQuality::Ultra.label_key(),
+        "recording.editor.quality.ultra"
+    );
 }
