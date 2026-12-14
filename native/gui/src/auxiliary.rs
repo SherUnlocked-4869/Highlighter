@@ -1532,6 +1532,7 @@ impl eframe::App for AuxApp {
                                 self.bridge.call(
                                     "record.editor-export",
                                     serde_json::json!({
+                                        "projectId": payload.project_id.as_str(),
                                         "startMs": start_ms,
                                         "endMs": end_ms,
                                         "format": format.as_str(),

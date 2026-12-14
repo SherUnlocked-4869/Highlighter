@@ -940,6 +940,8 @@ function createGuiCommands({
       return domain.applyOverlayBounds(optionalObject(params))
     },
 
+    'record.editor-export': (params) => invokeRecord('editorExportFromBridge', optionalObject(params)),
+
     'record.control-state': () => invokeRecord('controlState', {}),
     'record.control-action': (params) => invokeRecord('controlAction', optionalObject(params)),
     'record.project-list': (params) => invokeRecord('projectList', optionalObject(params)),

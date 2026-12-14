@@ -354,3 +354,22 @@ test('long-capture overlay bridge commands read the domain snapshot and apply bo
   assert.equal(await none.commands.invoke('long-capture.overlay-state', {}), null)
   assert.equal(await none.commands.invoke('long-capture.overlay-bounds', {}), null)
 })
+
+test('record.editor-export routes to the recording controller bridge method', async () => {
+  const calls = []
+  const { commands } = create({
+    overrides: {
+      recordController: {
+        editorExportFromBridge: async (_event, params) => {
+          calls.push(params)
+          return { status: 'accepted', task: { taskId: 't1' }, targetPath: 'D:/videos/a.mp4' }
+        }
+      }
+    }
+  })
+  const payload = { projectId: 'p1', startMs: 1000, endMs: 5000, format: 'mp4', resolution: '720p', quality: 'high' }
+  const answer = await commands.invoke('record.editor-export', payload)
+  assert.deepEqual(calls, [payload])
+  assert.equal(answer.status, 'accepted')
+  await assert.rejects(() => commands.invoke('record.editor-export', 'nope'), /object/)
+})

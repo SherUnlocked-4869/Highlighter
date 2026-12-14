@@ -368,3 +368,19 @@ delta so no pointer movement is lost.
 - smoke: `--window long-capture-controller --payload .tmp-test/long-controller-smoke.json --demo
   --smoke` → exit 0; fmt/clippy ok.
 - still WebView product entry: the long-capture domain keeps creating the WebView controller.
+## record.editor-export bridge implemented (2026-12-14 late 18)
+
+- `main/services/gui-commands.js`: `record.editor-export` → `invokeRecord('editorExportFromBridge', params)`.
+- `main/domains/record/index.js`: new `bridgeEditorExport(payload)` + controller method
+  `editorExportFromBridge`. Validates projectId/format, project exists and is `ready`, attaches the
+  project session (`ensureProjectSession`), translates the native editor payload (`startMs`,
+  `endMs`, `format`, `resolution`, `quality`) into the export request shape (`range`,
+  `video {resolution, quality, fps:'source'}`; gif has no video options; invalid tokens fall back
+  to source/standard), writes to the configured record save directory (no dialog parent), ownerId
+  `bridge:native-editor`, returns `{status:'accepted', task, targetPath}`; onEvent records
+  successful exports and releases the project session on terminal states.
+- `auxiliary.rs`: the native editor's Export payload now includes `projectId`.
+- tests: new `test/record-editor-export-bridge.test.js` (3 tests: request translation + path,
+  gif/default range/fallback tokens, invalid requests/unknown/non-ready projects) and a
+  gui-commands routing test; record/regression set 117 passed; npm check, fmt, clippy ok.
+- still: the record editor product entry remains the WebView editor (no domain takeover yet).

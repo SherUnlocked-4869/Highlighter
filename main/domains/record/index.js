@@ -3269,6 +3269,64 @@ function createRecordDomain(deps) {
 
   // ---------------------------------------------------------------- domain controllers
 
+  // Native record editor export. The bridge has no WebContents/sender, so the exported
+  // task is owned by a synthetic owner id and written to the configured save directory
+  // (no save dialog here). The payload from the native editor (startMs/endMs +
+  // format/resolution/quality) is translated to the export service request shape.
+  async function bridgeEditorExport(payload = {}) {
+    assertManagedDataWritable()
+    const id = text(payload.projectId)
+    if (!id) return { status: 'failed', code: 'invalid-request' }
+    const requestId = text(payload.requestId).slice(0, 128) || crypto.randomUUID()
+    const format = payload.format === 'gif' ? 'gif' : (payload.format === 'mp4' ? 'mp4' : (payload.format === 'webm' ? 'webm' : ''))
+    if (!format) return { status: 'failed', code: 'unsupported-format' }
+    const service = projectServiceOrNull()
+    if (!service) return { status: 'failed', code: 'project-service-unavailable' }
+    const project = await getProject(id)
+    if (!project) return { status: 'failed', code: 'not-found' }
+    if (project.state !== 'ready') return { status: 'failed', code: 'not-ready' }
+    const exportService = requireExportService()
+    const attached = await ensureProjectSession(project).catch((error) => {
+      log('Recording project attach failed:', id, error?.message || error)
+      return null
+    })
+    if (!attached) return { status: 'failed', code: 'source-unavailable' }
+    const settings = getSettings()
+    const defaultDirectory = settings.record.saveDirectory || app.getPath('videos')
+    const targetPath = path.resolve(
+      defaultDirectory,
+      withExportExtension(safeFileStem(project.name) || 'Recording', exportExtension(format))
+    )
+    const editRevision = Math.max(1, Math.round(Number(project.edit?.revision) || 1))
+    const request = { format }
+    const startMs = Number(payload.startMs)
+    const endMs = Number(payload.endMs)
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+      request.range = { startMs: Math.round(startMs), endMs: Math.round(endMs) }
+    }
+    if (format !== 'gif') {
+      request.video = {
+        resolution: ['source', '1080p', '720p', '480p'].includes(payload.resolution) ? payload.resolution : 'source',
+        quality: ['standard', 'high', 'ultra'].includes(payload.quality) ? payload.quality : 'standard',
+        fps: 'source'
+      }
+    }
+    const ownerId = 'bridge:native-editor'
+    const submitted = await exportService.submit({
+      sessionId: attached.session.id,
+      requestId,
+      request,
+      ownerId,
+      targetPath,
+      onEvent: (task) => {
+        if (task?.state === 'succeeded') recordProjectExport(id, task, format, targetPath, editRevision)
+        if (TERMINAL_TASK_STATES.includes(task?.state)) releaseProjectSession(id)
+      }
+    })
+    if (!submitted?.ok) return { status: 'failed', code: submitted?.code || 'export-failed' }
+    return { status: 'accepted', task: submitted.task, targetPath }
+  }
+
   function createRecordingController() {
     const control = {
       ready: (event) => {
@@ -4080,6 +4138,7 @@ function createRecordDomain(deps) {
       },
       // Contract §9.3: the ONE export entry point. The target path comes from a main-process save
       // dialog and the request carries a range/format only - no path can be smuggled in.
+      editorExportFromBridge: async (_event, payload = {}) => bridgeEditorExport(payload),
       editorExport: async (event, payload = {}) => {
         assertManagedDataWritable()
         const win = requireEditorSender(event)
