@@ -115,6 +115,7 @@ clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 - **开发默认 WebView**：`HIGHLIGHTER_GUI_MAIN=1` 才在 `npm start` 中启用原生主窗，避免现有 runtime probe/E2E 被改变。
 - **回滚开关**：`HIGHLIGHTER_GUI_MAIN=0|false|off` 或设置 `system.nativeGuiMain=false`（系统设置页提供开关，重启生效）。exe 缺失/桥启动失败时 `guiHost.enabled()` 为 false，自动回到 WebView 主窗。
 - **托盘/快捷键**：托盘“显示主窗”、`showOrHideMainWindow`、`openCaptureHistory`、`translation`、`chat`、`openRecording` 等继续调用 `createMainWindow`，在原生模式下路由到 Rust；游戏模式/语言/主题广播保持原逻辑。
+- **显示/隐藏快捷键**：`showOrHideMainWindow` 在原生宿主运行时经桥发送 `window.toggle`，由 Rust 维护可见状态并在隐藏/显示之间切换；宿主未运行时回退到 Electron 逻辑。
 
 ## 4. 页面状态
 
