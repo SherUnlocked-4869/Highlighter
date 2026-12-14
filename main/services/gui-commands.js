@@ -1031,6 +1031,10 @@ function createGuiCommands({
     'record.editor-thumbnail': (params) => invokeRecord('editorThumbnailFromBridge', optionalObject(params)),
     'record.editor-open-webview': (params) => invokeRecord('editorOpenWebViewFromBridge', optionalObject(params)),
     'record.editor-save-draft': (params) => invokeRecord('editorSaveDraftFromBridge', optionalObject(params)),
+    'record.editor-rename': (params) => invokeRecord('editorRenameFromBridge', optionalObject(params)),
+    'record.editor-reveal': (params) => invokeRecord('editorRevealFromBridge', optionalObject(params)),
+    'record.editor-cancel-export': (params) =>
+      invokeRecord('editorCancelExportFromBridge', optionalObject(params)),
 
     'record.control-state': () => invokeRecord('controlState', {}),
     'record.control-action': (params) => invokeRecord('controlAction', optionalObject(params)),

@@ -798,3 +798,271 @@ fn ending_a_trim_drag_marks_the_draft_dirty_for_the_autosave() {
         "the drag end starts the autosave debounce: {block}"
     );
 }
+
+#[test]
+fn rename_button_opens_an_inline_field_and_emits_the_rename_action() {
+    let p = payload();
+    let state = RecordEditorState::new(&p);
+    let mut harness = build_harness(p, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    harness.get_by_label("重命名").click();
+    harness.run();
+    assert!(harness.state().state.rename_active);
+    assert_eq!(harness.state().state.rename_draft, "Demo recording");
+
+    // Replace the prefilled name with typed input through the AccessKit text-input channel.
+    harness.state_mut().state.rename_draft.clear();
+    harness.run();
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .click();
+    harness.step();
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("  New name  ");
+    harness.step();
+    harness.get_by_label("保存").click();
+    harness.step();
+    assert!(harness
+        .state()
+        .actions
+        .contains(&RecordEditorAction::Rename {
+            name: "New name".to_owned(),
+        }));
+    assert!(harness.state().state.rename_pending);
+    assert!(harness.state().state.rename_active);
+
+    // The host applies the reply and updates the payload name the header renders.
+    harness.state_mut().state.apply_rename_saved("New name");
+    harness.state_mut().payload.name = "New name".to_owned();
+    harness.run();
+    assert!(!harness.state().state.rename_active);
+    assert!(!harness.state().state.rename_pending);
+    assert!(harness.get_all_by_label("New name").count() >= 1);
+
+    // English labels work too; Cancel closes the field without an action.
+    let p = payload();
+    let state = RecordEditorState::new(&p);
+    let mut harness = build_harness(p, state, Mode::Light, Language::EnUs);
+    harness.get_by_label("Rename").click();
+    harness.run();
+    assert!(harness.state().state.rename_active);
+    assert!(harness.get_all_by_label("Save").count() >= 1);
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(!harness.state().state.rename_active);
+    assert!(!harness
+        .state()
+        .actions
+        .iter()
+        .any(|action| matches!(action, RecordEditorAction::Rename { .. })));
+}
+
+#[test]
+fn rename_rejects_an_empty_name_and_shows_the_failure_code() {
+    let p = payload();
+    let state = RecordEditorState::new(&p);
+    let mut harness = build_harness(p, state, Mode::Light, Language::ZhCn);
+    harness.get_by_label("重命名").click();
+    harness.run();
+    harness.state_mut().state.rename_draft = "   ".to_owned();
+    harness.run();
+    harness.get_by_label("保存").click();
+    harness.run();
+    assert!(!harness
+        .state()
+        .actions
+        .iter()
+        .any(|action| matches!(action, RecordEditorAction::Rename { .. })));
+    assert_eq!(harness.state().state.rename_error, "invalid-name");
+    assert!(harness.get_all_by_label("重命名失败: invalid-name").count() >= 1);
+
+    harness.state_mut().state.rename_draft = "Taken".to_owned();
+    harness.run();
+    harness.get_by_label("保存").click();
+    harness.step();
+    assert!(harness.state().state.rename_pending);
+    harness
+        .state_mut()
+        .state
+        .apply_rename_failed("invalid-name");
+    harness.run();
+    assert!(!harness.state().state.rename_pending);
+    assert!(harness.state().state.rename_active);
+    assert_eq!(harness.state().state.rename_error, "invalid-name");
+
+    let mut state = RecordEditorState::new(&payload());
+    state.begin_rename(&payload());
+    state.rename_draft = "Saved name".to_owned();
+    assert_eq!(state.submit_rename(), Some("Saved name".to_owned()));
+    assert_eq!(
+        state.submit_rename(),
+        None,
+        "a pending rename is not sent twice"
+    );
+    state.cancel_rename();
+    assert!(!state.rename_active);
+    assert!(state.rename_error.is_empty());
+}
+
+#[test]
+fn reveal_button_emits_the_reveal_action_and_shows_its_error() {
+    for (lang, label) in [
+        (Language::ZhCn, "打开素材文件夹"),
+        (Language::EnUs, "Open source folder"),
+    ] {
+        let p = payload();
+        let state = RecordEditorState::new(&p);
+        let mut harness = build_harness(p, state, Mode::Light, lang);
+        harness.get_by_label(label).click();
+        harness.run();
+        assert!(harness
+            .state()
+            .actions
+            .contains(&RecordEditorAction::Reveal));
+    }
+
+    let p = payload();
+    let mut state = RecordEditorState::new(&p);
+    state.reveal_error = "unavailable".to_owned();
+    let harness = build_harness(p, state, Mode::Light, Language::EnUs);
+    assert!(
+        harness
+            .get_all_by_label("Could not open source folder: unavailable")
+            .count()
+            >= 1
+    );
+}
+
+#[test]
+fn cancel_export_is_offered_only_while_an_export_is_active() {
+    let p = payload();
+    for status in [
+        ExportStatus::Idle,
+        ExportStatus::Succeeded,
+        ExportStatus::Cancelled,
+    ] {
+        let mut state = RecordEditorState::new(&p);
+        state.export_status = status;
+        let harness = build_harness(p.clone(), state, Mode::Light, Language::ZhCn);
+        assert_eq!(
+            harness.query_all_by_label("取消导出").count(),
+            0,
+            "{status:?}"
+        );
+    }
+
+    let mut state = RecordEditorState::new(&p);
+    state.export_status = ExportStatus::Queued;
+    let harness = build_harness(p.clone(), state, Mode::Light, Language::ZhCn);
+    assert!(harness.query_all_by_label("取消导出").count() >= 1);
+
+    let mut state = RecordEditorState::new(&p);
+    state.export_status = ExportStatus::Running;
+    let mut harness = build_harness(p.clone(), state, Mode::Light, Language::ZhCn);
+    harness.get_by_label("取消导出").click();
+    harness.step();
+    harness.step();
+    assert!(harness
+        .state()
+        .actions
+        .contains(&RecordEditorAction::CancelExport));
+    assert!(harness.state().state.export_cancel_pending);
+    assert_eq!(
+        harness.query_all_by_label("取消导出").count(),
+        0,
+        "pending cancel replaces the button with a spinner"
+    );
+
+    // Host answer: cancelling → polling continues and the cancelling line is shown.
+    harness
+        .state_mut()
+        .state
+        .apply_export_cancel_result(true, "cancelling", "");
+    harness.run();
+    assert_eq!(
+        harness.state().state.export_status,
+        ExportStatus::Cancelling
+    );
+    assert!(!harness.state().state.export_cancel_pending);
+    assert!(harness.get_all_by_label("正在取消…").count() >= 1);
+    assert_eq!(harness.query_all_by_label("取消导出").count(), 0);
+
+    harness
+        .state_mut()
+        .state
+        .apply_export_cancel_result(true, "cancelled", "");
+    assert_eq!(harness.state().state.export_status, ExportStatus::Cancelled);
+    assert!(harness.state().state.export_status.is_terminal());
+
+    // publish-in-progress: the export is still running, the code is shown next to the line.
+    let mut state = RecordEditorState::new(&p);
+    state.export_status = ExportStatus::Running;
+    state.apply_export_cancel_result(false, "publishing", "publish-in-progress");
+    assert_eq!(state.export_status, ExportStatus::Running);
+    assert_eq!(state.export_cancel_error, "publish-in-progress");
+    let harness = build_harness(p, state, Mode::Light, Language::EnUs);
+    assert!(
+        harness
+            .get_all_by_label("Cancel export failed: publish-in-progress")
+            .count()
+            >= 1
+    );
+}
+
+#[test]
+fn export_status_polls_feed_progress_and_the_cancelling_state() {
+    let p = payload();
+    let mut state = RecordEditorState::new(&p);
+    state.export_status = ExportStatus::Running;
+    state.export_progress = Some(42);
+    let harness = build_harness(p.clone(), state, Mode::Light, Language::ZhCn);
+    assert!(harness.get_all_by_label("正在导出… 42%").count() >= 1);
+
+    let mut state = RecordEditorState::new(&p);
+    state.export_status = ExportStatus::Queued;
+    state.export_progress = Some(7);
+    let harness = build_harness(p.clone(), state, Mode::Light, Language::EnUs);
+    assert!(harness.get_all_by_label("Queued for export… 7%").count() >= 1);
+
+    let mut state = RecordEditorState::new(&p);
+    state.apply_export_status(ExportStatus::Running, Some(42));
+    assert_eq!(state.export_progress, Some(42));
+    state.export_cancel_pending = true;
+    state.export_cancel_error = "publish-in-progress".to_owned();
+    state.apply_export_status(ExportStatus::Running, Some(180));
+    assert_eq!(state.export_progress, Some(100));
+    assert!(state.export_cancel_pending);
+    assert_eq!(state.export_cancel_error, "publish-in-progress");
+    state.apply_export_status(ExportStatus::Succeeded, Some(100));
+    assert!(!state.export_cancel_pending);
+    assert!(state.export_cancel_error.is_empty());
+    assert_eq!(state.export_status, ExportStatus::Succeeded);
+
+    assert_eq!(ExportStatus::parse("cancelling"), ExportStatus::Cancelling);
+    assert!(!ExportStatus::Cancelling.is_terminal());
+
+    state.export_detail = "stale".to_owned();
+    state.export_progress = Some(50);
+    state.export_cancel_error = "publish-in-progress".to_owned();
+    state.export_accepted("D:/out.mp4".to_owned());
+    assert_eq!(state.export_status, ExportStatus::Queued);
+    assert_eq!(state.export_detail, "D:/out.mp4");
+    assert_eq!(state.export_progress, None);
+    assert!(state.export_cancel_error.is_empty());
+}
+
+#[test]
+fn host_routes_the_new_record_editor_bridge_actions() {
+    let source = include_str!("../src/auxiliary.rs");
+    for needle in [
+        "record.editor-rename",
+        "record.editor-reveal",
+        "record.editor-cancel-export",
+        "record_editor_rename_pending",
+        "record_editor_reveal_pending",
+        "record_editor_cancel_pending",
+    ] {
+        assert!(source.contains(needle), "auxiliary.rs is missing {needle}");
+    }
+}

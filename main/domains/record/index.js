@@ -3552,6 +3552,60 @@ function createRecordDomain(deps) {
     })
   }
 
+  // Native record-editor rename: the WebView editor's `record-editor:rename` without a
+  // sender. The project service trims the name and owns the validation (`invalid-name`).
+  async function bridgeEditorRename(payload = {}) {
+    const id = text(payload.projectId)
+    if (!id) return { ok: false, code: 'invalid-request' }
+    const service = projectServiceOrNull()
+    if (!service) return { ok: false, code: 'project-service-unavailable' }
+    const result = await service.renameProject(id, payload.name).catch((error) => {
+      log('Recording native rename failed:', id, error?.message || error)
+      return { ok: false, code: 'rename-failed' }
+    })
+    if (!result?.ok) return { ok: false, code: result?.code || 'rename-failed' }
+    return { ok: true, project: service.summaryOf(result.project) }
+  }
+
+  // Native record-editor "open source folder": the renderer names a project id, never a
+  // path. Mirrors the WebView editorReveal (shell.showItemInFolder on the main-owned path).
+  async function bridgeEditorReveal(payload = {}) {
+    const id = text(payload.projectId)
+    if (!id) return { ok: false, code: 'invalid-request' }
+    const service = projectServiceOrNull()
+    if (!service) return { ok: false, code: 'project-service-unavailable' }
+    const sourcePath = await service.sourcePathOf(id).catch(() => '')
+    if (!sourcePath) return { ok: false, code: 'not-found' }
+    if (typeof workbench.shell?.showItemInFolder !== 'function') return { ok: false, code: 'unavailable' }
+    workbench.shell.showItemInFolder(sourcePath)
+    return { ok: true }
+  }
+
+  // Native record-editor export cancel: only the bridge owner's task can be cancelled. The
+  // task id comes from the export-accepted reply; a requestId is accepted as a fallback with
+  // the same owner-scoped lookup as the status bridge.
+  async function bridgeEditorCancelExport(payload = {}) {
+    const exportService = optionalExportService()
+    if (!exportService || typeof exportService.cancel !== 'function') return { ok: false, code: 'export-service-unavailable' }
+    const ownerId = 'bridge:native-editor'
+    let taskId = text(payload.taskId)
+    if (!taskId) {
+      const requestId = text(payload.requestId)
+      if (!requestId) return { ok: false, code: 'invalid-request' }
+      const projectId = text(payload.projectId)
+      const sessionId = projectId ? (findSessionForProject(projectId)?.id || '') : ''
+      const found = exportService.status({ taskId: '', sessionId, requestId, ownerId })
+      if (!found?.ok || !found.task?.taskId) return { ok: false, code: found?.code || 'task-not-found' }
+      taskId = found.task.taskId
+    }
+    try {
+      return await exportService.cancel({ taskId, ownerId })
+    } catch (error) {
+      log('Recording native export cancel failed:', taskId, error?.message || error)
+      return { ok: false, code: 'cancel-failed' }
+    }
+  }
+
   function createRecordingController() {
     const control = {
       ready: (event) => {
@@ -4369,6 +4423,9 @@ function createRecordDomain(deps) {
       editorThumbnailFromBridge: async (_event, payload = {}) => bridgeEditorThumbnail(payload),
       editorOpenWebViewFromBridge: async (_event, payload = {}) => bridgeEditorOpenWebView(payload),
       editorSaveDraftFromBridge: async (_event, payload = {}) => bridgeEditorSaveDraft(payload),
+      editorRenameFromBridge: async (_event, payload = {}) => bridgeEditorRename(payload),
+      editorRevealFromBridge: async (_event, payload = {}) => bridgeEditorReveal(payload),
+      editorCancelExportFromBridge: async (_event, payload = {}) => bridgeEditorCancelExport(payload),
       editorExport: async (event, payload = {}) => {
         assertManagedDataWritable()
         const win = requireEditorSender(event)

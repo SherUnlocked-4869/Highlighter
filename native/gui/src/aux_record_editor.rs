@@ -229,6 +229,7 @@ pub enum ExportStatus {
     Succeeded,
     Failed,
     Cancelled,
+    Cancelling,
 }
 
 impl ExportStatus {
@@ -239,6 +240,7 @@ impl ExportStatus {
             "succeeded" => Self::Succeeded,
             "failed" => Self::Failed,
             "cancelled" => Self::Cancelled,
+            "cancelling" => Self::Cancelling,
             _ => Self::Idle,
         }
     }
@@ -270,6 +272,12 @@ pub struct RecordEditorState {
     pub quality: ExportQuality,
     pub export_status: ExportStatus,
     pub export_detail: String,
+    /// Percent (0–100) from the last export-status poll, when the task reports one.
+    pub export_progress: Option<u8>,
+    /// Set while a `record.editor-cancel-export` request is in flight.
+    pub export_cancel_pending: bool,
+    /// Last cancel failure code (e.g. `publish-in-progress`); empty when there is none.
+    pub export_cancel_error: String,
     /// `project.edit.revision` at init, then the revision returned by a successful draft save.
     pub revision: u64,
     /// Small autosave status line state for the trim draft.
@@ -284,6 +292,14 @@ pub struct RecordEditorState {
     pub playing: bool,
     /// Set when the host could not hand the window over to the WebView editor.
     pub webview_error: String,
+    /// Inline project-name editor opened from the header Rename button.
+    pub rename_active: bool,
+    pub rename_draft: String,
+    pub rename_pending: bool,
+    /// Last rename error code (e.g. `invalid-name`); empty when there is none.
+    pub rename_error: String,
+    /// Last `record.editor-reveal` failure; empty when there is none.
+    pub reveal_error: String,
     play_clock_s: Option<f64>,
     dragging: Option<TrimEdge>,
     drag_pointer_x: f32,
@@ -303,6 +319,9 @@ impl RecordEditorState {
             quality: ExportQuality::default(),
             export_status: ExportStatus::default(),
             export_detail: String::new(),
+            export_progress: None,
+            export_cancel_pending: false,
+            export_cancel_error: String::new(),
             revision: payload.edit_revision.max(1),
             draft_status: DraftStatus::Idle,
             draft_error: String::new(),
@@ -310,6 +329,11 @@ impl RecordEditorState {
             cursor_ms: 0,
             playing: false,
             webview_error: String::new(),
+            rename_active: false,
+            rename_draft: String::new(),
+            rename_pending: false,
+            rename_error: String::new(),
+            reveal_error: String::new(),
             play_clock_s: None,
             dragging: None,
             drag_pointer_x: 0.0,
@@ -474,6 +498,93 @@ impl RecordEditorState {
             false
         }
     }
+
+    /// Open the inline rename field prefilled with the current project name.
+    pub fn begin_rename(&mut self, payload: &RecordEditorPayload) {
+        self.rename_active = true;
+        self.rename_pending = false;
+        self.rename_draft = payload.name.clone();
+        self.rename_error.clear();
+    }
+
+    /// Close the inline rename field without saving.
+    pub fn cancel_rename(&mut self) {
+        self.rename_active = false;
+        self.rename_pending = false;
+        self.rename_draft.clear();
+        self.rename_error.clear();
+    }
+
+    /// Read the inline rename field. Returns the trimmed name to send, or None when the
+    /// field is empty (the error line shows `invalid-name`).
+    pub fn submit_rename(&mut self) -> Option<String> {
+        if self.rename_pending {
+            return None;
+        }
+        let name = self.rename_draft.trim().to_owned();
+        if name.is_empty() {
+            self.rename_error = "invalid-name".to_owned();
+            return None;
+        }
+        self.rename_pending = true;
+        self.rename_error.clear();
+        Some(name)
+    }
+
+    /// The host got `{ok:true, project}` from `record.editor-rename`.
+    pub fn apply_rename_saved(&mut self, name: &str) {
+        self.rename_pending = false;
+        self.rename_active = false;
+        self.rename_error.clear();
+        self.rename_draft = name.to_owned();
+    }
+
+    /// The host got `{ok:false, code}` for `record.editor-rename`.
+    pub fn apply_rename_failed(&mut self, code: &str) {
+        self.rename_pending = false;
+        self.rename_error = code.to_owned();
+    }
+
+    /// A new export was accepted: reset the progress/cancel line.
+    pub fn export_accepted(&mut self, target: String) {
+        self.export_status = ExportStatus::Queued;
+        self.export_detail = target;
+        self.export_progress = None;
+        self.export_cancel_pending = false;
+        self.export_cancel_error.clear();
+    }
+
+    /// Apply one `record.editor-export-status` poll answer.
+    pub fn apply_export_status(&mut self, next: ExportStatus, progress: Option<u8>) {
+        if next != ExportStatus::Idle {
+            self.export_status = next;
+        }
+        if let Some(percent) = progress {
+            self.export_progress = Some(percent.min(100));
+        }
+        if self.export_status.is_terminal() {
+            self.export_cancel_pending = false;
+            self.export_cancel_error.clear();
+        }
+    }
+
+    /// Apply the `record.editor-cancel-export` answer: `{ok, state, code}`.
+    pub fn apply_export_cancel_result(&mut self, ok: bool, state: &str, code: &str) {
+        self.export_cancel_pending = false;
+        if ok {
+            let next = ExportStatus::parse(state);
+            if next != ExportStatus::Idle {
+                self.export_status = next;
+            }
+            self.export_cancel_error.clear();
+        } else {
+            self.export_cancel_error = if code.is_empty() {
+                "cancel-failed".to_owned()
+            } else {
+                code.to_owned()
+            };
+        }
+    }
 }
 
 /// What the host should forward to the recording domain.
@@ -499,6 +610,14 @@ pub enum RecordEditorAction {
         start_ms: u64,
         end_ms: u64,
     },
+    /// Persist the renamed project through `record.editor-rename`.
+    Rename {
+        name: String,
+    },
+    /// Show the project source in the OS file manager (`record.editor-reveal`).
+    Reveal,
+    /// Cancel the active export task (`record.editor-cancel-export`).
+    CancelExport,
 }
 
 /// Borrowed host services needed by [`render`].
@@ -608,6 +727,16 @@ pub fn render(
         if !title.is_empty() {
             ui.add(Label::new(RichText::new(title).size(13.0).color(palette.muted)).truncate());
         }
+        if widgets::button(
+            ui,
+            palette,
+            t(lang, "recording.editor.rename"),
+            ButtonKind::Subtle,
+        )
+        .clicked()
+        {
+            state.begin_rename(payload);
+        }
         if payload.recovery == "recoverable" {
             ui.add(
                 Label::new(
@@ -657,6 +786,52 @@ pub fn render(
             }
         });
     });
+
+    if state.rename_active {
+        body.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut state.rename_draft)
+                    .desired_width(260.0)
+                    .font(FontId::proportional(13.0)),
+            );
+            let save =
+                widgets::button(ui, palette, pick(lang, "保存", "Save"), ButtonKind::Primary)
+                    .clicked();
+            let cancel = widgets::button(
+                ui,
+                palette,
+                pick(lang, "取消", "Cancel"),
+                ButtonKind::Subtle,
+            )
+            .clicked();
+            if cancel {
+                state.cancel_rename();
+            } else if state.rename_pending {
+                ui.spinner();
+            } else if save
+                || (response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)))
+            {
+                if let Some(name) = state.submit_rename() {
+                    action = RecordEditorAction::Rename { name };
+                }
+            }
+        });
+        if !state.rename_error.is_empty() {
+            body.add(
+                Label::new(
+                    RichText::new(format!(
+                        "{}: {}",
+                        t(lang, "recording.editor.error.rename-failed"),
+                        state.rename_error
+                    ))
+                    .size(11.5)
+                    .color(palette.danger),
+                )
+                .truncate(),
+            );
+        }
+    }
 
     let meta = meta_line(payload, lang);
     if !meta.is_empty() {
@@ -1001,14 +1176,32 @@ pub fn render(
     });
 
     if state.export_status != ExportStatus::Idle {
+        let percent = state
+            .export_progress
+            .filter(|_| {
+                matches!(
+                    state.export_status,
+                    ExportStatus::Queued | ExportStatus::Running
+                )
+            })
+            .map(|value| format!(" {value}%"))
+            .unwrap_or_default();
         let (message, color) = match state.export_status {
             ExportStatus::Queued => (
-                pick(lang, "导出排队中…", "Queued for export…").to_owned(),
+                format!(
+                    "{}{}",
+                    pick(lang, "导出排队中…", "Queued for export…"),
+                    percent
+                ),
                 palette.muted,
             ),
             ExportStatus::Running => (
-                pick(lang, "正在导出…", "Exporting…").to_owned(),
+                format!("{}{}", pick(lang, "正在导出…", "Exporting…"), percent),
                 palette.primary,
+            ),
+            ExportStatus::Cancelling => (
+                t(lang, "recording.editor.cancelling").to_owned(),
+                palette.muted,
             ),
             ExportStatus::Succeeded => (
                 format!(
@@ -1032,7 +1225,43 @@ pub fn render(
             ),
             ExportStatus::Idle => (String::new(), palette.muted),
         };
-        body.add(Label::new(RichText::new(message).size(11.5).color(color)).truncate());
+        body.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.add(Label::new(RichText::new(message).size(11.5).color(color)).truncate());
+            if matches!(
+                state.export_status,
+                ExportStatus::Queued | ExportStatus::Running
+            ) {
+                if state.export_cancel_pending {
+                    ui.spinner();
+                } else if widgets::button(
+                    ui,
+                    palette,
+                    t(lang, "recording.editor.cancel-export"),
+                    ButtonKind::Subtle,
+                )
+                .clicked()
+                {
+                    state.export_cancel_pending = true;
+                    state.export_cancel_error.clear();
+                    action = RecordEditorAction::CancelExport;
+                }
+            }
+        });
+        if !state.export_cancel_error.is_empty() {
+            body.add(
+                Label::new(
+                    RichText::new(format!(
+                        "{}: {}",
+                        pick(lang, "取消导出失败", "Cancel export failed"),
+                        state.export_cancel_error
+                    ))
+                    .size(11.5)
+                    .color(palette.danger),
+                )
+                .truncate(),
+            );
+        }
     }
 
     if !state.webview_error.is_empty() {
@@ -1050,8 +1279,34 @@ pub fn render(
         );
     }
 
+    if !state.reveal_error.is_empty() {
+        body.add(
+            Label::new(
+                RichText::new(format!(
+                    "{}: {}",
+                    pick(lang, "无法打开素材文件夹", "Could not open source folder"),
+                    state.reveal_error
+                ))
+                .size(11.5)
+                .color(palette.danger),
+            )
+            .truncate(),
+        );
+    }
+
     body.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
+        if widgets::button(
+            ui,
+            palette,
+            t(lang, "recording.editor.reveal"),
+            ButtonKind::Subtle,
+        )
+        .clicked()
+        {
+            state.reveal_error.clear();
+            action = RecordEditorAction::Reveal;
+        }
         if widgets::button(
             ui,
             palette,

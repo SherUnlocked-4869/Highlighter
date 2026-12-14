@@ -404,6 +404,9 @@ struct AuxApp {
     record_editor_thumbnail_last_at_s: Option<f64>,
     record_editor_open_webview_pending: Option<u64>,
     record_editor_save_pending: Option<u64>,
+    record_editor_rename_pending: Option<u64>,
+    record_editor_reveal_pending: Option<u64>,
+    record_editor_cancel_pending: Option<u64>,
     capture_toolbar_state: CaptureToolbarState,
     capture_toolbar_poll_pending: Option<u64>,
     capture_toolbar_pending: Option<(CaptureToolbarPending, Instant)>,
@@ -645,6 +648,9 @@ impl AuxApp {
             record_editor_thumbnail_last_at_s: None,
             record_editor_open_webview_pending: None,
             record_editor_save_pending: None,
+            record_editor_rename_pending: None,
+            record_editor_reveal_pending: None,
+            record_editor_cancel_pending: None,
             capture_toolbar_state,
             capture_toolbar_poll_pending: None,
             capture_toolbar_pending: None,
@@ -1199,12 +1205,12 @@ impl eframe::App for AuxApp {
                                     .and_then(serde_json::Value::as_str)
                                     .unwrap_or_default()
                                     .to_string();
-                                self.record_editor_state.export_status = ExportStatus::Queued;
-                                self.record_editor_state.export_detail = value
+                                let target = value
                                     .get("targetPath")
                                     .and_then(serde_json::Value::as_str)
                                     .unwrap_or_default()
                                     .to_string();
+                                self.record_editor_state.export_accepted(target);
                             } else {
                                 self.record_editor_state.export_status = ExportStatus::Failed;
                                 self.record_editor_state.export_detail = value
@@ -1275,6 +1281,99 @@ impl eframe::App for AuxApp {
                         Reply::Err(_) => {
                             self.record_editor_state.apply_draft_failed("save-failed");
                         }
+                    }
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+            }
+            if let Some(id) = self.record_editor_rename_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.record_editor_rename_pending = None;
+                    match reply {
+                        Reply::Ok(value) => {
+                            if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+                                let name = value
+                                    .get("project")
+                                    .and_then(|project| project.get("name"))
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_owned();
+                                if !name.is_empty() {
+                                    self.record_editor_payload.name = name.clone();
+                                }
+                                self.record_editor_state.apply_rename_saved(&name);
+                            } else {
+                                let code = value
+                                    .get("code")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("rename-failed")
+                                    .to_owned();
+                                self.record_editor_state.apply_rename_failed(&code);
+                            }
+                        }
+                        Reply::Err(_) => {
+                            self.record_editor_state
+                                .apply_rename_failed("rename-failed");
+                        }
+                    }
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+            }
+            if let Some(id) = self.record_editor_reveal_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.record_editor_reveal_pending = None;
+                    let failure = match reply {
+                        Reply::Err(message) => Some(message),
+                        Reply::Ok(value) => {
+                            if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+                                Some(
+                                    value
+                                        .get("code")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("reveal-failed")
+                                        .to_owned(),
+                                )
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    self.record_editor_state.reveal_error = failure.unwrap_or_default();
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+            }
+            if let Some(id) = self.record_editor_cancel_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.record_editor_cancel_pending = None;
+                    match reply {
+                        Reply::Ok(value) => {
+                            let ok =
+                                value.get("ok").and_then(serde_json::Value::as_bool) == Some(true);
+                            let state_name = value
+                                .get("state")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default();
+                            let code = value
+                                .get("code")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default();
+                            self.record_editor_state
+                                .apply_export_cancel_result(ok, state_name, code);
+                        }
+                        Reply::Err(message) => {
+                            self.record_editor_state
+                                .apply_export_cancel_result(false, "", &message);
+                        }
+                    }
+                    if self.record_editor_state.export_status.is_terminal() {
+                        self.record_editor_export_task_id.clear();
+                        self.record_editor_export_request_id.clear();
+                        self.record_editor_export_status_pending = None;
                     }
                     ctx.request_repaint();
                 } else {
@@ -1366,7 +1465,7 @@ impl eframe::App for AuxApp {
             }
             if matches!(
                 self.record_editor_state.export_status,
-                ExportStatus::Queued | ExportStatus::Running
+                ExportStatus::Queued | ExportStatus::Running | ExportStatus::Cancelling
             ) {
                 if let Some(id) = self.record_editor_export_status_pending {
                     if let Some(reply) = self.bridge.take(id) {
@@ -1378,8 +1477,18 @@ impl eframe::App for AuxApp {
                                     .and_then(serde_json::Value::as_str)
                                     .map(ExportStatus::parse)
                                     .unwrap_or_default();
-                                if next != ExportStatus::Idle {
-                                    self.record_editor_state.export_status = next;
+                                let progress = task
+                                    .get("progress")
+                                    .and_then(serde_json::Value::as_u64)
+                                    .map(|percent| percent.min(100) as u8);
+                                self.record_editor_state.apply_export_status(next, progress);
+                                if next == ExportStatus::Failed {
+                                    let code = task
+                                        .get("error")
+                                        .and_then(|error| error.get("code"))
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("export-failed");
+                                    self.record_editor_state.export_detail = code.to_owned();
                                 }
                                 if next.is_terminal() {
                                     self.record_editor_export_task_id.clear();
@@ -1468,13 +1577,19 @@ impl eframe::App for AuxApp {
         }
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             if self.kind == "record-editor" {
-                let now_s = ctx.input(|input| input.time);
-                if self.record_editor_state.request_close(now_s) {
-                    close = true;
-                } else {
-                    // Escape asked to close while an unsaved trim queue is pending:
-                    // the render pass schedules the save and the host closes on its reply.
+                if self.record_editor_state.rename_active {
+                    // Esc closes the inline rename field first instead of the window.
+                    self.record_editor_state.cancel_rename();
                     ctx.request_repaint();
+                } else {
+                    let now_s = ctx.input(|input| input.time);
+                    if self.record_editor_state.request_close(now_s) {
+                        close = true;
+                    } else {
+                        // Escape asked to close while an unsaved trim queue is pending:
+                        // the render pass schedules the save and the host closes on its reply.
+                        ctx.request_repaint();
+                    }
                 }
             } else {
                 close = true;
@@ -2190,8 +2305,10 @@ impl eframe::App for AuxApp {
                                 );
                                 self.record_editor_export_pending = Some(id);
                                 self.record_editor_export_status_pending = None;
-                                self.record_editor_state.export_status = ExportStatus::Queued;
-                                self.record_editor_state.export_detail.clear();
+                                self.record_editor_cancel_pending = None;
+                                self.record_editor_export_task_id.clear();
+                                self.record_editor_export_request_id.clear();
+                                self.record_editor_state.export_accepted(String::new());
                             }
                             RecordEditorAction::Reload => {
                                 let id = self.bridge.call(
@@ -2222,6 +2339,36 @@ impl eframe::App for AuxApp {
                                     }),
                                 );
                                 self.record_editor_save_pending = Some(id);
+                            }
+                            RecordEditorAction::Rename { name } => {
+                                let id = self.bridge.call(
+                                    "record.editor-rename",
+                                    serde_json::json!({
+                                        "projectId": payload.project_id.as_str(),
+                                        "name": name
+                                    }),
+                                );
+                                self.record_editor_rename_pending = Some(id);
+                            }
+                            RecordEditorAction::Reveal => {
+                                let id = self.bridge.call(
+                                    "record.editor-reveal",
+                                    serde_json::json!({
+                                        "projectId": payload.project_id.as_str()
+                                    }),
+                                );
+                                self.record_editor_reveal_pending = Some(id);
+                            }
+                            RecordEditorAction::CancelExport => {
+                                let id = self.bridge.call(
+                                    "record.editor-cancel-export",
+                                    serde_json::json!({
+                                        "projectId": payload.project_id.as_str(),
+                                        "taskId": self.record_editor_export_task_id,
+                                        "requestId": self.record_editor_export_request_id
+                                    }),
+                                );
+                                self.record_editor_cancel_pending = Some(id);
                             }
                         }
                     });
