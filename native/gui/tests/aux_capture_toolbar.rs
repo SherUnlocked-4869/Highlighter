@@ -1,0 +1,231 @@
+//! Headless tests for the native capture toolbar shell renderer.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use egui::Color32;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
+use highlighter_gui::aux_capture_toolbar::{
+    render, CaptureTool, CaptureToolbarAction, CaptureToolbarCtx, CaptureToolbarState,
+};
+use highlighter_gui::i18n::Language;
+use highlighter_gui::theme::{Mode, Theme};
+
+const WIDTH: u32 = 1260;
+const HEIGHT: u32 = 150;
+const ACCENT: Color32 = Color32::from_rgb(0xc2, 0x41, 0x0c);
+
+struct ToolbarWindow {
+    state: CaptureToolbarState,
+    theme: Theme,
+    lang: Language,
+    actions: Vec<CaptureToolbarAction>,
+}
+
+impl ToolbarWindow {
+    fn new(
+        state: CaptureToolbarState,
+        mode: Mode,
+        lang: Language,
+        cc: &eframe::CreationContext<'_>,
+    ) -> Self {
+        highlighter_gui::fonts::install(&cc.egui_ctx);
+        let theme = Theme::new(mode, ACCENT, 13.0);
+        theme.apply(&cc.egui_ctx);
+        Self {
+            state,
+            theme,
+            lang,
+            actions: Vec::new(),
+        }
+    }
+}
+
+impl eframe::App for ToolbarWindow {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(self.theme.palette.bg))
+            .show(ctx, |ui| {
+                let action = {
+                    let toolbar_ctx = CaptureToolbarCtx {
+                        palette: &self.theme.palette,
+                        lang: self.lang,
+                    };
+                    render(ui, &mut self.state, &toolbar_ctx)
+                };
+                if action != CaptureToolbarAction::None {
+                    self.actions.push(action);
+                }
+            });
+    }
+}
+
+fn build_harness(
+    state: CaptureToolbarState,
+    mode: Mode,
+    lang: Language,
+) -> Harness<'static, ToolbarWindow> {
+    Harness::builder()
+        .with_size(egui::vec2(WIDTH as f32, HEIGHT as f32))
+        .with_pixels_per_point(1.0)
+        .with_theme(match mode {
+            Mode::Light => egui::Theme::Light,
+            Mode::Dark => egui::Theme::Dark,
+        })
+        .wgpu()
+        .build_eframe(move |cc| ToolbarWindow::new(state, mode, lang, cc))
+}
+
+fn save_screenshot(image: &image::RgbaImage, name: &str) {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("screenshots");
+    std::fs::create_dir_all(&directory).expect("create the screenshot directory");
+    image
+        .save(directory.join(format!("{name}.png")))
+        .expect("save the rendered screenshot");
+}
+
+#[test]
+fn renders_the_toolbar_in_light_and_dark_with_all_tools() {
+    for (mode, suffix) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+        let mut harness = build_harness(CaptureToolbarState::default(), mode, Language::ZhCn);
+        harness.run();
+        for label in [
+            "选择/调整",
+            "矩形",
+            "椭圆",
+            "箭头",
+            "直线",
+            "画笔",
+            "高亮",
+            "马赛克",
+            "文字",
+            "序号",
+            "水印",
+            "放大镜",
+            "撤销",
+            "重做",
+            "复制",
+            "保存",
+            "取消",
+        ] {
+            assert!(
+                harness.get_all_by_label(label).count() >= 1,
+                "missing {label}"
+            );
+        }
+        let image = harness
+            .render()
+            .expect("wgpu renderer should produce an image");
+        assert_eq!(image.width(), WIDTH);
+        assert_eq!(image.height(), HEIGHT);
+        let distinct = image
+            .pixels()
+            .map(|pixel| {
+                (u32::from(pixel[0]) << 16) | (u32::from(pixel[1]) << 8) | u32::from(pixel[2])
+            })
+            .collect::<BTreeSet<_>>();
+        assert!(
+            distinct.len() > 30,
+            "rendered only {} colours",
+            distinct.len()
+        );
+        save_screenshot(&image, &format!("capture-toolbar-{suffix}"));
+    }
+}
+
+#[test]
+fn selecting_a_tool_updates_the_state_and_emits_the_action() {
+    let mut harness = build_harness(CaptureToolbarState::default(), Mode::Light, Language::ZhCn);
+    harness.get_by_label("矩形").click();
+    harness.run();
+    assert_eq!(harness.state().state.tool, CaptureTool::Rect);
+    assert!(harness
+        .state()
+        .actions
+        .contains(&CaptureToolbarAction::SelectTool(CaptureTool::Rect)));
+
+    harness.get_by_label("文字").click();
+    harness.run();
+    assert_eq!(harness.state().state.tool, CaptureTool::Text);
+}
+
+#[test]
+fn undo_and_redo_respect_their_availability() {
+    let mut harness = build_harness(CaptureToolbarState::default(), Mode::Light, Language::ZhCn);
+    harness.run();
+    // Disabled: no action may be emitted by either button.
+    let _ = harness.query_all_by_label("撤销");
+    assert!(harness.state().actions.is_empty());
+
+    let state = CaptureToolbarState {
+        can_undo: true,
+        can_redo: true,
+        ..CaptureToolbarState::default()
+    };
+    let mut enabled = build_harness(state, Mode::Light, Language::ZhCn);
+    enabled.get_by_label("撤销").click();
+    enabled.run();
+    assert!(enabled
+        .state()
+        .actions
+        .contains(&CaptureToolbarAction::Undo));
+    enabled.get_by_label("重做").click();
+    enabled.run();
+    assert!(enabled
+        .state()
+        .actions
+        .contains(&CaptureToolbarAction::Redo));
+}
+
+#[test]
+fn selection_actions_follow_has_selection_and_close_always_works() {
+    for (label, action) in [
+        ("复制", CaptureToolbarAction::Copy),
+        ("固定到屏幕", CaptureToolbarAction::Pin),
+        ("保存", CaptureToolbarAction::Save),
+    ] {
+        let mut harness =
+            build_harness(CaptureToolbarState::default(), Mode::Light, Language::ZhCn);
+        harness.get_by_label(label).click();
+        harness.run();
+        assert!(
+            harness.state().actions.contains(&action),
+            "{label} should emit {action:?}"
+        );
+
+        let state = CaptureToolbarState {
+            has_selection: false,
+            ..CaptureToolbarState::default()
+        };
+        let mut none = build_harness(state, Mode::Light, Language::ZhCn);
+        none.get_by_label(label).click();
+        none.run();
+        assert!(
+            none.state().actions.is_empty(),
+            "{label} must be inert without a selection"
+        );
+    }
+
+    let mut close = build_harness(CaptureToolbarState::default(), Mode::Light, Language::ZhCn);
+    close.get_by_label("取消").click();
+    close.run();
+    assert!(close.state().actions.contains(&CaptureToolbarAction::Close));
+}
+
+#[test]
+fn english_locale_uses_the_capture_toolbar_strings() {
+    let mut harness = build_harness(CaptureToolbarState::default(), Mode::Light, Language::EnUs);
+    harness.run();
+    assert!(harness.get_all_by_label("Rectangle").count() >= 1);
+    assert!(harness.get_all_by_label("Undo").count() >= 1);
+    assert!(harness.get_all_by_label("Cancel").count() >= 1);
+    assert_eq!(CaptureTool::all().len(), 12);
+    assert_eq!(CaptureTool::Highlight.id(), "highlight");
+    assert_eq!(
+        CaptureTool::Magnifier.label_key(),
+        "capture.toolbar.magnifier"
+    );
+}

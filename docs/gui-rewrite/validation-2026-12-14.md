@@ -290,3 +290,15 @@ delta so no pointer movement is lost.
 - smoke: `highlighter-gui.exe --window record-editor --payload .tmp-test/record-editor-smoke.json
   --demo --smoke` → exit 0; fmt/clippy ok.
 - still WebView product entry: the record domain keeps opening record/editor.html.
+## Capture toolbar shell renderer seed (2026-12-14 late 11)
+
+- New `native/gui/src/aux_capture_toolbar.rs` + `native/gui/tests/aux_capture_toolbar.rs` (5 tests):
+  `CaptureTool` (Select/Rect/Ellipse/Arrow/Line/Pen/Highlight/Blur/Text/Serial/Watermark/Magnifier)
+  with locale labels, `CaptureToolbarState { tool, can_undo, can_redo, has_selection }` and
+  `CaptureToolbarAction { SelectTool, Undo, Redo, Copy, Pin, Save, Close }`. The active tool uses
+  the primary button style; undo/redo use `add_enabled_ui` so they are inert while unavailable;
+  Copy/Pin/Save are gated on has_selection; Close always works.
+- screenshots: `docs/gui-rewrite/screenshots/capture-toolbar-light.png` / `-dark.png` (1260×150).
+- tests: `cargo test --test aux_capture_toolbar` → 5 passed; fmt/clippy ok.
+- not wired: no `--window capture-toolbar` host branch, no bridge commands, no product entry; the
+  selection frame, annotation canvas and compositor remain in `capture/capture.js`.

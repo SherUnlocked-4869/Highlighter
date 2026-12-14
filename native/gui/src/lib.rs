@@ -7,6 +7,7 @@
 
 pub mod app;
 pub mod aux_action;
+pub mod aux_capture_toolbar;
 pub mod aux_document;
 pub mod aux_image_split;
 pub mod aux_long_capture;
