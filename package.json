@@ -49,7 +49,11 @@
     "prebuild:win": "npm run build:native",
     "build:win": "electron-builder --win nsis --x64",
     "prebuild:win:portable": "npm run build:native",
-    "build:win:portable": "electron-builder --win portable --x64"
+    "build:win:portable": "electron-builder --win portable --x64",
+    "build:gui": "node scripts/build-gui.js",
+    "gui:dev": "cargo run --manifest-path native/gui/Cargo.toml",
+    "gui:locales": "node scripts/export-gui-locales.js",
+    "test:gui": "cargo test --manifest-path native/gui/Cargo.toml"
   },
   "build": {
     "appId": "com.highlighter.desktop",
