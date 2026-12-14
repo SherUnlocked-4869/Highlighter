@@ -10,6 +10,7 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
+const { t } = require('./i18n-bootstrap')
 
 function commandError(code, message) {
   const error = new Error(message || code)
@@ -492,7 +493,7 @@ function createGuiCommands({
       const activeDialog = resolveDialog()
       if (!activeDialog) throw commandError('DIALOG_UNAVAILABLE', 'save dialog is unavailable')
       const result = await activeDialog.showSaveDialog({
-        title: '保存 Markdown',
+        title: t('recognition.document.action.export-markdown'),
         defaultPath: path.join(documentsDirectory(), 'Highlighter_export.md'),
         filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }]
       })
@@ -511,7 +512,7 @@ function createGuiCommands({
       const activeDialog = resolveDialog()
       if (!activeDialog) throw commandError('DIALOG_UNAVAILABLE', 'save dialog is unavailable')
       const result = await activeDialog.showSaveDialog({
-        title: '导出 Excel',
+        title: t('recognition.action.export-excel'),
         defaultPath: path.join(documentsDirectory(), 'Highlighter_table.xlsx'),
         filters: [{ name: 'Excel', extensions: ['xlsx'] }]
       })

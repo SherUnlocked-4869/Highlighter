@@ -339,7 +339,7 @@ function createRecognitionDomain(deps) {
           minConfidence: settings.ocr.minConfidence
         }, 'table')
         const table = buildTableFromOcr(ocrResult, { minConfidence: settings.ocr.minConfidence })
-        if (!table) throw new Error('未识别到稳定的表格结构，请扩大选区并确保至少包含两行两列')
+        if (!table) throw new Error(t('recognition.error.no-table'))
         payload.table = {
           rows: table.rows,
           rowCount: table.rowCount,
@@ -347,7 +347,7 @@ function createRecognitionDomain(deps) {
         }
       } else if (type === 'qr') {
         const text = decodeQrDataUrl(dataUrl)
-        if (!text) throw new Error('未识别到二维码内容')
+        if (!text) throw new Error(t('recognition.error.qr-not-found'))
         payload.qr = { text }
       }
     } catch (error) {

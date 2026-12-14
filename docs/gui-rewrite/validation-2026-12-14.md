@@ -8,7 +8,7 @@ Branch: `rust/gui-main-window` (base `58e6dd77`).
 | --- | --- |
 | `cargo fmt --manifest-path native/gui/Cargo.toml --check` | ok |
 | `cargo clippy --manifest-path native/gui/Cargo.toml --all-targets -- -D warnings` | ok |
-| `cargo test --manifest-path native/gui/Cargo.toml` | **115 passed / 0 failed / 2 ignored** (40 lib + 75 integration) |
+| `cargo test --manifest-path native/gui/Cargo.toml` | **132 passed / 0 failed / 2 ignored** (40 lib + 92 integration) |
 | `npm run test:gui` | same cargo test target |
 | `npm run build:gui` | `native/gui/bin/HighlighterGui.exe` **9,588,736 bytes** |
 | `HighlighterGui.exe --demo --smoke --route home` | exit 0 |
@@ -76,10 +76,10 @@ with a certificate and a real desktop session.
 
 ## Known gaps at this record
 
-- WebView windows not migrated: recognition result (table/QR/document),
-  paragraph review, recording control bar/editor, pin, long capture, image
-  split, capture/annotation toolbar. The main window, clipboard panel and local
-  search are native. PDF export is triggered from the native history page and
+- WebView windows not migrated: document recognition, paragraph review,
+  recording control bar/editor, pin, long capture, image split,
+  capture/annotation toolbar. The main window, clipboard panel, local search
+  and the table/QR recognition window are native. PDF export is triggered from the native history page and
   uses the main process's offscreen `printToPDF` helper; there is no visible
   print WebView window.
 - Recording page has no microphone level pre-flight equivalent.
