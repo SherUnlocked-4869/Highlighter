@@ -570,6 +570,7 @@ function createPinDomain(deps) {
     ipcMain,
     getNativePinSession = null,
     canOpenNativePin = null,
+    canOpenNativeLivePin = null,
     openNativePin = null,
     closeNativePin = null
   } = deps
@@ -579,11 +580,30 @@ function createPinDomain(deps) {
 
   const MAX_PINNED = 20
   const pinWindows = new Set()
+  // Live-window frames reach the WebView pin through `pin:live-frame`. A native
+  // pin has no renderer: queue each frame as an `image` command on its pin
+  // session instead (aux_pin::apply_image_command swaps the picture and answers
+  // `frame-shown`), which is the native half of the WebView `shown` ack.
+  function sendLiveMessage(win, channel, payload) {
+    if (!win?._nativePin) return sendToRenderer(win, channel, payload)
+    if (channel !== 'pin:live-frame' || !payload?.png) return false
+    if (payload.handoff || payload.preview) return false
+    const command = { type: 'image', imageBase64: Buffer.from(payload.png).toString('base64') }
+    if (Number.isInteger(payload.generation)) command.generation = payload.generation
+    if (Number.isInteger(payload.sequence)) command.sequence = payload.sequence
+    const size = readPngSize(payload.png)
+    if (size) { command.width = size.width; command.height = size.height }
+    return nativePinCommand(win, command)
+  }
   const live = createLiveWindowPins({
     sourcePaths: () => ({ appRoot: rootDirectory, resourcesPath: process.resourcesPath, packaged: app?.isPackaged === true }),
-    send: sendToRenderer,
+    send: sendLiveMessage,
     startPresentation: process.platform === 'win32' ? startWindowPresentation : undefined,
-    allowNative: (win) => typeof win.getNativeWindowHandle === 'function' && !win._pinData?.rotation &&
+    // The DWM presentation helper drives the WebView window's HWND. A native pin
+    // has a hidden BrowserWindow shell the helper reports as shell-hidden, so it
+    // runs the frames path only. `_nativePin` keeps canUseNative false for it.
+    allowNative: (win) => typeof win.getNativeWindowHandle === 'function' && !win._nativePin &&
+      !win._pinData?.rotation &&
       !win._pinData?.longCapture && (!win._onionMode || win._onionMode === 'off'),
     getOpacity: (win) => Number(win._pinData?.opacity) || 1,
     async confirmCrop(win, source, selection) {
@@ -603,7 +623,10 @@ function createPinDomain(deps) {
       } finally {
         sendToRenderer(win, 'pin:live-crop-preview', null)
       }
-    }
+    },
+    // Test seam: an in-process stream instead of spawning window-frames. Production
+    // omits the dependency and gets the real startWindowFrames default.
+    ...(typeof deps.startLiveWindowFrames === 'function' ? { startFrames: deps.startLiveWindowFrames } : {})
   })
   let livePowerEvents = false
   function startLivePin(win, selection) {
@@ -1766,9 +1789,11 @@ function createPinDomain(deps) {
       }
       return result
     }
-    win.show = () => { visible = true; nativePinCommand(win, { type: 'show' }) }
+    // Mirror the WebView window's hide/show events for live sessions: the hidden
+    // BrowserWindow never emits them because the OS window is the native one.
+    win.show = () => { visible = true; nativePinCommand(win, { type: 'show' }); live.suspend(win, false) }
     win.showInactive = win.show
-    win.hide = () => { visible = false; nativePinCommand(win, { type: 'hide' }) }
+    win.hide = () => { visible = false; nativePinCommand(win, { type: 'hide' }); live.suspend(win, true) }
     win.isVisible = () => visible
     win.setIgnoreMouseEvents = (ignore) => {
       nativePinCommand(win, { type: 'click-through', enabled: !!ignore })
@@ -1852,7 +1877,22 @@ function createPinDomain(deps) {
         // The native window becomes visible after its first frame, mirroring the
         // WebView `pin:render-ready` gate (no flash of an unscaled window).
         revealPinWindow(win)
+        // A live-window pin waits for this ready gate too: only now may the frame
+        // stream start, exactly like the WebView's `pin:render-ready` handler.
+        if (win._pendingLiveSelection) {
+          live.start(win, win._pendingLiveSelection)
+          win._pendingLiveSelection = null
+        }
         return { ok: true }
+      case 'frame-shown': {
+        // The native pin acked an `image` command; forward the same `shown`
+        // command the WebView pin sends so the live session releases its in-flight
+        // frame and publishes the next one.
+        const session = live.get(win)
+        if (!session) return null
+        const generation = Number.isInteger(params.generation) ? params.generation : session.generation
+        return { ok: live.command(win, { action: 'shown', generation, sequence: params.sequence }) }
+      }
       case 'close':
         win.close()
         return { ok: true }
@@ -3477,8 +3517,13 @@ function createPinDomain(deps) {
       // loads stored marks (by digest, including a recovered or snapshot-restored one)
       // stays on the WebView path instead of silently losing that layer.
       const hasTextLayer = !!win._pinData.textAnnotations
+      // A live-window pin opts into the native host separately: the native pin
+      // only runs the 5 fps frames path (no DWM presentation, no pause/freeze
+      // controls), so without the opt-in it keeps the WebView window.
+      const liveEligible = meta?.liveClean !== true ||
+        (typeof canOpenNativeLivePin === 'function' && canOpenNativeLivePin() === true)
       const useNativePin = !options.disableNative && !options.editableSnapshot &&
-        !meta?.longCapture && !hasTextLayer &&
+        !meta?.longCapture && !hasTextLayer && liveEligible &&
         nativePinAvailable() && startNativePinWindow(win, image)
       if (useNativePin) return win
       win.loadFile(pagePath)?.catch((error) => {
@@ -4052,6 +4097,8 @@ function createPinDomain(deps) {
   return {
     setImageSplitOpener,
     startLivePin,
+    // Diagnostics/tests: the live-window session of one pin (state, mode, last frame).
+    getLivePinSession: (win) => (win ? live.get(win) || null : null),
     MAX_PINNED,
     ownsWindow,
     getPinnedCount,

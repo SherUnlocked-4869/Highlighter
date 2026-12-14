@@ -14,8 +14,8 @@ use egui::Color32;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_pin::{
-    normalize_rotation, render, PinAction, PinCtx, PinPayload, PinState, MAX_ZOOM, MIN_OPACITY,
-    MIN_ZOOM, ZOOM_STEP,
+    apply_image_command, normalize_rotation, render, PinAction, PinCtx, PinPayload, PinState,
+    MAX_ZOOM, MIN_OPACITY, MIN_ZOOM, ZOOM_STEP,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::icons::IconCache;
@@ -926,4 +926,146 @@ fn context_menu_offers_the_pin_actions_and_toggles_always_on_top() {
     closer.get_by_label("关闭贴图").click();
     closer.run();
     assert!(closer.state().actions.contains(&PinAction::Close));
+}
+
+// ---------------------------------------------------------------------------
+// Live-window frames
+// ---------------------------------------------------------------------------
+
+fn image_command(bytes: &[u8], width: u32, height: u32, sequence: u64) -> serde_json::Value {
+    serde_json::json!({
+        "type": "image",
+        "imageBase64": base64(bytes),
+        "width": width,
+        "height": height,
+        "generation": 7,
+        "sequence": sequence
+    })
+}
+
+#[test]
+fn an_image_command_swaps_the_picture_but_keeps_the_view_state() {
+    let mut harness = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    let next = tiny_png();
+    let ack = {
+        let window = harness.state_mut();
+        window.pin.set_zoom(1.5);
+        window.pin.set_rotation(90);
+        window.pin.set_opacity(0.5);
+        let ack = apply_image_command(
+            &mut window.payload,
+            &mut window.pin,
+            &image_command(&next, 8, 6, 3),
+        )
+        .expect("a valid image command is accepted");
+        (ack.generation, ack.sequence)
+    };
+    assert_eq!(
+        ack,
+        (Some(7), Some(3)),
+        "the frame echoes the live session ids"
+    );
+    harness.run();
+    let after = harness.state();
+    assert_eq!((after.pin.width(), after.pin.height()), (8, 6));
+    assert_eq!(after.payload.image.as_deref(), Some(next.as_slice()));
+    assert!(
+        approx(after.pin.zoom(), 1.5),
+        "a frame must not reset the zoom"
+    );
+    assert_eq!(
+        after.pin.rotation(),
+        90,
+        "a frame must not reset the rotation"
+    );
+    assert!(
+        approx(after.pin.opacity(), 0.5),
+        "a frame must not reset the opacity"
+    );
+    let rect = after.pin.image_rect();
+    assert!(approx(rect.width(), 6.0 * 1.5));
+    assert!(approx(rect.height(), 8.0 * 1.5));
+    let _ = render_image(&mut harness);
+}
+
+#[test]
+fn successive_frames_keep_the_pin_texture_cache_bounded() {
+    let mut harness = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    harness.run();
+    assert_eq!(harness.state().images.len(), 1);
+    for (seq, width) in [(1_u64, 8_u32), (2, 9), (3, 10)] {
+        let old_key = harness.state().pin.texture_key().to_owned();
+        let frame = image::RgbaImage::from_pixel(width, 6, image::Rgba([255, 90, 54, 255]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(frame)
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .expect("encode the frame");
+        {
+            let window = harness.state_mut();
+            let ack = apply_image_command(
+                &mut window.payload,
+                &mut window.pin,
+                &image_command(&bytes, width, 6, seq),
+            )
+            .expect("a valid frame is accepted");
+            assert_eq!(ack.sequence, Some(seq));
+            // The auxiliary window does this on every accepted `image` command.
+            window.images.forget_bytes(&old_key);
+        }
+        harness.run();
+        assert_eq!(
+            harness.state().images.len(),
+            1,
+            "the replaced frame's texture must be released"
+        );
+        assert_ne!(harness.state().pin.texture_key(), old_key);
+    }
+}
+
+#[test]
+fn a_frame_without_dimensions_uses_the_png_itself() {
+    let mut payload = base_payload();
+    let mut state = PinState::new(&payload);
+    state.set_zoom(2.0);
+    let next = tiny_png();
+    let command = serde_json::json!({ "imageBase64": base64(&next), "sequence": 4 });
+    let ack = apply_image_command(&mut payload, &mut state, &command).expect("decoded frame");
+    assert_eq!(ack.generation, None);
+    assert_eq!(ack.sequence, Some(4));
+    assert_eq!((state.width(), state.height()), (8, 6));
+    assert_eq!((payload.width, payload.height), (8, 6));
+    assert!(approx(state.zoom(), 2.0));
+}
+
+#[test]
+fn a_duplicate_frame_is_still_acknowledged() {
+    let mut payload = base_payload();
+    let mut state = PinState::new(&payload);
+    let next = tiny_png();
+    let command = image_command(&next, 8, 6, 1);
+    assert!(apply_image_command(&mut payload, &mut state, &command).is_some());
+    assert!(apply_image_command(&mut payload, &mut state, &command).is_some());
+    assert_eq!((state.width(), state.height()), (8, 6));
+}
+
+#[test]
+fn an_invalid_image_command_changes_nothing() {
+    let mut payload = base_payload();
+    let mut state = PinState::new(&payload);
+    let before = payload.clone();
+    for command in [
+        serde_json::json!({ "type": "image" }),
+        serde_json::json!({ "imageBase64": "!!not-base64!!" }),
+        serde_json::json!({ "imageBase64": "" }),
+    ] {
+        assert!(
+            apply_image_command(&mut payload, &mut state, &command).is_none(),
+            "invalid command: {command}"
+        );
+    }
+    assert_eq!(payload, before);
+    assert_eq!(
+        (state.width(), state.height()),
+        (PREVIEW_WIDTH, PREVIEW_HEIGHT)
+    );
 }

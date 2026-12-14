@@ -398,6 +398,11 @@ impl PinState {
         self.decode_failed
     }
 
+    /// The logical key of the texture cached for the current picture.
+    pub fn texture_key(&self) -> &str {
+        &self.texture_key
+    }
+
     /// The scale at which the rotated source fits the given viewport.
     pub fn fit_zoom(&self, viewport: Vec2) -> f32 {
         if self.width == 0 || self.height == 0 {
@@ -497,18 +502,7 @@ impl PinState {
             return;
         }
         self.initialized = true;
-        let mut width = payload.width;
-        let mut height = payload.height;
-        if (width == 0 || height == 0) && payload.has_image() {
-            if let Ok(decoded) = image::load_from_memory(payload.image.as_deref().unwrap_or(&[])) {
-                if width == 0 {
-                    width = decoded.width().min(MAX_EDGE);
-                }
-                if height == 0 {
-                    height = decoded.height().min(MAX_EDGE);
-                }
-            }
-        }
+        let (width, height) = payload_dimensions(payload);
         self.width = width;
         self.height = height;
         self.zoom = clamp_zoom(payload.scale);
@@ -528,6 +522,110 @@ impl PinState {
         self.decode_failed = false;
         self.image_rect = Rect::ZERO;
     }
+
+    /// Swap the displayed picture to `payload`'s image without resetting the
+    /// user's view state (zoom, rotation, opacity, always-on-top, click-through).
+    ///
+    /// A live-window pin streams fresh frames into the same window. The host
+    /// updates the payload first; the next `render` then calls `sync_payload`
+    /// with the same signature and stays a no-op, so the state written here is
+    /// what the frame is drawn with. Returns whether the picture changed.
+    pub fn replace_image(&mut self, payload: &PinPayload) -> bool {
+        let Some(signature) = payload
+            .image
+            .as_deref()
+            .filter(|bytes| !bytes.is_empty())
+            .map(|bytes| (bytes.len(), image_signature(bytes)))
+        else {
+            return false;
+        };
+        let (width, height) = payload_dimensions(payload);
+        if self.initialized
+            && self.source_signature == Some(signature)
+            && self.width == width
+            && self.height == height
+        {
+            return false;
+        }
+        let resized = self.width != width || self.height != height;
+        self.initialized = true;
+        self.width = width;
+        self.height = height;
+        self.source_signature = Some(signature);
+        self.texture_key = format!("{TEXTURE_KEY_PREFIX}-{}-{:016x}", signature.0, signature.1);
+        self.decode_failed = false;
+        if resized {
+            self.pan = Vec2::ZERO;
+        }
+        true
+    }
+}
+
+/// Source dimensions for a payload: explicit width/height win, otherwise the
+/// picture's own size when one arrives without them (live frames normally carry
+/// the PNG dimensions).
+fn payload_dimensions(payload: &PinPayload) -> (u32, u32) {
+    let mut width = payload.width;
+    let mut height = payload.height;
+    if (width == 0 || height == 0) && payload.has_image() {
+        if let Ok(decoded) = image::load_from_memory(payload.image.as_deref().unwrap_or(&[])) {
+            if width == 0 {
+                width = decoded.width().min(MAX_EDGE);
+            }
+            if height == 0 {
+                height = decoded.height().min(MAX_EDGE);
+            }
+        }
+    }
+    (width, height)
+}
+
+/// One accepted `image` pin command (a live-window frame).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PinImageAck {
+    /// The live session generation to echo in the `frame-shown` action.
+    pub generation: Option<u64>,
+    /// The frame sequence to echo in the `frame-shown` action.
+    pub sequence: Option<u64>,
+}
+
+/// Apply one host `image` command: decode the base64 frame into the payload,
+/// then swap the state's picture without resetting the view. The native pin
+/// acknowledges the accepted frame with `frame-shown` (the counterpart of the
+/// WebView pin's `shown` live command), so the host can release the in-flight
+/// frame and publish the next one. Returns `None` for an invalid command.
+pub fn apply_image_command(
+    payload: &mut PinPayload,
+    state: &mut PinState,
+    command: &serde_json::Value,
+) -> Option<PinImageAck> {
+    let bytes = command
+        .get("imageBase64")
+        .and_then(serde_json::Value::as_str)
+        .and_then(decode_image)?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let dimension = |key: &str| {
+        command
+            .get(key)
+            .and_then(serde_json::Value::as_u64)
+            .map_or(0, |value| value.min(u64::from(MAX_EDGE)) as u32)
+    };
+    payload.image = Some(bytes);
+    payload.width = dimension("width");
+    payload.height = dimension("height");
+    state.replace_image(payload);
+    // Keep the payload's dimensions in step with the state after a header-only
+    // (zero width/height) command so the next `sync_payload` is a no-op too.
+    payload.width = state.width();
+    payload.height = state.height();
+    Some(PinImageAck {
+        generation: command
+            .get("generation")
+            .and_then(serde_json::Value::as_u64),
+        sequence: command.get("sequence").and_then(serde_json::Value::as_u64),
+    })
 }
 
 fn clamp_zoom(value: f32) -> f32 {

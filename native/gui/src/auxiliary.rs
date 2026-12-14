@@ -676,6 +676,33 @@ impl AuxApp {
                 };
                 ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
             }
+            "image" => {
+                // A live-window frame: swap the picture and acknowledge it with
+                // `frame-shown`, the native counterpart of the WebView pin's
+                // `shown` live command (the stream waits for that ack).
+                let previous_texture = self.pin_state.texture_key().to_owned();
+                if let Some(ack) = aux_pin::apply_image_command(
+                    &mut self.pin_payload,
+                    &mut self.pin_state,
+                    command,
+                ) {
+                    // A frame gets a fresh signature key: release the replaced
+                    // picture's cached texture so a 5 fps stream cannot grow the
+                    // window's ImageCache without bound.
+                    self.images.forget_bytes(&previous_texture);
+                    if let (Some(generation), Some(sequence)) = (ack.generation, ack.sequence) {
+                        self.bridge.call(
+                            "pin.action",
+                            serde_json::json!({
+                                "pinId": self.pin_id,
+                                "action": "frame-shown",
+                                "generation": generation,
+                                "sequence": sequence
+                            }),
+                        );
+                    }
+                }
+            }
             _ => {}
         }
     }

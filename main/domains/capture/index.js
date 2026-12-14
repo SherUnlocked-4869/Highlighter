@@ -1864,9 +1864,11 @@ function createCaptureDomain(deps) {
         if (!physical) throw new Error(t('capture.live.unavailable'))
         const buffer = imageDataToBuffer(imageBuffer)
         const skipHistory = resolveSkipHistory(win, meta)
-        // Live window pins follow a source window through the WebView renderer, so
-        // keep this creation on the WebView path even when native pins are enabled.
-        const created = pinDomain.pinFromCapture(event, buffer, { ...meta, skipHistory }, '', { disableNative: true })
+        // Let createPinWindow's eligibility gate pick the host: a live pin keeps the
+        // WebView window (with its live controls) unless the native-live opt-in
+        // (canOpenNativeLivePin) is on. Then the native pin runs the frames path and
+        // receives every frame as an `image` command on its pin session.
+        const created = pinDomain.pinFromCapture(event, buffer, { ...meta, skipHistory }, '')
         pinDomain.startLivePin(created.pinWindow, physical)
         reportCaptureSerial(meta)
         if (!win.isDestroyed()) win.close()

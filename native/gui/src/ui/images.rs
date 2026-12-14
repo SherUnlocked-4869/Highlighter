@@ -95,6 +95,16 @@ impl ImageCache {
         self.textures.insert(key, texture.clone());
         Some(texture)
     }
+
+    /// Drop the cached in-memory texture for `key` (the logical key passed to
+    /// [`Self::texture_bytes`]). A live-window pin derives a fresh texture key
+    /// from every frame's signature, so the replaced picture's texture is
+    /// released explicitly instead of growing the cache without bound.
+    pub fn forget_bytes(&mut self, key: &str) {
+        let stored = format!("bytes:{key}");
+        self.textures
+            .retain(|(stored_key, _), _| stored_key != &stored);
+    }
 }
 
 #[cfg(test)]
@@ -109,5 +119,28 @@ mod tests {
         cache.mark_failed("Z:/missing.png");
         assert!(cache.is_empty());
         assert_eq!(cache.failed.len(), 1);
+    }
+
+    #[test]
+    fn forget_bytes_drops_only_the_named_in_memory_texture() {
+        let ctx = Context::default();
+        let mut cache = ImageCache::default();
+        let pixels = vec![255_u8; 4 * 4 * 4];
+        let color = ColorImage::from_rgba_unmultiplied([4, 4], &pixels);
+        for key in ["pin-a", "pin-b"] {
+            let texture = ctx.load_texture(key, color.clone(), TextureOptions::LINEAR);
+            cache.textures.insert((format!("bytes:{key}"), 64), texture);
+        }
+        cache.textures.insert(
+            ("thumb.png".to_owned(), 64),
+            ctx.load_texture("thumb", color, TextureOptions::LINEAR),
+        );
+        assert_eq!(cache.len(), 3);
+        cache.forget_bytes("pin-a");
+        assert_eq!(cache.len(), 2);
+        assert!(cache.textures.keys().any(|(key, _)| key == "bytes:pin-b"));
+        assert!(cache.textures.keys().any(|(key, _)| key == "thumb.png"));
+        cache.forget_bytes("missing");
+        assert_eq!(cache.len(), 2);
     }
 }

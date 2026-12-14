@@ -577,6 +577,7 @@ pinDomain = createPinDomain({
   // path is unchanged.
   getNativePinSession: () => require('./main/services/pin-native-session').getPinNativeSession(),
   canOpenNativePin: () => guiHost?.enabled?.() === true,
+  canOpenNativeLivePin: () => guiHost?.enabled?.() === true && process.env.HIGHLIGHTER_NATIVE_PIN_LIVE === '1',
   openNativePin: (payload, hooks) => guiHost?.enabled?.() === true &&
     guiHost.openWindow('pin', payload, { key: payload?.pinId, onExit: hooks?.onExit })?.ok === true,
   closeNativePin: (pinId) => guiHost?.closeWindow?.('pin', pinId),

@@ -31,6 +31,14 @@ function createPinNativeSession() {
   function enqueue(pinId, command) {
     const entry = entries.get(String(pinId || ''))
     if (!entry || !command || typeof command !== 'object') return false
+    // A live-window frame is a whole PNG (base64) in the command: a newer frame
+    // supersedes any older queued one, so keep only the newest queued `image`
+    // command instead of retaining up to 512 of them. The live session publishes
+    // one frame at a time (it waits for the `frame-shown` ack), so the frame
+    // dropped here has already been delivered and applied.
+    if (command.type === 'image') {
+      entry.commands = entry.commands.filter((item) => item.type !== 'image')
+    }
     entry.sequence += 1
     entry.commands.push({ ...command, seq: entry.sequence })
     if (entry.commands.length > 512) entry.commands.splice(0, entry.commands.length - 512)
