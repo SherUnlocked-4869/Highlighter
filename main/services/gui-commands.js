@@ -693,6 +693,22 @@ function createGuiCommands({
       return { ok: selectionDomain.stopNativeAction(text(params.streamId, 'streamId', 96)) }
     },
 
+    'action.retry': (params) => {
+      if (!selectionDomain || typeof selectionDomain.retryNativeAction !== 'function') {
+        throw commandError('ACTION_UNAVAILABLE', 'selection actions are unavailable')
+      }
+      return selectionDomain.retryNativeAction(text(params.streamId, 'streamId', 96))
+    },
+
+    'action.open-settings': () => {
+      const host = typeof getGuiHost === 'function' ? getGuiHost() : null
+      if (host && typeof host.open === 'function') {
+        void host.open('models')
+        return { ok: true }
+      }
+      return { ok: false }
+    },
+
     'action.close': (params) => {
       if (!selectionDomain || typeof selectionDomain.closeNativeAction !== 'function') {
         throw commandError('ACTION_UNAVAILABLE', 'selection actions are unavailable')

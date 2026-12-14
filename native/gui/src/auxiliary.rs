@@ -810,6 +810,27 @@ impl eframe::App for AuxApp {
                                     }),
                                 );
                             }
+                            ActionIntent::Retry => {
+                                self.bridge.call(
+                                    "action.retry",
+                                    serde_json::json!({
+                                        "streamId": self.action_payload.stream_id
+                                    }),
+                                );
+                            }
+                            ActionIntent::TogglePin(value) => {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                                    if value {
+                                        egui::WindowLevel::AlwaysOnTop
+                                    } else {
+                                        egui::WindowLevel::Normal
+                                    },
+                                ));
+                            }
+                            ActionIntent::OpenSettings => {
+                                self.bridge
+                                    .call("action.open-settings", serde_json::json!({}));
+                            }
                             _ => {}
                         }
                     });

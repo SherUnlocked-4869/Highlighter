@@ -1178,6 +1178,14 @@ function createSelectionDomain(deps) {
     return controller ? cancelToolbarStream(controller, 'user-cancelled') : false
   }
 
+  function retryNativeAction(streamId) {
+    const target = nativeActionTarget(streamId)
+    if (!target) return { ok: false, code: 'unknown-stream' }
+    const last = target.conversation.history.at(-1)
+    if (!last || !last.question) return { ok: false, code: 'nothing-to-retry' }
+    return askNativeAction(streamId, last.question, { replaceLast: true })
+  }
+
   function closeNativeAction(streamId) {
     const target = nativeActionTarget(streamId)
     if (target) {
@@ -1300,6 +1308,7 @@ function createSelectionDomain(deps) {
     openToolbarAiAction,
     askNativeAction,
     stopNativeAction,
+    retryNativeAction,
     closeNativeAction,
     getNativeActionSession: () => nativeActionSession,
     createIpcController
