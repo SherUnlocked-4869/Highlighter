@@ -19,6 +19,8 @@ Branch: `rust/gui-main-window` (base `58e6dd77`).
 | `npm run check` | ok (JS syntax 720 files, architecture, i18n, review evidence) |
 | `npx electron-builder --win dir --x64` | ok |
 | `npx electron-builder --win nsis portable --x64` | ok |
+| `npm run verify:gui` | ok (hash parity + bridge files in app.asar; signature reported `NotSigned`) |
+| `node scripts/verify-gui-package.js --require-signature` | expected failure until a certificate is configured |
 | packaged `resources/native/gui/HighlighterGui.exe --demo --smoke --route models` | exit 0 |
 
 The two ignored tests are the real-user-data read-only probe (requires

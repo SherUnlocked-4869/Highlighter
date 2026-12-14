@@ -18,6 +18,7 @@
     "test:runtime": "node --test test/electron-runtime.test.js",
     "check:version": "node scripts/check-version.js",
     "verify:fuses": "node scripts/verify-electron-fuses.js",
+    "verify:gui": "node scripts/verify-gui-package.js",
     "verify:package": "pwsh -NoProfile -File scripts/verify-release.ps1",
     "verify:release": "pwsh -NoProfile -File scripts/verify-release.ps1 -RequireSignature",
     "collect:hardware": "pwsh -NoProfile -File scripts/collect-hardware-evidence.ps1",

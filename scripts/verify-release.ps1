@@ -119,6 +119,11 @@ $null = Require-File (Join-Path $distPath 'win-unpacked/resources/native/clipboa
 # The Rust selection host is the packaged home of the 划词 toolbar hot path; a
 # package without it silently falls back to the legacy utility-process host.
 $null = Require-File (Join-Path $distPath 'win-unpacked/resources/native/selection-host/HighlighterSelectionHost.exe') 'Selection host sidecar'
+# Native GUI entry: the packaged copy must match the built binary and the bridge
+# modules must be inside app.asar; verify-gui-package.js owns both checks.
+$null = Require-File (Join-Path $distPath 'win-unpacked/resources/native/gui/HighlighterGui.exe') 'Native GUI executable'
+& node (Join-Path $projectRoot 'scripts/verify-gui-package.js')
+if ($LASTEXITCODE -ne 0) { throw 'Native GUI package verification failed' }
 
 # Both x64 targets are built from win-unpacked. Verify this shared payload rather
 # than launching the installer or depending on where the portable wrapper extracts.
