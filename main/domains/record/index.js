@@ -1534,9 +1534,6 @@ function createRecordDomain(deps) {
       return
     }
     if (nativeRecordControl || nativeRecordControlDismissed) return
-    // Opt-in until the more/annotation/error surfaces reach the native bar: enabling it by
-    // default would hide the WebView "more" panel (annotation tools, volume, discard).
-    if (process.env.HIGHLIGHTER_NATIVE_RECORD_CONTROL !== '1') return
     if (typeof canOpenNativeRecordControl !== 'function' || canOpenNativeRecordControl() !== true) return
     if (typeof openNativeRecordControl !== 'function') return
     const payload = {
@@ -3927,6 +3924,19 @@ function createRecordDomain(deps) {
         if (action === 'set-microphone-muted') {
           if (control._recordCaptureConfig?.audio?.microphone !== true) return { ok: false, code: 'microphone-unavailable' }
           return { ok: issueCommand(control, 'set-microphone-muted', payload?.value === true) }
+        }
+        if (action === 'dismiss') {
+          // ShowMore: hand the bar back to the WebView control window (annotation tools,
+          // volume, discard, close). The native bar stays out of the way for this take.
+          if (!nativeRecordControl) return { ok: false, code: 'not-native' }
+          nativeRecordControl = null
+          nativeRecordControlDismissed = true
+          try { if (typeof closeNativeRecordControl === 'function') closeNativeRecordControl() } catch {}
+          if (recordWindow && !recordWindow.isDestroyed()) {
+            recordWindow._recordNativeHidden = false
+            try { recordWindow.show(); recordWindow.focus() } catch {}
+          }
+          return { ok: true }
         }
         return { ok: false, code: 'unknown-action' }
       },

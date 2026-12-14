@@ -10,9 +10,6 @@ const path = require('node:path')
 const root = path.join(__dirname, '..')
 const { createRecordDomain } = require('../main/domains/record')
 
-// The takeover is opt-in for now (the WebView "more" panel / annotation tools are not
-// yet reachable from the native bar); these tests exercise the opt-in path.
-process.env.HIGHLIGHTER_NATIVE_RECORD_CONTROL = '1'
 
 function createHarness() {
   const created = []
@@ -166,17 +163,17 @@ test('without the native host (or when its spawn fails) the WebView bar stays vi
   assert.notEqual(second.control._recordNativeHidden, true)
 })
 
-test('the takeover stays off without the explicit opt-in', async () => {
+test('dismiss ("more") hands the bar back to the WebView window for the rest of the take', async () => {
   const harness = createHarness()
   const { control, controller, event } = await activeTake(harness)
-  const saved = process.env.HIGHLIGHTER_NATIVE_RECORD_CONTROL
-  delete process.env.HIGHLIGHTER_NATIVE_RECORD_CONTROL
-  try {
-    controller.state(event, { status: 'recording', elapsedMs: 0, microphoneMuted: false, stateVersion: 1 })
-    assert.equal(harness.native.payloads.length, 0)
-    assert.notEqual(control._recordNativeHidden, true)
-    assert.equal(control._hidden, 0)
-  } finally {
-    process.env.HIGHLIGHTER_NATIVE_RECORD_CONTROL = saved
-  }
+  controller.state(event, { status: 'recording', elapsedMs: 0, microphoneMuted: false, stateVersion: 1 })
+  assert.equal(harness.native.payloads.length, 1)
+  assert.deepEqual(await controller.controlAction(null, { action: 'dismiss' }), { ok: true })
+  assert.equal(harness.native.closed, 1)
+  assert.equal(control._recordNativeHidden, false)
+  const shown = control._shown
+  controller.state(event, { status: 'recording', elapsedMs: 500, microphoneMuted: false, stateVersion: 2 })
+  assert.equal(harness.native.payloads.length, 1, 'dismissed native bar does not reopen for the same take')
+  assert.equal(control._shown, shown)
+  assert.deepEqual(await controller.controlAction(null, { action: 'dismiss' }), { ok: false, code: 'not-native' })
 })

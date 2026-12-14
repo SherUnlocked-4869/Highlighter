@@ -285,3 +285,22 @@ fn payload_and_state_parse_tolerantly_and_guard_state_version() {
     assert!(current.adopt(newer));
     assert_eq!(current.status, RecordStatus::Recording);
 }
+
+#[test]
+fn more_emits_show_more_for_the_webview_fallback() {
+    for state in [
+        recording(),
+        RecordControlState {
+            status: RecordStatus::Paused,
+            ..recording()
+        },
+    ] {
+        let mut harness = build_harness(payload(), state, Mode::Light, Language::ZhCn);
+        harness.get_by_label("更多").click();
+        harness.run();
+        assert!(harness
+            .state()
+            .actions
+            .contains(&RecordControlAction::ShowMore));
+    }
+}

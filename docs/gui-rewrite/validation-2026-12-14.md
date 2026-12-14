@@ -165,3 +165,26 @@ yet in the native bar.
 | `node --test test/record-domain.test.js test/record-control-bar.test.js test/record-control-native-takeover.test.js test/recording-workbench-ui.test.js test/u03-record-ux.test.js test/recording-ui-contract.test.js test/gui-commands.test.js` | 192 passed |
 | `npm run check` | ok |
 | `npm test` | 3887 tests, 3886 passed, 1 failed = the documented clipboard lease round flake (standalone 4/4 twice) |
+## Native record control takeover enabled by default (2026-12-14 late 3)
+
+- Removed the env opt-in gate: `guiHost.enabled()` alone decides. With the native host on
+  (packaged default) recording/paused now shows the native bar; finalizing restores the WebView
+  window as before.
+- `aux_record_control.rs`: new "更多" button → `RecordControlAction::ShowMore`; the aux host maps it
+  to `record.control-action {action:'dismiss'}`; the record controller's `dismiss` closes the
+  native bar, shows the WebView control window again and suppresses reopening for the rest of
+  that take (annotation tools, volume, discard, close stay reachable through the WebView more
+  panel).
+- `record-control-native-takeover.test.js`: dismiss test replaces the opt-in test (5 tests).
+- `aux_record_control.rs` kittest: 7 passed (adds `more_emits_show_more_for_the_webview_fallback`).
+- screenshots refreshed (`record-control-light/dark.png` now include 更多).
+- `npm run check` first failed with i18n TOTAL 607 > 606 because a new JS comment quoted a CJK
+  label; reworded to English, check back to 606 (ok).
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --manifest-path native/gui/Cargo.toml --check` | ok |
+| `cargo clippy --manifest-path native/gui/Cargo.toml --all-targets -- -D warnings` | ok |
+| `cargo test --test aux_record_control` | 7 passed |
+| `npm run check` | ok |
+| `npm test` (four traps) | 3887 passed / 0 failed |

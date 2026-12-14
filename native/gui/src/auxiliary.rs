@@ -1293,6 +1293,12 @@ impl eframe::App for AuxApp {
                                     serde_json::json!({ "action": "set-microphone-muted", "value": value }),
                                 );
                             }
+                            RecordControlAction::ShowMore => {
+                                self.bridge.call(
+                                    "record.control-action",
+                                    serde_json::json!({ "action": "dismiss" }),
+                                );
+                            }
                         }
                     });
             }

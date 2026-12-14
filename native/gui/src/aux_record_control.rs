@@ -191,6 +191,9 @@ pub enum RecordControlAction {
     Resume,
     Stop,
     SetMicrophoneMuted(bool),
+    /// Hand the bar back to the WebView control window (the full "more" panel:
+    /// annotation tools, volume sliders, discard, close).
+    ShowMore,
 }
 
 /// Borrowed host services needed by [`render`].
@@ -360,6 +363,15 @@ pub fn render(
             if mute.clicked() && active {
                 action = RecordControlAction::SetMicrophoneMuted(!state.microphone_muted);
             }
+        }
+        let more = widgets::button(
+            ui,
+            palette,
+            t(lang, "record.control.more"),
+            ButtonKind::Subtle,
+        );
+        if more.clicked() {
+            action = RecordControlAction::ShowMore;
         }
     });
     action
