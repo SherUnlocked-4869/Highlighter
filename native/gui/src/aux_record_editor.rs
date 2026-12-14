@@ -21,6 +21,10 @@ use crate::ui::widgets::{self, ButtonKind};
 /// Shortest selectable trim range in milliseconds.
 pub const MIN_TRIM_MS: u64 = 100;
 
+/// Delay after the last trim change before the native editor autosaves its draft
+/// (the WebView editor's `SAVE_DEBOUNCE_MS`).
+pub const DRAFT_SAVE_DEBOUNCE_MS: u64 = 400;
+
 /// Frame rate used for frame stepping when the payload has no measured value.
 pub const DEFAULT_FRAME_RATE: u32 = 30;
 
@@ -47,6 +51,10 @@ pub struct RecordEditorPayload {
     pub frame_rate: u32,
     pub audio_tracks: u32,
     pub audio_codec: String,
+    /// `project.edit.revision` from the editor init payload; 0 when the payload has none.
+    pub edit_revision: u64,
+    /// First `project.edit.keepRanges` range as (startMs, endMs); None means the whole source.
+    pub keep_range: Option<(u64, u64)>,
 }
 
 impl RecordEditorPayload {
@@ -58,6 +66,16 @@ impl RecordEditorPayload {
         let metadata = json.get("metadata");
         let video = metadata.and_then(|value| value.get("video"));
         let audio = metadata.and_then(|value| value.get("audio"));
+        let edit = project.and_then(|value| value.get("edit"));
+        let keep_range = edit
+            .and_then(|value| value.get("keepRanges"))
+            .and_then(serde_json::Value::as_array)
+            .and_then(|ranges| ranges.first())
+            .and_then(|range| {
+                let start = number(range.get("startMs"));
+                let end = number(range.get("endMs"));
+                (end > start).then_some((start, end))
+            });
         let string = |value: Option<&serde_json::Value>| -> String {
             value
                 .and_then(serde_json::Value::as_str)
@@ -74,6 +92,8 @@ impl RecordEditorPayload {
             frame_rate: number(video.and_then(|value| value.get("frameRate"))) as u32,
             audio_tracks: number(audio.and_then(|value| value.get("tracks"))) as u32,
             audio_codec: string(audio.and_then(|value| value.get("codec"))),
+            edit_revision: number(edit.and_then(|value| value.get("revision"))),
+            keep_range,
         }
     }
 
@@ -84,6 +104,22 @@ impl RecordEditorPayload {
             return Err("record editor payload must be a JSON object".to_owned());
         }
         Ok(Self::parse(&json))
+    }
+
+    /// The trim range the editor opens with. A legal first keep range is restored; an
+    /// untouched project (`keepRanges: []`) or an invalid/out-of-bounds entry falls back
+    /// to the whole source, mirroring `normalizeKeepRanges` in the project schema.
+    pub fn initial_trim_range(&self) -> (u64, u64) {
+        match self.keep_range {
+            Some((start, end))
+                if end > start
+                    && (self.duration_ms == 0
+                        || (start < self.duration_ms && end <= self.duration_ms)) =>
+            {
+                (start, end)
+            }
+            _ => (0, self.duration_ms),
+        }
     }
 }
 
@@ -212,6 +248,18 @@ impl ExportStatus {
     }
 }
 
+/// Autosave status of the native trim draft (`record.editor-save-draft`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DraftStatus {
+    #[default]
+    Idle,
+    Dirty,
+    Saving,
+    Saved,
+    Conflict,
+    Failed,
+}
+
 /// Per-window editor state: the trim selection the user is editing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordEditorState {
@@ -222,6 +270,14 @@ pub struct RecordEditorState {
     pub quality: ExportQuality,
     pub export_status: ExportStatus,
     pub export_detail: String,
+    /// `project.edit.revision` at init, then the revision returned by a successful draft save.
+    pub revision: u64,
+    /// Small autosave status line state for the trim draft.
+    pub draft_status: DraftStatus,
+    /// Last draft save error code (e.g. `revision-conflict`); empty when there is none.
+    pub draft_error: String,
+    /// Set while the window must stay open until the queued draft save lands.
+    pub close_after_save: bool,
     /// Playhead in source time; independent of `trim_start_ms`.
     pub cursor_ms: u64,
     /// True while the still-frame playback clock is running.
@@ -231,24 +287,35 @@ pub struct RecordEditorState {
     play_clock_s: Option<f64>,
     dragging: Option<TrimEdge>,
     drag_pointer_x: f32,
+    draft_dirty_since_s: Option<f64>,
+    saved_trim: (u64, u64),
+    inflight_trim: Option<(u64, u64)>,
 }
 
 impl RecordEditorState {
     pub fn new(payload: &RecordEditorPayload) -> Self {
+        let (trim_start_ms, trim_end_ms) = payload.initial_trim_range();
         Self {
-            trim_start_ms: 0,
-            trim_end_ms: payload.duration_ms,
+            trim_start_ms,
+            trim_end_ms,
             format: ExportFormat::default(),
             resolution: ExportResolution::default(),
             quality: ExportQuality::default(),
             export_status: ExportStatus::default(),
             export_detail: String::new(),
+            revision: payload.edit_revision.max(1),
+            draft_status: DraftStatus::Idle,
+            draft_error: String::new(),
+            close_after_save: false,
             cursor_ms: 0,
             playing: false,
             webview_error: String::new(),
             play_clock_s: None,
             dragging: None,
             drag_pointer_x: 0.0,
+            draft_dirty_since_s: None,
+            saved_trim: (trim_start_ms, trim_end_ms),
+            inflight_trim: None,
         }
     }
 
@@ -327,6 +394,86 @@ impl RecordEditorState {
     pub fn is_dragging(&self) -> bool {
         self.dragging.is_some()
     }
+
+    /// True while the trim selection differs from the last persisted reply.
+    pub fn has_unsaved_trim(&self) -> bool {
+        (self.trim_start_ms, self.trim_end_ms) != self.saved_trim
+    }
+
+    /// Mark the trim selection edited; the render loop debounces the autosave from here.
+    /// `now_s` is the egui input clock.
+    pub fn mark_draft_dirty(&mut self, now_s: f64) {
+        self.draft_dirty_since_s = Some(now_s);
+        if self.draft_status != DraftStatus::Saving {
+            self.draft_status = DraftStatus::Dirty;
+            self.draft_error.clear();
+        }
+    }
+
+    /// The host got `{ok:true, revision}` from `record.editor-save-draft`.
+    pub fn apply_draft_saved(&mut self, revision: u64) {
+        // Ignore a stale reply after a reload replaced the state (no save in flight).
+        let Some(range) = self.inflight_trim.take() else {
+            return;
+        };
+        self.revision = revision.max(1);
+        self.draft_error.clear();
+        self.saved_trim = range;
+        self.draft_status = if self.draft_dirty_since_s.is_some() {
+            DraftStatus::Dirty
+        } else {
+            DraftStatus::Saved
+        };
+    }
+
+    /// The host got `{ok:false, code}` for the draft write. A revision conflict is shown
+    /// separately; any other failure keeps the code in the status line.
+    pub fn apply_draft_failed(&mut self, code: &str) {
+        self.inflight_trim = None;
+        self.draft_dirty_since_s = None;
+        self.draft_error = code.to_owned();
+        if code == "revision-conflict" {
+            self.close_after_save = false;
+            self.draft_status = DraftStatus::Conflict;
+        } else {
+            self.draft_status = DraftStatus::Failed;
+        }
+    }
+
+    /// The user wants to close the window. When the trim is not persisted yet, queue an
+    /// immediate save (the host closes once the reply confirms it) and return false.
+    pub fn request_close(&mut self, now_s: f64) -> bool {
+        if self.draft_status == DraftStatus::Conflict {
+            return true;
+        }
+        if self.draft_status == DraftStatus::Saving {
+            self.close_after_save = true;
+            if self.inflight_trim != Some((self.trim_start_ms, self.trim_end_ms)) {
+                self.draft_dirty_since_s = Some(now_s - (DRAFT_SAVE_DEBOUNCE_MS as f64) / 1000.0);
+            }
+            return false;
+        }
+        if self.has_unsaved_trim() {
+            self.close_after_save = true;
+            self.draft_dirty_since_s = Some(now_s - (DRAFT_SAVE_DEBOUNCE_MS as f64) / 1000.0);
+            return false;
+        }
+        true
+    }
+
+    /// After a successful save: true when the queued close may now close the window.
+    pub fn take_close_after_save(&mut self) -> bool {
+        if self.close_after_save
+            && self.draft_dirty_since_s.is_none()
+            && !self.has_unsaved_trim()
+            && self.draft_status != DraftStatus::Saving
+        {
+            self.close_after_save = false;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// What the host should forward to the recording domain.
@@ -345,6 +492,12 @@ pub enum RecordEditorAction {
         format: ExportFormat,
         resolution: ExportResolution,
         quality: ExportQuality,
+    },
+    /// Autosave the current trim range through `record.editor-save-draft` (CAS).
+    SaveDraft {
+        expected_revision: u64,
+        start_ms: u64,
+        end_ms: u64,
     },
 }
 
@@ -474,7 +627,12 @@ pub fn render(
             )
             .clicked()
             {
-                action = RecordEditorAction::Close;
+                if state.request_close(now_s) {
+                    action = RecordEditorAction::Close;
+                } else {
+                    // The draft is still being saved: stay open until the reply lands.
+                    ui.ctx().request_repaint();
+                }
             }
             if widgets::button(
                 ui,
@@ -688,6 +846,8 @@ pub fn render(
             // preview source now), matching the pre-playhead thumbnail behaviour.
             state.cursor_ms = state.trim_start_ms;
             body.ctx().request_repaint();
+            // The drag changed the persisted trim: start the autosave debounce.
+            state.mark_draft_dirty(now_s);
         }
         state.dragging = None;
     }
@@ -711,6 +871,40 @@ pub fn render(
     body.add(Label::new(
         RichText::new(selection_text).size(12.0).color(palette.ink),
     ));
+    if state.draft_status != DraftStatus::Idle {
+        let (message, color) = match state.draft_status {
+            DraftStatus::Dirty => (
+                t(lang, "recording.editor.save.unsaved").to_owned(),
+                palette.muted,
+            ),
+            DraftStatus::Saving => (
+                t(lang, "recording.editor.save.saving").to_owned(),
+                palette.muted,
+            ),
+            DraftStatus::Saved => (
+                t(lang, "recording.editor.save.saved").to_owned(),
+                palette.ok,
+            ),
+            DraftStatus::Conflict => (
+                format!(
+                    "{}: {}",
+                    t(lang, "recording.editor.save.conflict"),
+                    state.draft_error
+                ),
+                palette.danger,
+            ),
+            DraftStatus::Failed => (
+                format!(
+                    "{}: {}",
+                    pick(lang, "草稿保存失败", "Draft save failed"),
+                    state.draft_error
+                ),
+                palette.danger,
+            ),
+            DraftStatus::Idle => (String::new(), palette.muted),
+        };
+        body.add(Label::new(RichText::new(message).size(11.5).color(color)).truncate());
+    }
     body.add(
         Label::new(
             RichText::new(t(lang, "recording.editor.hint"))
@@ -867,6 +1061,7 @@ pub fn render(
         .clicked()
         {
             state.reset_range(payload);
+            state.mark_draft_dirty(now_s);
             ui.ctx().request_repaint();
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -887,6 +1082,37 @@ pub fn render(
             }
         });
     });
+
+    // Debounced draft autosave: a changed trim is written through record.editor-save-draft
+    // after DRAFT_SAVE_DEBOUNCE_MS; the host applies the CAS reply and updates `revision`.
+    // Runs only when no explicit action was emitted in this frame (a click takes priority;
+    // the dirty timer survives and fires on the next frame).
+    if action == RecordEditorAction::None && state.draft_status != DraftStatus::Saving {
+        if let Some(since) = state.draft_dirty_since_s {
+            if !state.has_unsaved_trim() {
+                state.draft_dirty_since_s = None;
+                state.draft_status = DraftStatus::Idle;
+            } else {
+                let due = since + (DRAFT_SAVE_DEBOUNCE_MS as f64) / 1000.0;
+                if now_s >= due {
+                    state.draft_dirty_since_s = None;
+                    state.inflight_trim = Some((state.trim_start_ms, state.trim_end_ms));
+                    state.draft_status = DraftStatus::Saving;
+                    state.draft_error.clear();
+                    action = RecordEditorAction::SaveDraft {
+                        expected_revision: state.revision,
+                        start_ms: state.trim_start_ms,
+                        end_ms: state.trim_end_ms,
+                    };
+                } else {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs_f64(
+                            (due - now_s).max(0.0),
+                        ));
+                }
+            }
+        }
+    }
 
     action
 }

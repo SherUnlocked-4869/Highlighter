@@ -119,7 +119,7 @@ test('record.editor-open-webview rejects projects without a native editor lease'
 
 test('stored advanced edits keep the project on the WebView editor even when native is allowed', async () => {
   const edits = [
-    { revision: 2, keepRanges: [{ id: 'keep-1', startMs: 100, endMs: 500 }] },
+    { revision: 2, keepRanges: [{ id: 'keep-1', startMs: 100, endMs: 500 }, { id: 'keep-2', startMs: 600, endMs: 900 }] },
     { revision: 2, zoomSegments: [{ startMs: 0, endMs: 600, scale: 2 }] },
     { revision: 2, audioGainSegments: [{ startMs: 0, endMs: 100, gain: 2 }] },
     { revision: 2, format: 'gif' },
@@ -145,6 +145,16 @@ test('an untouched default edit stays eligible for the native editor', async () 
     zoomSegments: [], audioGainSegments: []
   }
   assert.equal(nativeEditorEditCompatible(edit), true)
+  // A single keep range is exactly what the native trim represents, so a project that
+  // has already saved a native (or WebView) trim draft stays eligible after reopening.
+  assert.equal(
+    nativeEditorEditCompatible({
+      ...edit,
+      revision: 2,
+      keepRanges: [{ id: 'keep-1', startMs: 1000, endMs: 4000 }]
+    }),
+    true
+  )
   assert.equal(nativeEditorEditCompatible(undefined), true)
   assert.equal(nativeEditorEditCompatible({}), true)
   const h = createHarness({ edit })

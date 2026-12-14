@@ -368,6 +368,7 @@ struct AuxApp {
     record_editor_thumbnail_time_ms: Option<u64>,
     record_editor_thumbnail_last_at_s: Option<f64>,
     record_editor_open_webview_pending: Option<u64>,
+    record_editor_save_pending: Option<u64>,
     capture_toolbar_state: CaptureToolbarState,
     capture_toolbar_poll_pending: Option<u64>,
     capture_toolbar_pending: Option<(CaptureToolbarPending, Instant)>,
@@ -586,6 +587,7 @@ impl AuxApp {
             record_editor_thumbnail_time_ms: None,
             record_editor_thumbnail_last_at_s: None,
             record_editor_open_webview_pending: None,
+            record_editor_save_pending: None,
             capture_toolbar_state,
             capture_toolbar_poll_pending: None,
             capture_toolbar_pending: None,
@@ -1187,6 +1189,38 @@ impl eframe::App for AuxApp {
             // The still preview follows the playhead cursor (one request in flight at a time).
             // During playback a fresh frame is requested at most every 100 ms; trim drags
             // suppress new requests until the drag ends.
+            if let Some(id) = self.record_editor_save_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.record_editor_save_pending = None;
+                    match reply {
+                        Reply::Ok(value) => {
+                            if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+                                let revision = value
+                                    .get("revision")
+                                    .and_then(serde_json::Value::as_u64)
+                                    .unwrap_or(0);
+                                self.record_editor_state.apply_draft_saved(revision);
+                                if self.record_editor_state.take_close_after_save() {
+                                    close = true;
+                                }
+                            } else {
+                                let code = value
+                                    .get("code")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("save-failed")
+                                    .to_owned();
+                                self.record_editor_state.apply_draft_failed(&code);
+                            }
+                        }
+                        Reply::Err(_) => {
+                            self.record_editor_state.apply_draft_failed("save-failed");
+                        }
+                    }
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+            }
             if let Some(id) = self.record_editor_thumbnail_pending {
                 if let Some(reply) = self.bridge.take(id) {
                     self.record_editor_thumbnail_pending = None;
@@ -1373,7 +1407,18 @@ impl eframe::App for AuxApp {
             close = true;
         }
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            close = true;
+            if self.kind == "record-editor" {
+                let now_s = ctx.input(|input| input.time);
+                if self.record_editor_state.request_close(now_s) {
+                    close = true;
+                } else {
+                    // Escape asked to close while an unsaved trim queue is pending:
+                    // the render pass schedules the save and the host closes on its reply.
+                    ctx.request_repaint();
+                }
+            } else {
+                close = true;
+            }
         }
         if self.quit_on_blur && self.was_focused && !focused {
             close = true;
@@ -2061,6 +2106,22 @@ impl eframe::App for AuxApp {
                                     serde_json::json!({ "projectId": payload.project_id.as_str() }),
                                 );
                                 self.record_editor_open_webview_pending = Some(id);
+                            }
+                            RecordEditorAction::SaveDraft {
+                                expected_revision,
+                                start_ms,
+                                end_ms,
+                            } => {
+                                let id = self.bridge.call(
+                                    "record.editor-save-draft",
+                                    serde_json::json!({
+                                        "projectId": payload.project_id.as_str(),
+                                        "expectedRevision": expected_revision,
+                                        "startMs": start_ms,
+                                        "endMs": end_ms
+                                    }),
+                                );
+                                self.record_editor_save_pending = Some(id);
                             }
                         }
                     });

@@ -7,8 +7,8 @@ use egui::Color32;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_record_editor::{
-    frame_step_ms, render, ExportFormat, ExportQuality, ExportResolution, ExportStatus,
-    RecordEditorAction, RecordEditorCtx, RecordEditorPayload, RecordEditorState,
+    frame_step_ms, render, DraftStatus, ExportFormat, ExportQuality, ExportResolution,
+    ExportStatus, RecordEditorAction, RecordEditorCtx, RecordEditorPayload, RecordEditorState,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::theme::{Mode, Theme};
@@ -79,6 +79,8 @@ fn payload() -> RecordEditorPayload {
         frame_rate: 30,
         audio_tracks: 1,
         audio_codec: "aac".to_owned(),
+        edit_revision: 1,
+        keep_range: None,
     }
 }
 
@@ -552,4 +554,247 @@ fn the_web_editor_escape_hatch_hint_points_at_advanced_edits() {
             "the escape-hatch hint is rendered"
         );
     }
+}
+
+#[test]
+fn payload_reads_edit_revision_and_first_keep_range_for_the_trim_initial_state() {
+    let parsed = RecordEditorPayload::parse(&serde_json::json!({
+        "project": {
+            "id": "p1",
+            "name": "Take 1",
+            "edit": {
+                "revision": 7,
+                "keepRanges": [
+                    { "id": "keep-1", "startMs": 1000, "endMs": 5000 },
+                    { "id": "keep-2", "startMs": 6000, "endMs": 8000 }
+                ]
+            }
+        },
+        "metadata": { "durationMs": 15000 }
+    }));
+    assert_eq!(parsed.edit_revision, 7);
+    assert_eq!(parsed.keep_range, Some((1000, 5000)));
+    let state = RecordEditorState::new(&parsed);
+    assert_eq!((state.trim_start_ms, state.trim_end_ms), (1000, 5000));
+    assert_eq!(state.revision, 7);
+    assert!(!state.has_unsaved_trim());
+
+    // An untouched project.edit has no revision/keepRanges: schema defaults apply
+    // (revision 1, whole recording) so the first CAS save still matches.
+    let untouched = RecordEditorPayload::parse(&serde_json::json!({
+        "project": { "id": "p2", "edit": {} },
+        "metadata": { "durationMs": 15000 }
+    }));
+    assert_eq!(untouched.edit_revision, 0);
+    assert_eq!(untouched.keep_range, None);
+    let state = RecordEditorState::new(&untouched);
+    assert_eq!((state.trim_start_ms, state.trim_end_ms), (0, 15000));
+    assert_eq!(state.revision, 1);
+
+    // Out-of-bounds / reversed ranges mirror normalizeKeepRanges: fall back to full.
+    for range in [
+        serde_json::json!({ "startMs": 9000, "endMs": 20000 }),
+        serde_json::json!({ "startMs": 5000, "endMs": 1000 }),
+    ] {
+        let bad = RecordEditorPayload::parse(&serde_json::json!({
+            "project": { "edit": { "revision": 2, "keepRanges": [range] } },
+            "metadata": { "durationMs": 15000 }
+        }));
+        let state = RecordEditorState::new(&bad);
+        assert_eq!((state.trim_start_ms, state.trim_end_ms), (0, 15000));
+    }
+
+    // No keepRanges array means the whole recording, exactly like [] in the schema.
+    let empty = RecordEditorPayload::parse(&serde_json::json!({
+        "project": { "edit": { "revision": 3, "keepRanges": [] } },
+        "metadata": { "durationMs": 15000 }
+    }));
+    assert_eq!(empty.keep_range, None);
+    assert_eq!(RecordEditorState::new(&empty).trim_end_ms, 15000);
+}
+
+#[test]
+fn trim_reset_schedules_a_debounced_save_draft_action_with_the_current_revision() {
+    let mut p = payload();
+    p.keep_range = Some((1000, 5000));
+    let state = RecordEditorState::new(&p);
+    assert_eq!((state.trim_start_ms, state.trim_end_ms), (1000, 5000));
+    assert!(!state.has_unsaved_trim());
+    let mut harness = build_playback_harness(p.clone(), state);
+    harness.run();
+    harness.get_by_label("恢复完整范围").click();
+    harness.step();
+    assert_eq!(harness.state().state.trim_start_ms, 0);
+    assert_eq!(harness.state().state.trim_end_ms, 15_000);
+    assert_eq!(harness.state().state.draft_status, DraftStatus::Dirty);
+    assert!(
+        !harness
+            .state()
+            .actions
+            .iter()
+            .any(|action| matches!(action, RecordEditorAction::SaveDraft { .. })),
+        "the debounce has not elapsed yet"
+    );
+
+    let mut emitted = None;
+    for _ in 0..200 {
+        harness.step();
+        if let Some(action) = harness
+            .state()
+            .actions
+            .iter()
+            .find(|action| matches!(action, RecordEditorAction::SaveDraft { .. }))
+        {
+            emitted = Some(action.clone());
+            break;
+        }
+    }
+    assert_eq!(
+        emitted,
+        Some(RecordEditorAction::SaveDraft {
+            expected_revision: 1,
+            start_ms: 0,
+            end_ms: 15_000,
+        })
+    );
+    assert_eq!(harness.state().state.draft_status, DraftStatus::Saving);
+
+    // A successful reply adopts the new revision (the next CAS save uses it).
+    harness.state_mut().state.apply_draft_saved(2);
+    assert_eq!(harness.state().state.revision, 2);
+    assert_eq!(harness.state().state.draft_status, DraftStatus::Saved);
+    assert!(!harness.state().state.has_unsaved_trim());
+    harness.step();
+    assert!(harness.get_all_by_label("已自动保存").count() >= 1);
+}
+
+#[test]
+fn draft_save_status_line_shows_saved_conflict_and_failure() {
+    let p = payload();
+    let mut state = RecordEditorState::new(&p);
+    state.draft_status = DraftStatus::Saving;
+    let saving = build_harness(p.clone(), state, Mode::Light, Language::ZhCn);
+    assert!(saving.get_all_by_label("正在保存…").count() >= 1);
+
+    let mut state = RecordEditorState::new(&p);
+    state.draft_status = DraftStatus::Saved;
+    let saved = build_harness(p.clone(), state, Mode::Light, Language::EnUs);
+    assert!(saved.get_all_by_label("Saved").count() >= 1);
+
+    let mut state = RecordEditorState::new(&p);
+    state.draft_status = DraftStatus::Conflict;
+    state.draft_error = "revision-conflict".to_owned();
+    let conflict = build_harness(p.clone(), state, Mode::Light, Language::ZhCn);
+    assert!(
+        conflict
+            .get_all_by_label("草稿版本冲突: revision-conflict")
+            .count()
+            >= 1
+    );
+
+    let mut state = RecordEditorState::new(&p);
+    state.draft_status = DraftStatus::Failed;
+    state.draft_error = "save-failed".to_owned();
+    let failed = build_harness(p, state, Mode::Light, Language::EnUs);
+    assert!(
+        failed
+            .get_all_by_label("Draft save failed: save-failed")
+            .count()
+            >= 1
+    );
+}
+
+#[test]
+fn conflict_reply_keeps_the_old_revision_and_shows_the_conflict_status() {
+    let mut p = payload();
+    p.keep_range = Some((1000, 5000));
+    let state = RecordEditorState::new(&p);
+    let mut harness = build_playback_harness(p.clone(), state);
+    harness.run();
+    harness.get_by_label("恢复完整范围").click();
+    harness.step();
+    for _ in 0..200 {
+        harness.step();
+        if harness
+            .state()
+            .actions
+            .iter()
+            .any(|action| matches!(action, RecordEditorAction::SaveDraft { .. }))
+        {
+            break;
+        }
+    }
+    assert_eq!(harness.state().state.draft_status, DraftStatus::Saving);
+    harness
+        .state_mut()
+        .state
+        .apply_draft_failed("revision-conflict");
+    assert_eq!(harness.state().state.draft_status, DraftStatus::Conflict);
+    assert_eq!(harness.state().state.draft_error, "revision-conflict");
+    assert_eq!(
+        harness.state().state.revision,
+        1,
+        "a conflict must not adopt the current revision"
+    );
+    assert!(harness.state().state.has_unsaved_trim());
+    harness.state_mut().state.apply_draft_saved(9);
+    assert_eq!(
+        harness.state().state.revision,
+        1,
+        "a stale reply is ignored after a conflict"
+    );
+    harness.step();
+    assert!(
+        harness
+            .get_all_by_label("草稿版本冲突: revision-conflict")
+            .count()
+            >= 1
+    );
+}
+
+#[test]
+fn closing_with_an_unsaved_trim_queues_a_draft_save_before_closing() {
+    let mut p = payload();
+    p.keep_range = Some((1000, 5000));
+    let mut state = RecordEditorState::new(&p);
+    state.trim_start_ms = 0;
+    state.trim_end_ms = 15000;
+    let mut harness = build_playback_harness(p, state);
+    harness.run();
+    harness.get_by_label("关闭编辑器").click();
+    harness.step();
+    assert!(
+        harness.state().actions.iter().any(|action| matches!(
+            action,
+            RecordEditorAction::SaveDraft {
+                expected_revision: 1,
+                start_ms: 0,
+                end_ms: 15000,
+            }
+        )),
+        "the close click flushes the dirty trim instead of closing"
+    );
+    assert!(!harness.state().actions.contains(&RecordEditorAction::Close));
+    assert!(harness.state().state.close_after_save);
+
+    harness.state_mut().state.apply_draft_saved(3);
+    assert_eq!(harness.state().state.revision, 3);
+    assert!(harness.state_mut().state.take_close_after_save());
+}
+
+#[test]
+fn ending_a_trim_drag_marks_the_draft_dirty_for_the_autosave() {
+    let source = include_str!("../src/aux_record_editor.rs");
+    let start = source
+        .find("if track_response.drag_stopped()")
+        .expect("the trim track handles a finished drag");
+    let block = source[start..]
+        .lines()
+        .take(20)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        block.contains("state.mark_draft_dirty(now_s)"),
+        "the drag end starts the autosave debounce: {block}"
+    );
 }

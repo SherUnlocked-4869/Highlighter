@@ -587,12 +587,13 @@ function runSilenceDetect({
 }
 
 // A project's stored draft edit is only representable by the native editor while it is the
-// untouched default. The native editor has no multi-range timeline, zoom, presentation
-// style, audio gain or GIF options yet, so those projects stay on the WebView editor even
-// when the native record editor is enabled - opening it must never hide stored edits.
+// untouched default or one contiguous keep range (the native trim can represent that single
+// range). The native editor has no multi-range timeline, zoom, presentation style, audio gain
+// or GIF options yet, so those projects stay on the WebView editor even when the native
+// record editor is enabled - opening it must never hide stored edits.
 function nativeEditorEditCompatible(edit) {
   if (!edit || typeof edit !== 'object') return true
-  if (Array.isArray(edit.keepRanges) && edit.keepRanges.length > 0) return false
+  if (Array.isArray(edit.keepRanges) && edit.keepRanges.length > 1) return false
   if (Array.isArray(edit.zoomSegments) && edit.zoomSegments.length > 0) return false
   if (Array.isArray(edit.audioGainSegments) && edit.audioGainSegments.length > 0) return false
   if (typeof edit.format === 'string' && edit.format !== 'mp4') return false
@@ -3467,6 +3468,53 @@ function createRecordDomain(deps) {
     return { ok: true, ...init }
   }
 
+  // Native record editor draft autosave: the native trim is a single contiguous range, so
+  // merge it into the CURRENT stored edit (keeping format/gif/style/zoomSegments) and use the
+  // same compare-and-set contract as the WebView editor's `record-editor:save-draft`.
+  async function bridgeEditorSaveDraft(payload = {}) {
+    const id = text(payload.projectId)
+    if (!id) return { ok: false, code: 'invalid-request' }
+    const service = projectServiceOrNull()
+    if (!service) return { ok: false, code: 'project-service-unavailable' }
+    const project = await getProject(id)
+    if (!project) return { ok: false, code: 'not-found' }
+    const durationMs = Math.max(0, Math.round(Number(project.media?.durationMs) || 0))
+    const startMs = Math.round(Number(payload.startMs))
+    const endMs = Math.round(Number(payload.endMs))
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs <= startMs) {
+      return { ok: false, code: 'invalid-range' }
+    }
+    if (durationMs > 0 && endMs > durationMs) return { ok: false, code: 'invalid-range' }
+    const currentEdit = project.edit && typeof project.edit === 'object' && !Array.isArray(project.edit) ? project.edit : {}
+    const firstRange = Array.isArray(currentEdit.keepRanges) && currentEdit.keepRanges[0] && typeof currentEdit.keepRanges[0] === 'object'
+      ? currentEdit.keepRanges[0]
+      : null
+    // Reuse the first range's id so a re-save keeps the same selection identity; the schema
+    // assigns `keep-1` to an untouched project.
+    const range = { id: text(firstRange?.id).slice(0, 64) || 'keep-1', startMs, endMs }
+    // Spread the current edit first: the native editor only owns the trim range, so fields it
+    // has no UI for (style, zoomSegments, format, gif) must survive the draft write unchanged.
+    const edit = sanitizeDraftEdit({ ...currentEdit, keepRanges: [range] })
+    const result = await service.updateDraft(id, {
+      expectedRevision: Number(payload.expectedRevision),
+      edit
+    }).catch((error) => {
+      log('Recording native draft save failed:', id, error?.message || error)
+      return { ok: false, code: 'save-failed' }
+    })
+    if (result?.ok) return { ok: true, revision: result.revision }
+    if (result?.code === 'revision-conflict') {
+      const latest = await getProject(id)
+      return {
+        ok: false,
+        code: 'revision-conflict',
+        revision: Number(result.revision) || Number(latest?.edit?.revision) || 0,
+        project: latest ? service.publicProject(latest) : null
+      }
+    }
+    return { ok: false, code: result?.code || 'save-failed' }
+  }
+
   // Native -> WebView hand-off: the native editor's "Open in web editor" action continues
   // editing the same project in the full WebView editor. Drop the native lease first (so the
   // exiting process cannot release the session underneath the new window), then open the
@@ -4320,6 +4368,7 @@ function createRecordDomain(deps) {
       editorReloadFromBridge: async (_event, payload = {}) => bridgeEditorReload(payload),
       editorThumbnailFromBridge: async (_event, payload = {}) => bridgeEditorThumbnail(payload),
       editorOpenWebViewFromBridge: async (_event, payload = {}) => bridgeEditorOpenWebView(payload),
+      editorSaveDraftFromBridge: async (_event, payload = {}) => bridgeEditorSaveDraft(payload),
       editorExport: async (event, payload = {}) => {
         assertManagedDataWritable()
         const win = requireEditorSender(event)
