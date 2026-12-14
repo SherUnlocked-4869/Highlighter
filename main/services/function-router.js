@@ -26,6 +26,7 @@ function createFunctionRouter(deps) {
     selectionDomain,
     getMainWindow,
     createMainWindow,
+    toggleMainWindow = null,
     // Injected as a getter because the pin domain is assembled after the
     // router; the click-through fallback entry (P0-6-T4) is its only consumer.
     getPinDomain,
@@ -133,6 +134,10 @@ function createFunctionRouter(deps) {
       return Number.isFinite(exited) ? exited : 0
     },
     async showOrHideMainWindow() {
+      // Native entry: the Rust process owns visibility (and is the only one
+      // that can hide a frameless window without destroying it). Fall through
+      // to the WebView path when the native host is not running.
+      if (typeof toggleMainWindow === 'function' && toggleMainWindow()) return true
       const mainWindow = getMainWindow()
       if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) mainWindow.hide()
       else createMainWindow('home')

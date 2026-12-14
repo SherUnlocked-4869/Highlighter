@@ -837,6 +837,7 @@ functionRouter = createFunctionRouter({
   selectionDomain,
   getMainWindow: () => mainWindow,
   createMainWindow,
+  toggleMainWindow: () => guiHost?.toggle?.() === true,
   getSettings,
   persistHistory,
   assertGameModeDisabled,

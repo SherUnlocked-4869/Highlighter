@@ -67,6 +67,7 @@ pub struct AppState {
     quitting: bool,
     hide_on_close: bool,
     last_route: Route,
+    window_visible: bool,
 }
 
 impl AppState {
@@ -146,6 +147,7 @@ impl AppState {
             quitting: false,
             hide_on_close,
             last_route: route,
+            window_visible: true,
         }
     }
 
@@ -214,6 +216,7 @@ impl AppState {
             quitting: false,
             hide_on_close: false,
             last_route: route,
+            window_visible: true,
             options,
         }
     }
@@ -305,6 +308,7 @@ impl AppState {
     pub fn request_close(&mut self, ctx: &egui::Context) {
         if self.hide_on_close && !self.quitting {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            self.window_visible = false;
         } else {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
@@ -314,6 +318,7 @@ impl AppState {
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.window_visible = true;
     }
 
     fn handle_bridge_events(&mut self, ctx: &egui::Context) {
@@ -343,6 +348,15 @@ impl AppState {
                 }
                 "window.hide" => {
                     ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                    self.window_visible = false;
+                }
+                "window.toggle" => {
+                    if self.window_visible {
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                        self.window_visible = false;
+                    } else {
+                        self.show_window(ctx);
+                    }
                 }
                 "window.quit" => {
                     self.quitting = true;
@@ -448,6 +462,7 @@ impl eframe::App for AppState {
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            self.window_visible = false;
         }
 
         self.handle_bridge_events(ctx);

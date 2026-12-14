@@ -220,6 +220,12 @@ function createGuiHost({
     return { ok: true }
   }
 
+  function toggle() {
+    if (!enabled() || !running()) return false
+    bridge.broadcast('window.toggle', {})
+    return true
+  }
+
   function hide() {
     if (!running()) return { ok: false, code: 'not-running' }
     bridge.broadcast('window.hide', {})
@@ -278,6 +284,7 @@ function createGuiHost({
     closeWindow,
     isWindowRunning,
     focus,
+    toggle,
     hide,
     shutdown,
     destroy,
