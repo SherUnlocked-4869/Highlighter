@@ -1,9 +1,11 @@
 //! Native recording-editor window (`--window record-editor`), first slice.
 //!
 //! The editor's full timeline/export UI is still in the WebView `record/editor.html`.
-//! This module is the native renderer seed for it: project summary (duration /
-//! resolution / fps / audio), a trim range the user can drag and an Export action.
-//! It is deliberately payload-driven so the host can later feed the same
+//! This module is the native renderer for it: project summary (duration /
+//! resolution / fps / audio), a trim range the user can drag, a playhead with
+//! frame stepping and still-frame playback (driven by egui repaint timing), an
+//! Export action, and an escape hatch to the full WebView editor. It is
+//! deliberately payload-driven so the host can later feed the same
 //! `editorInitPayload` shape and poll a native editor state.
 
 use egui::{
@@ -18,6 +20,19 @@ use crate::ui::widgets::{self, ButtonKind};
 
 /// Shortest selectable trim range in milliseconds.
 pub const MIN_TRIM_MS: u64 = 100;
+
+/// Frame rate used for frame stepping when the payload has no measured value.
+pub const DEFAULT_FRAME_RATE: u32 = 30;
+
+/// One frame at the payload frame rate in milliseconds (30 fps fallback).
+pub fn frame_step_ms(payload: &RecordEditorPayload) -> u64 {
+    let fps = if payload.frame_rate > 0 {
+        payload.frame_rate
+    } else {
+        DEFAULT_FRAME_RATE
+    };
+    ((1000.0 / f64::from(fps)).round() as u64).max(1)
+}
 
 /// Static project summary as sent by the record domain's `editorInitPayload`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -207,6 +222,13 @@ pub struct RecordEditorState {
     pub quality: ExportQuality,
     pub export_status: ExportStatus,
     pub export_detail: String,
+    /// Playhead in source time; independent of `trim_start_ms`.
+    pub cursor_ms: u64,
+    /// True while the still-frame playback clock is running.
+    pub playing: bool,
+    /// Set when the host could not hand the window over to the WebView editor.
+    pub webview_error: String,
+    play_clock_s: Option<f64>,
     dragging: Option<TrimEdge>,
     drag_pointer_x: f32,
 }
@@ -221,6 +243,10 @@ impl RecordEditorState {
             quality: ExportQuality::default(),
             export_status: ExportStatus::default(),
             export_detail: String::new(),
+            cursor_ms: 0,
+            playing: false,
+            webview_error: String::new(),
+            play_clock_s: None,
             dragging: None,
             drag_pointer_x: 0.0,
         }
@@ -230,9 +256,71 @@ impl RecordEditorState {
         self.trim_end_ms.saturating_sub(self.trim_start_ms)
     }
 
+    /// Time of the still frame the stage should show for the current playhead. Clamped
+    /// to the last decodable millisecond so ffmpeg always has an image to return.
+    pub fn preview_time_ms(&self, payload: &RecordEditorPayload) -> u64 {
+        self.cursor_ms.min(payload.duration_ms.saturating_sub(1))
+    }
+
+    pub fn seek_to(&mut self, payload: &RecordEditorPayload, ms: u64) {
+        self.cursor_ms = ms.min(payload.duration_ms);
+    }
+
+    /// Step the playhead by one frame (stops playback first); clamped to the source range.
+    pub fn step_frame(&mut self, payload: &RecordEditorPayload, forward: bool) {
+        self.stop_playback();
+        let step = frame_step_ms(payload);
+        self.cursor_ms = if forward {
+            (self.cursor_ms + step).min(payload.duration_ms)
+        } else {
+            self.cursor_ms.saturating_sub(step)
+        };
+    }
+
+    pub fn stop_playback(&mut self) {
+        self.playing = false;
+        self.play_clock_s = None;
+    }
+
+    /// Toggle still-frame playback. Playback always runs inside the trim selection and
+    /// stops at its end; `now_s` is the egui input clock.
+    pub fn toggle_playback(&mut self, payload: &RecordEditorPayload, now_s: f64) {
+        if self.playing {
+            self.stop_playback();
+            return;
+        }
+        if payload.duration_ms == 0 || self.trim_end_ms <= self.trim_start_ms {
+            return;
+        }
+        if self.cursor_ms < self.trim_start_ms || self.cursor_ms >= self.trim_end_ms {
+            self.cursor_ms = self.trim_start_ms;
+        }
+        self.playing = true;
+        self.play_clock_s = Some(now_s);
+    }
+
+    /// Advance the playhead by one playback tick. Returns true when this tick reached
+    /// the trim end and stopped playback.
+    pub fn advance_playback(&mut self, delta_ms: f64, payload: &RecordEditorPayload) -> bool {
+        if !self.playing {
+            return false;
+        }
+        let next = self.cursor_ms as f64 + delta_ms.max(0.0);
+        if next >= self.trim_end_ms as f64 {
+            self.cursor_ms = self.trim_end_ms.min(payload.duration_ms);
+            self.stop_playback();
+            true
+        } else {
+            self.cursor_ms = next.round() as u64;
+            false
+        }
+    }
+
     pub fn reset_range(&mut self, payload: &RecordEditorPayload) {
         self.trim_start_ms = 0;
         self.trim_end_ms = payload.duration_ms;
+        self.cursor_ms = 0;
+        self.stop_playback();
     }
 
     /// True while a trim handle is being dragged (the host delays preview refreshes).
@@ -248,6 +336,9 @@ pub enum RecordEditorAction {
     None,
     Close,
     Reload,
+    /// Hand the same project over to the full WebView editor (the host releases the
+    /// native lease and opens `record/editor.html`).
+    OpenWebView,
     Export {
         start_ms: u64,
         end_ms: u64,
@@ -318,6 +409,23 @@ pub fn render(
     let palette = ctx.palette;
     let lang = ctx.lang;
     let mut action = RecordEditorAction::None;
+    let now_s = ui.input(|input| input.time);
+    if state.playing {
+        let delta_ms = state
+            .play_clock_s
+            .map(|last| (now_s - last).max(0.0) * 1000.0)
+            .unwrap_or(0.0);
+        state.play_clock_s = Some(now_s);
+        state.advance_playback(delta_ms, payload);
+        if state.playing {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(16));
+        } else {
+            // The playback just hit the trim end: repaint once more so the host can
+            // request the still frame at the final cursor.
+            ui.ctx().request_repaint();
+        }
+    }
     let viewport = ui.max_rect();
     ui.painter()
         .rect_filled(viewport, CornerRadius::same(0), palette.bg);
@@ -378,6 +486,17 @@ pub fn render(
             {
                 action = RecordEditorAction::Reload;
             }
+            if widgets::button(
+                ui,
+                palette,
+                pick(lang, "在网页编辑器中打开", "Open in web editor"),
+                ButtonKind::Subtle,
+            )
+            .clicked()
+            {
+                state.webview_error.clear();
+                action = RecordEditorAction::OpenWebView;
+            }
         });
     });
 
@@ -388,8 +507,8 @@ pub fn render(
         ));
     }
 
-    // Stage placeholder: video playback stays in the WebView editor for now.
-    let stage_height = (body.available_height() - 245.0).max(120.0);
+    // Still-frame stage: the host refreshes this texture at the playhead cursor.
+    let stage_height = (body.available_height() - 285.0).max(120.0);
     let (stage_rect, _) = body.allocate_exact_size(
         Vec2::new(body.available_width(), stage_height),
         Sense::hover(),
@@ -430,6 +549,54 @@ pub fn render(
             palette.ink,
         );
     }
+
+    body.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if widgets::button(
+            ui,
+            palette,
+            pick(lang, "上一帧", "Previous frame"),
+            ButtonKind::Subtle,
+        )
+        .clicked()
+        {
+            state.step_frame(payload, false);
+            ui.ctx().request_repaint();
+        }
+        let play_label = if state.playing {
+            pick(lang, "暂停", "Pause")
+        } else {
+            pick(lang, "播放", "Play")
+        };
+        if widgets::button(ui, palette, play_label, ButtonKind::Default).clicked() {
+            state.toggle_playback(payload, now_s);
+            if state.playing {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(16));
+            }
+        }
+        if widgets::button(
+            ui,
+            palette,
+            pick(lang, "下一帧", "Next frame"),
+            ButtonKind::Subtle,
+        )
+        .clicked()
+        {
+            state.step_frame(payload, true);
+            ui.ctx().request_repaint();
+        }
+        ui.add(Label::new(
+            RichText::new(format!(
+                "{} {} / {}",
+                pick(lang, "播放位置", "Playhead"),
+                format_time(state.cursor_ms),
+                format_time(payload.duration_ms)
+            ))
+            .size(12.0)
+            .color(palette.ink),
+        ));
+    });
 
     let duration = payload.duration_ms.max(1);
     let track_height = 34.0;
@@ -476,28 +643,64 @@ pub fn render(
             } else {
                 None
             };
+            if state.dragging.is_some() {
+                state.stop_playback();
+            }
             state.drag_pointer_x = origin.x;
         }
     }
     if track_response.dragged() {
-        if let (Some(edge), Some(pointer)) = (state.dragging, track_response.interact_pointer_pos())
-        {
-            state.drag_pointer_x = pointer.x;
-            let value = trim_from_x(pointer.x, track, duration);
-            match edge {
-                TrimEdge::Start => {
-                    state.trim_start_ms = value.min(state.trim_end_ms.saturating_sub(MIN_TRIM_MS));
+        if let Some(pointer) = track_response.interact_pointer_pos() {
+            if let Some(edge) = state.dragging {
+                state.drag_pointer_x = pointer.x;
+                let value = trim_from_x(pointer.x, track, duration);
+                match edge {
+                    TrimEdge::Start => {
+                        state.trim_start_ms =
+                            value.min(state.trim_end_ms.saturating_sub(MIN_TRIM_MS));
+                    }
+                    TrimEdge::End => {
+                        state.trim_end_ms =
+                            value.max((state.trim_start_ms + MIN_TRIM_MS).min(duration));
+                    }
                 }
-                TrimEdge::End => {
-                    state.trim_end_ms =
-                        value.max((state.trim_start_ms + MIN_TRIM_MS).min(duration));
-                }
+            } else {
+                // Scrubbing the track only moves the playhead; the trim selection is
+                // changed exclusively by its handles.
+                state.cursor_ms = trim_from_x(pointer.x, track, duration);
+                body.ctx().request_repaint();
+            }
+        }
+    }
+    if track_response.clicked() {
+        if let Some(pointer) = track_response.interact_pointer_pos() {
+            let on_handle =
+                (pointer.x - start_x).abs() <= 12.0 || (pointer.x - end_x).abs() <= 12.0;
+            if !on_handle {
+                state.cursor_ms = trim_from_x(pointer.x, track, duration);
+                body.ctx().request_repaint();
             }
         }
     }
     if track_response.drag_stopped() {
+        if state.dragging.is_some() {
+            // A finished trim drag previews the new trim start again (the cursor is the
+            // preview source now), matching the pre-playhead thumbnail behaviour.
+            state.cursor_ms = state.trim_start_ms;
+            body.ctx().request_repaint();
+        }
         state.dragging = None;
     }
+
+    let cursor_x =
+        track.left() + track.width() * (state.cursor_ms.min(duration) as f32 / duration as f32);
+    body.painter().line_segment(
+        [
+            egui::pos2(cursor_x, track.top() + 2.0),
+            egui::pos2(cursor_x, track.bottom() - 2.0),
+        ],
+        Stroke::new(2.0_f32, palette.ink),
+    );
 
     let selection_text = format!(
         "{} – {} · {}",
@@ -624,6 +827,21 @@ pub fn render(
         body.add(Label::new(RichText::new(message).size(11.5).color(color)).truncate());
     }
 
+    if !state.webview_error.is_empty() {
+        body.add(
+            Label::new(
+                RichText::new(format!(
+                    "{} {}",
+                    pick(lang, "无法打开网页编辑器", "Could not open the web editor"),
+                    state.webview_error
+                ))
+                .size(11.5)
+                .color(palette.danger),
+            )
+            .truncate(),
+        );
+    }
+
     body.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         if widgets::button(
@@ -635,6 +853,7 @@ pub fn render(
         .clicked()
         {
             state.reset_range(payload);
+            ui.ctx().request_repaint();
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let export = widgets::button(

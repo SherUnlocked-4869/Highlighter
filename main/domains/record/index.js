@@ -586,6 +586,30 @@ function runSilenceDetect({
   })
 }
 
+// A project's stored draft edit is only representable by the native editor while it is the
+// untouched default. The native editor has no multi-range timeline, zoom, presentation
+// style, audio gain or GIF options yet, so those projects stay on the WebView editor even
+// when the native record editor is opted in - opening it must never hide stored edits.
+function nativeEditorEditCompatible(edit) {
+  if (!edit || typeof edit !== 'object') return true
+  if (Array.isArray(edit.keepRanges) && edit.keepRanges.length > 0) return false
+  if (Array.isArray(edit.zoomSegments) && edit.zoomSegments.length > 0) return false
+  if (Array.isArray(edit.audioGainSegments) && edit.audioGainSegments.length > 0) return false
+  if (typeof edit.format === 'string' && edit.format !== 'mp4') return false
+  const gif = edit.gif && typeof edit.gif === 'object' ? edit.gif : null
+  if (gif && (Number(gif.edge) !== 1280 || Number(gif.fps) !== 15)) return false
+  const style = edit.style && typeof edit.style === 'object' ? edit.style : null
+  if (style) {
+    if (style.enabled === true) return false
+    if (style.background !== undefined && String(style.background).toLowerCase() !== '#0f1115') return false
+    if (style.padding !== undefined && Number(style.padding) !== 0.08) return false
+    if (style.radius !== undefined && Number(style.radius) !== 12) return false
+    if (style.shadow !== undefined && style.shadow !== true) return false
+    if (style.ripples === true) return false
+  }
+  return true
+}
+
 function createRecordDomain(deps) {
   const {
     app,
@@ -1489,6 +1513,7 @@ function createRecordDomain(deps) {
     if (nativeEditorOpen(id)) return true
     if (typeof canOpenNativeEditor !== 'function' || canOpenNativeEditor() !== true) return false
     if (typeof openNativeEditor !== 'function') return false
+    if (!nativeEditorEditCompatible(project?.edit)) return false
     let opened = false
     try {
       opened = openNativeEditor(initPayload, {
@@ -3425,6 +3450,30 @@ function createRecordDomain(deps) {
     return { ok: true, ...init }
   }
 
+  // Native -> WebView hand-off: the native editor's "Open in web editor" action continues
+  // editing the same project in the full WebView editor. Drop the native lease first (so the
+  // exiting process cannot release the session underneath the new window), then open the
+  // WebView editor for the same project instead of leaving two editors on one lease.
+  async function bridgeEditorOpenWebView(payload = {}) {
+    const id = text(payload.projectId)
+    if (!id) return { ok: false, code: 'not-found' }
+    if (!nativeEditorOpen(id)) return { ok: false, code: 'not-native' }
+    let project = await getProject(id)
+    if (!project) return { ok: false, code: 'not-found' }
+    if (project.state === 'capturing') return { ok: false, code: 'project-busy' }
+    if (project.state !== 'ready' && project.state !== 'recoverable') return { ok: false, code: 'not-editable' }
+    if (project.state === 'recoverable') project = (await attemptProjectRecovery(project)) || project
+    const initPayload = await editorInitPayload(project).catch((error) => {
+      log('Recording editor WebView handoff failed:', id, error?.message || error)
+      return null
+    })
+    if (!initPayload) return { ok: false, code: 'source-unavailable' }
+    if (!nativeEditorProjects.delete(id)) return { ok: false, code: 'not-native' }
+    try { if (typeof closeNativeEditor === 'function') closeNativeEditor(id) } catch {}
+    await ensureProjectSession(project).catch((error) => log('Recording project attach failed:', id, error?.message || error))
+    return createEditorWindow(project, initPayload)
+  }
+
   // Status lookup for a native-editor export: owner-scoped to the bridge owner id.
   async function bridgeEditorExportStatus(payload = {}) {
     const exportService = requireExportService()
@@ -4253,6 +4302,7 @@ function createRecordDomain(deps) {
       editorExportStatusFromBridge: async (_event, payload = {}) => bridgeEditorExportStatus(payload),
       editorReloadFromBridge: async (_event, payload = {}) => bridgeEditorReload(payload),
       editorThumbnailFromBridge: async (_event, payload = {}) => bridgeEditorThumbnail(payload),
+      editorOpenWebViewFromBridge: async (_event, payload = {}) => bridgeEditorOpenWebView(payload),
       editorExport: async (event, payload = {}) => {
         assertManagedDataWritable()
         const win = requireEditorSender(event)
@@ -4679,6 +4729,8 @@ function createRecordDomain(deps) {
 module.exports = {
   createRecordDomain,
   createRecordingProjectRef,
+  // Capability gate for the native record editor: true only for an untouched default edit.
+  nativeEditorEditCompatible,
   // B08 pure payload validation + budget forwarding (frame pin), shared with
   // test/recording-pin-frame.test.js.
   sanitizeRecordFramePin,

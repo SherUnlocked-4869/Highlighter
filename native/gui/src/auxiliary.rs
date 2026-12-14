@@ -328,8 +328,9 @@ struct AuxApp {
     record_editor_reload_pending: Option<u64>,
     record_editor_preview: Option<egui::TextureHandle>,
     record_editor_thumbnail_pending: Option<u64>,
-    record_editor_thumbnail_requested: bool,
-    record_editor_thumbnail_time_ms: u64,
+    record_editor_thumbnail_time_ms: Option<u64>,
+    record_editor_thumbnail_last_at_s: Option<f64>,
+    record_editor_open_webview_pending: Option<u64>,
     capture_toolbar_state: CaptureToolbarState,
     capture_toolbar_poll_pending: Option<u64>,
     capture_toolbar_pending_tool: Option<(CaptureTool, Instant)>,
@@ -536,8 +537,9 @@ impl AuxApp {
             record_editor_reload_pending: None,
             record_editor_preview: None,
             record_editor_thumbnail_pending: None,
-            record_editor_thumbnail_requested: false,
-            record_editor_thumbnail_time_ms: 0,
+            record_editor_thumbnail_time_ms: None,
+            record_editor_thumbnail_last_at_s: None,
+            record_editor_open_webview_pending: None,
             capture_toolbar_state,
             capture_toolbar_poll_pending: None,
             capture_toolbar_pending_tool: None,
@@ -1050,9 +1052,9 @@ impl eframe::App for AuxApp {
                                 self.record_editor_state = RecordEditorState::new(&next);
                                 self.record_editor_payload = next;
                                 self.record_editor_preview = None;
-                                self.record_editor_thumbnail_requested = false;
                                 self.record_editor_thumbnail_pending = None;
-                                self.record_editor_thumbnail_time_ms = 0;
+                                self.record_editor_thumbnail_time_ms = None;
+                                self.record_editor_thumbnail_last_at_s = None;
                             }
                         }
                     }
@@ -1061,54 +1063,90 @@ impl eframe::App for AuxApp {
                     ctx.request_repaint_after(Duration::from_millis(80));
                 }
             }
-            if self.record_editor_thumbnail_requested
-                && self.record_editor_thumbnail_time_ms != self.record_editor_state.trim_start_ms
-                && !self.record_editor_state.is_dragging()
-            {
-                self.record_editor_thumbnail_requested = false;
-            }
-            if !self.record_editor_thumbnail_requested
-                && self.bridge.online()
-                && !self.record_editor_state.is_dragging()
-            {
-                if let Some(id) = self.record_editor_thumbnail_pending {
-                    if let Some(reply) = self.bridge.take(id) {
-                        self.record_editor_thumbnail_pending = None;
-                        self.record_editor_thumbnail_requested = true;
-                        if let Reply::Ok(value) = reply {
-                            if let Some(encoded) =
-                                value.get("imageBase64").and_then(serde_json::Value::as_str)
-                            {
-                                if let Some(bytes) = aux_record_editor::decode_base64(encoded) {
-                                    if let Ok(image) = image::load_from_memory(&bytes) {
-                                        let rgba = image.to_rgba8();
-                                        let color = egui::ColorImage::from_rgba_unmultiplied(
-                                            [rgba.width() as usize, rgba.height() as usize],
-                                            rgba.as_raw(),
-                                        );
-                                        self.record_editor_preview = Some(ctx.load_texture(
-                                            "record-editor-preview",
-                                            color,
-                                            egui::TextureOptions::LINEAR,
-                                        ));
-                                    }
+            // The still preview follows the playhead cursor (one request in flight at a time).
+            // During playback a fresh frame is requested at most every 100 ms; trim drags
+            // suppress new requests until the drag ends.
+            if let Some(id) = self.record_editor_thumbnail_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.record_editor_thumbnail_pending = None;
+                    if let Reply::Ok(value) = reply {
+                        if let Some(encoded) =
+                            value.get("imageBase64").and_then(serde_json::Value::as_str)
+                        {
+                            if let Some(bytes) = aux_record_editor::decode_base64(encoded) {
+                                if let Ok(image) = image::load_from_memory(&bytes) {
+                                    let rgba = image.to_rgba8();
+                                    let color = egui::ColorImage::from_rgba_unmultiplied(
+                                        [rgba.width() as usize, rgba.height() as usize],
+                                        rgba.as_raw(),
+                                    );
+                                    self.record_editor_preview = Some(ctx.load_texture(
+                                        "record-editor-preview",
+                                        color,
+                                        egui::TextureOptions::LINEAR,
+                                    ));
                                 }
                             }
                         }
-                        ctx.request_repaint();
-                    } else {
-                        ctx.request_repaint_after(Duration::from_millis(80));
                     }
+                    ctx.request_repaint();
                 } else {
-                    self.record_editor_thumbnail_time_ms = self.record_editor_state.trim_start_ms;
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+            }
+            let preview_due = match self.record_editor_thumbnail_last_at_s {
+                Some(last) if self.record_editor_state.playing => {
+                    ctx.input(|input| input.time) - last >= 0.1
+                }
+                _ => true,
+            };
+            if self.record_editor_thumbnail_pending.is_none()
+                && self.bridge.online()
+                && !self.record_editor_state.is_dragging()
+                && preview_due
+            {
+                let target = self
+                    .record_editor_state
+                    .preview_time_ms(&self.record_editor_payload);
+                if self.record_editor_thumbnail_time_ms != Some(target) {
+                    self.record_editor_thumbnail_time_ms = Some(target);
+                    self.record_editor_thumbnail_last_at_s = Some(ctx.input(|input| input.time));
                     let id = self.bridge.call(
                         "record.editor-thumbnail",
                         serde_json::json!({
                             "projectId": self.record_editor_payload.project_id,
-                            "timeMs": self.record_editor_thumbnail_time_ms
+                            "timeMs": target
                         }),
                     );
                     self.record_editor_thumbnail_pending = Some(id);
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+            }
+            if let Some(id) = self.record_editor_open_webview_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.record_editor_open_webview_pending = None;
+                    let failure = match reply {
+                        Reply::Err(message) => Some(message),
+                        Reply::Ok(value) => {
+                            if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+                                Some(
+                                    value
+                                        .get("code")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("open-webview-failed")
+                                        .to_owned(),
+                                )
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    if let Some(message) = failure {
+                        self.record_editor_state.webview_error = message;
+                    }
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(80));
                 }
             }
             if matches!(
@@ -1848,6 +1886,13 @@ impl eframe::App for AuxApp {
                                     serde_json::json!({ "projectId": payload.project_id.as_str() }),
                                 );
                                 self.record_editor_reload_pending = Some(id);
+                            }
+                            RecordEditorAction::OpenWebView => {
+                                let id = self.bridge.call(
+                                    "record.editor-open-webview",
+                                    serde_json::json!({ "projectId": payload.project_id.as_str() }),
+                                );
+                                self.record_editor_open_webview_pending = Some(id);
                             }
                         }
                     });

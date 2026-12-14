@@ -7,8 +7,8 @@ use egui::Color32;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_record_editor::{
-    render, ExportFormat, ExportQuality, ExportResolution, ExportStatus, RecordEditorAction,
-    RecordEditorCtx, RecordEditorPayload, RecordEditorState,
+    frame_step_ms, render, ExportFormat, ExportQuality, ExportResolution, ExportStatus,
+    RecordEditorAction, RecordEditorCtx, RecordEditorPayload, RecordEditorState,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::theme::{Mode, Theme};
@@ -97,6 +97,21 @@ fn build_harness(
         })
         .wgpu()
         .build_eframe(move |cc| EditorWindow::new(payload, state, mode, lang, cc))
+}
+
+/// Same window, but with a 10 ms frame clock so egui playback timing is deterministic
+/// and the 16 ms repaint request stays a delayed (not immediate) repaint.
+fn build_playback_harness(
+    payload: RecordEditorPayload,
+    state: RecordEditorState,
+) -> Harness<'static, EditorWindow> {
+    Harness::builder()
+        .with_size(egui::vec2(WIDTH as f32, HEIGHT as f32))
+        .with_pixels_per_point(1.0)
+        .with_theme(egui::Theme::Light)
+        .with_step_dt(0.01)
+        .wgpu()
+        .build_eframe(move |cc| EditorWindow::new(payload, state, Mode::Light, Language::ZhCn, cc))
 }
 
 fn save_screenshot(image: &image::RgbaImage, name: &str) {
@@ -339,4 +354,180 @@ fn trim_state_starts_idle_and_reports_drag_flag() {
     let state = RecordEditorState::new(&p);
     assert!(!state.is_dragging());
     assert_eq!(state.trim_start_ms, 0);
+}
+
+#[test]
+fn frame_stepping_moves_the_playhead_by_the_payload_frame_rate() {
+    let p = payload();
+    assert_eq!(frame_step_ms(&p), 33);
+    let mut fast = payload();
+    fast.frame_rate = 60;
+    assert_eq!(frame_step_ms(&fast), 17);
+    let mut unknown = payload();
+    unknown.frame_rate = 0;
+    assert_eq!(frame_step_ms(&unknown), 33, "30 fps fallback");
+
+    let state = RecordEditorState::new(&p);
+    let mut harness = build_harness(p.clone(), state, Mode::Light, Language::ZhCn);
+    harness.get_by_label("下一帧").click();
+    harness.run();
+    assert_eq!(harness.state().state.cursor_ms, 33);
+    harness.get_by_label("下一帧").click();
+    harness.run();
+    assert_eq!(harness.state().state.cursor_ms, 66);
+    harness.get_by_label("上一帧").click();
+    harness.run();
+    assert_eq!(harness.state().state.cursor_ms, 33);
+    assert_eq!(harness.state().state.trim_start_ms, 0);
+    assert_eq!(harness.state().state.trim_end_ms, 15_000);
+
+    // The cursor is independent of trim_start: stepping never moves the selection.
+    let mut state = RecordEditorState::new(&p);
+    state.trim_start_ms = 5000;
+    state.trim_end_ms = 8000;
+    state.cursor_ms = 4990;
+    state.step_frame(&p, true);
+    assert_eq!(state.cursor_ms, 5023);
+    assert_eq!((state.trim_start_ms, state.trim_end_ms), (5000, 8000));
+    state.step_frame(&p, false);
+    assert_eq!(state.cursor_ms, 4990);
+
+    state.cursor_ms = 0;
+    state.step_frame(&p, false);
+    assert_eq!(state.cursor_ms, 0, "stepping back at zero stays at zero");
+    state.cursor_ms = 15_000;
+    state.step_frame(&p, true);
+    assert_eq!(
+        state.cursor_ms, 15_000,
+        "stepping forward stops at the duration"
+    );
+}
+
+#[test]
+fn preview_time_follows_the_cursor_and_clamps_to_the_last_frame() {
+    let p = payload();
+    let mut state = RecordEditorState::new(&p);
+    assert_eq!(state.preview_time_ms(&p), 0);
+    state.cursor_ms = 4321;
+    state.trim_start_ms = 7000;
+    assert_eq!(
+        state.preview_time_ms(&p),
+        4321,
+        "the preview is driven by the cursor, not by trim_start"
+    );
+    state.cursor_ms = 15_000;
+    assert_eq!(state.preview_time_ms(&p), 14_999);
+    state.cursor_ms = 999_999;
+    assert_eq!(state.preview_time_ms(&p), 14_999);
+
+    state.seek_to(&p, 1234);
+    assert_eq!(state.cursor_ms, 1234);
+    state.seek_to(&p, 99_999);
+    assert_eq!(state.cursor_ms, 15_000);
+}
+
+#[test]
+fn playback_advances_the_cursor_inside_the_trim_range_and_stops_at_its_end() {
+    let p = payload();
+    let mut state = RecordEditorState::new(&p);
+    state.trim_start_ms = 1000;
+    state.trim_end_ms = 2000;
+    state.cursor_ms = 1500;
+    assert_eq!(state.preview_time_ms(&p), 1500);
+
+    state.toggle_playback(&p, 10.0);
+    assert!(state.playing);
+    assert!(!state.advance_playback(250.0, &p));
+    assert_eq!(state.cursor_ms, 1750);
+    assert_eq!(
+        state.preview_time_ms(&p),
+        1750,
+        "preview follows the cursor during playback"
+    );
+    assert!(state.advance_playback(250.0, &p));
+    assert_eq!(state.cursor_ms, 2000);
+    assert!(!state.playing, "playback stops when it reaches trim_end");
+
+    state.toggle_playback(&p, 20.0);
+    assert!(state.playing);
+    assert_eq!(
+        state.cursor_ms, 1000,
+        "play restarts at trim_start from the end"
+    );
+    state.step_frame(&p, true);
+    assert!(!state.playing, "stepping stops playback");
+    assert_eq!(state.cursor_ms, 1033);
+    state.toggle_playback(&p, 30.0);
+    state.toggle_playback(&p, 30.0);
+    assert!(!state.playing, "a second toggle pauses");
+}
+
+#[test]
+fn play_button_advances_with_the_egui_clock_and_pause_stops_it() {
+    let p = payload();
+    let mut state = RecordEditorState::new(&p);
+    state.trim_start_ms = 1000;
+    state.trim_end_ms = 1200;
+    state.cursor_ms = 1000;
+    let mut harness = build_playback_harness(p.clone(), state);
+    harness.get_by_label("播放").click();
+    // One `step` consumes the queued pointer events; `run` would keep stepping while
+    // the playback repaint request is pending.
+    harness.step();
+    assert!(harness.state().state.playing);
+    assert_eq!(harness.state().state.cursor_ms, 1000);
+
+    harness.step();
+    assert_eq!(harness.state().state.cursor_ms, 1010);
+    harness.step();
+    assert_eq!(harness.state().state.cursor_ms, 1020);
+    assert!(harness.state().state.playing);
+
+    harness.get_by_label("暂停").click();
+    harness.step();
+    assert!(!harness.state().state.playing);
+    let paused = harness.state().state.cursor_ms;
+    harness.step();
+    assert_eq!(harness.state().state.cursor_ms, paused);
+
+    harness.get_by_label("播放").click();
+    harness.step();
+    assert!(harness.state().state.playing);
+    for _ in 0..30 {
+        harness.step();
+    }
+    assert!(!harness.state().state.playing);
+    assert_eq!(harness.state().state.cursor_ms, 1200);
+}
+
+#[test]
+fn the_web_editor_button_emits_the_open_webview_action() {
+    for (lang, label) in [
+        (Language::ZhCn, "在网页编辑器中打开"),
+        (Language::EnUs, "Open in web editor"),
+    ] {
+        let p = payload();
+        let state = RecordEditorState::new(&p);
+        let mut harness = build_harness(p, state, Mode::Light, lang);
+        harness.get_by_label(label).click();
+        harness.run();
+        assert!(harness
+            .state()
+            .actions
+            .contains(&RecordEditorAction::OpenWebView));
+    }
+}
+
+#[test]
+fn webview_handoff_error_is_rendered_in_the_editor() {
+    let p = payload();
+    let mut state = RecordEditorState::new(&p);
+    state.webview_error = "not-native".to_owned();
+    let harness = build_harness(p, state, Mode::Light, Language::ZhCn);
+    assert!(
+        harness
+            .get_all_by_label("无法打开网页编辑器 not-native")
+            .count()
+            >= 1
+    );
 }
