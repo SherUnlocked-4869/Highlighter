@@ -347,3 +347,14 @@ delta so no pointer movement is lost.
   `state.set_opacity(clamped)` and emitting the existing `PinAction::SetOpacity(value)`.
 - ktest: the context-menu test now also opens the menu, clicks 更透明 (-10%) and asserts
   SetOpacity(0.9); `aux_pin` 24 passed; clippy ok. Docs/handoff updated.
+## Long-capture controller renderer seed (2026-12-14 late 16)
+
+- New `native/gui/src/aux_long_capture_controller.rs` + tests (4 kittest): payload parse
+  (displayBounds/selectionBounds/scaleFactor), `LongCaptureStatus` (Preparing/Ready/Capturing/Paused),
+  `StitchAxis`, state (width/height/strips/confidence/hasContent/selectionEditing/trimStart/trimEnd),
+  preview placeholder, status + metrics line, direction buttons, selection adjust toggle, trim
+  DragValues, start/pause toggle and pin/save/fast-save/copy/close actions (copy requires content).
+- screenshots: `docs/gui-rewrite/screenshots/long-capture-controller-light.png` / `-dark.png` (420×570).
+- tests: `cargo test --test aux_long_capture_controller` → 4 passed; fmt/clippy ok.
+- not wired: no `--window long-capture-controller` host branch, bridge commands or product entry;
+  the frame capture / matcher / stitching stays in the WebView controller.

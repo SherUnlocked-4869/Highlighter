@@ -11,6 +11,7 @@ pub mod aux_capture_toolbar;
 pub mod aux_document;
 pub mod aux_image_split;
 pub mod aux_long_capture;
+pub mod aux_long_capture_controller;
 pub mod aux_paragraph;
 pub mod aux_pin;
 pub mod aux_recognition;
