@@ -178,3 +178,16 @@ test('dismiss ("more") hands the bar back to the WebView window for the rest of 
   assert.equal(control._shown, shown)
   assert.deepEqual(await controller.controlAction(null, { action: 'dismiss' }), { ok: false, code: 'not-native' })
 })
+
+test('error text and save progress travel into controlState for the native bar', async () => {
+  const harness = createHarness()
+  const { controller, event } = await activeTake(harness)
+  controller.state(event, { status: 'recording', elapsedMs: 10, microphoneMuted: false, stateVersion: 1, error: 'boom', saveProgress: '50%' })
+  let state = controller.controlState()
+  assert.equal(state.error, 'boom')
+  assert.equal(state.saveProgress, '50%')
+  controller.state(event, { status: 'recording', elapsedMs: 20, microphoneMuted: false, stateVersion: 2, error: '', saveProgress: '' })
+  state = controller.controlState()
+  assert.equal(state.error, '')
+  assert.equal(state.saveProgress, '')
+})

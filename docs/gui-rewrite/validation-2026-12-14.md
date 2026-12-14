@@ -255,3 +255,15 @@ delta so no pointer movement is lost.
   dir was used.)
 - `npm test` (four traps) → **3892 passed / 0 failed**.
 - `npm run check`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` → ok.
+## Record control bar parity: error text and save progress (2026-12-14 late 8)
+
+- `record/record.js`: `reportState` now carries `error` (errorElement text, 300 chars) and
+  `saveProgress` (200 chars); `reportError` calls `reportState()` so an error raised while
+  recording reaches the native bar (previously only the hidden WebView showed it).
+- `main/domains/record/index.js`: `DEFAULT_STATE` and `normalizeRecordState` keep the two fields
+  (missing fields keep the previous text).
+- `aux_record_control.rs`: `RecordControlState` parses `error` / `saveProgress`; the top row shows
+  the error text (danger colour) or the save-progress line when present.
+- tests: `aux_record_control` 9 passed (adds error/save-progress kittest); takeover 6 tests (adds
+  the controlState round-trip of the two fields); clippy + `npm run check` ok; screenshots refreshed.
+- remaining WebView-only parity: countdown, audio preflight.

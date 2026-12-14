@@ -457,6 +457,9 @@ function reportError(error) {
   errorElement.textContent = message
   statusLabel.textContent = message
   statusLabel.title = message
+  // Push the error text with the authoritative state so the native control bar
+  // (which hides this window while recording) can show it too.
+  reportState()
 }
 
 function clearFeedback() {
@@ -490,6 +493,8 @@ function reportState(extra = null) {
     elapsedMs: Math.round(elapsedTime()),
     microphoneMuted,
     stateVersion,
+    error: (errorElement.textContent || '').slice(0, 300),
+    saveProgress: (saveProgressElement.textContent || '').slice(0, 200),
     ...(keystrokes ? { keystrokes } : {})
   })
 }

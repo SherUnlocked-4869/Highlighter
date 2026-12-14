@@ -23,7 +23,7 @@ const { createRecordingSalvage, salvageAssetName } = require('../../services/rec
 
 const RECORD_MODES = Object.freeze(['display', 'region', 'window'])
 const DEFAULT_RECORD_MODE = 'display'
-const DEFAULT_STATE = Object.freeze({ status: 'preparing', elapsedMs: 0, microphoneMuted: false, stateVersion: 0 })
+const DEFAULT_STATE = Object.freeze({ status: 'preparing', elapsedMs: 0, microphoneMuted: false, stateVersion: 0, error: '', saveProgress: '' })
 const ACTIVE_STATUSES = Object.freeze(['preparing', 'countdown', 'recording', 'paused', 'finalizing'])
 const TEXT_LIMIT = 128
 const MICROPHONE_DEVICE_ID_LIMIT = 256
@@ -1485,7 +1485,11 @@ function createRecordDomain(deps) {
       status,
       elapsedMs: Math.max(0, Math.round(finiteOr(state.elapsedMs, previous.elapsedMs))),
       microphoneMuted: state.microphoneMuted === true,
-      stateVersion: Math.max(0, Math.round(finiteOr(state.stateVersion, previous.stateVersion)))
+      stateVersion: Math.max(0, Math.round(finiteOr(state.stateVersion, previous.stateVersion))),
+      // Error / save-progress text for the native control bar (kept short; the bar
+      // truncates them). Missing fields keep the previous text like the other fields.
+      error: typeof state.error === 'string' ? state.error.slice(0, 300) : (previous.error || ''),
+      saveProgress: typeof state.saveProgress === 'string' ? state.saveProgress.slice(0, 200) : (previous.saveProgress || '')
     }
   }
 

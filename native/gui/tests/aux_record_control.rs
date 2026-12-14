@@ -102,6 +102,7 @@ fn recording() -> RecordControlState {
         elapsed_ms: 65_000,
         microphone_muted: false,
         state_version: 4,
+        ..RecordControlState::default()
     }
 }
 
@@ -214,6 +215,7 @@ fn preparing_and_finalizing_states_do_not_issue_finish() {
             elapsed_ms: 0,
             microphone_muted: false,
             state_version: 1,
+            ..RecordControlState::default()
         };
         let mut harness = build_harness(payload(), state, Mode::Light, Language::ZhCn);
         harness.get_by_label("完成").click();
@@ -326,4 +328,30 @@ fn the_bar_shows_the_capture_mode_and_the_system_audio_badge() {
         RecordControlPayload::parse(&serde_json::json!({ "systemAudio": true, "mode": "window" }));
     assert!(parsed.system_audio);
     assert_eq!(parsed.mode, "window");
+}
+
+#[test]
+fn error_text_and_save_progress_show_in_the_bar() {
+    let state = RecordControlState {
+        error: "保存失败".to_owned(),
+        ..recording()
+    };
+    let mut harness = build_harness(payload(), state, Mode::Light, Language::ZhCn);
+    harness.run();
+    assert!(harness.get_all_by_label("保存失败").count() >= 1);
+
+    let state = RecordControlState {
+        save_progress: "正在生成 MP4".to_owned(),
+        ..recording()
+    };
+    let mut harness = build_harness(payload(), state, Mode::Light, Language::ZhCn);
+    harness.run();
+    assert!(harness.get_all_by_label("正在生成 MP4").count() >= 1);
+
+    let parsed = RecordControlState::parse(&serde_json::json!({
+        "error": "boom",
+        "saveProgress": "50%"
+    }));
+    assert_eq!(parsed.error, "boom");
+    assert_eq!(parsed.save_progress, "50%");
 }

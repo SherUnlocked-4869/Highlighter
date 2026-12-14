@@ -142,6 +142,10 @@ pub struct RecordControlState {
     pub elapsed_ms: u64,
     pub microphone_muted: bool,
     pub state_version: u64,
+    /// Error text shown by the WebView bar (empty when fine).
+    pub error: String,
+    /// Progress line shown while sealing/finalizing (empty otherwise).
+    pub save_progress: String,
 }
 
 impl Default for RecordControlState {
@@ -151,6 +155,8 @@ impl Default for RecordControlState {
             elapsed_ms: 0,
             microphone_muted: false,
             state_version: 0,
+            error: String::new(),
+            save_progress: String::new(),
         }
     }
 }
@@ -175,6 +181,16 @@ impl RecordControlState {
                 .get("stateVersion")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0),
+            error: json
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            save_progress: json
+                .get("saveProgress")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
         }
     }
 
@@ -305,7 +321,25 @@ pub fn render(
             ));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if !payload.title.is_empty() {
+            if !state.error.is_empty() {
+                ui.add(
+                    Label::new(
+                        RichText::new(state.error.as_str())
+                            .size(11.0)
+                            .color(palette.danger),
+                    )
+                    .truncate(),
+                );
+            } else if !state.save_progress.is_empty() {
+                ui.add(
+                    Label::new(
+                        RichText::new(state.save_progress.as_str())
+                            .size(11.0)
+                            .color(palette.muted),
+                    )
+                    .truncate(),
+                );
+            } else if !payload.title.is_empty() {
                 ui.add(
                     Label::new(
                         RichText::new(payload.title.as_str())
