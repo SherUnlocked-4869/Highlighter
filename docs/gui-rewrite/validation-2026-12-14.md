@@ -358,3 +358,13 @@ delta so no pointer movement is lost.
 - tests: `cargo test --test aux_long_capture_controller` → 4 passed; fmt/clippy ok.
 - not wired: no `--window long-capture-controller` host branch, bridge commands or product entry;
   the frame capture / matcher / stitching stays in the WebView controller.
+## Long-capture controller host branch (2026-12-14 late 17)
+
+- `auxiliary.rs`: new `long-capture-controller` window kind (420×570), payload →
+  `LongCaptureControllerPayload`, renders the controller seed with `LongCaptureControllerState::default`,
+  maps actions to `long-capture.controller-action` bridge calls (toggle / set-axis / adjust-selection
+  / trim / pin / save / fast-save / copy / close; not implemented in main yet), Close also closes the
+  window.
+- smoke: `--window long-capture-controller --payload .tmp-test/long-controller-smoke.json --demo
+  --smoke` → exit 0; fmt/clippy ok.
+- still WebView product entry: the long-capture domain keeps creating the WebView controller.

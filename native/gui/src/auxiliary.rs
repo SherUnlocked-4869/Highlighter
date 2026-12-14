@@ -25,6 +25,10 @@ use crate::aux_long_capture::{
     self, LongCaptureOverlayAction, LongCaptureOverlayCtx, LongCaptureOverlayPayload,
     LongCaptureOverlayState,
 };
+use crate::aux_long_capture_controller::{
+    self, LongCaptureControllerAction, LongCaptureControllerCtx, LongCaptureControllerPayload,
+    LongCaptureControllerState,
+};
 use crate::aux_paragraph::{self, ParagraphAction, ParagraphCtx, ParagraphPayload, ParagraphState};
 use crate::aux_pin::{self, PinAction, PinCtx, PinPayload, PinState};
 use crate::aux_recognition::{
@@ -115,6 +119,12 @@ pub fn run(options: Options) -> eframe::Result<()> {
             [1260.0, 150.0],
             "Highlighter",
             "highlighter-capture-toolbar",
+        ),
+        "long-capture-controller" => (
+            [420.0, 570.0],
+            [420.0, 570.0],
+            "Highlighter 长截图",
+            "highlighter-long-capture-controller",
         ),
         "long-capture-overlay" => {
             let width = long_overlay_payload.display_bounds.width.max(80.0);
@@ -280,6 +290,8 @@ struct AuxApp {
     record_editor_payload: RecordEditorPayload,
     record_editor_state: RecordEditorState,
     capture_toolbar_state: CaptureToolbarState,
+    long_controller_payload: LongCaptureControllerPayload,
+    long_controller_state: LongCaptureControllerState,
     action_payload: ActionPayload,
     action_state: ActionState,
     action_cursor: u64,
@@ -406,6 +418,13 @@ impl AuxApp {
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
             .map(|value| CaptureToolbarState::parse(&value))
             .unwrap_or_default();
+        let long_controller_payload = options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| LongCaptureControllerPayload::from_json_text(&text).ok())
+            .unwrap_or_default();
+        let long_controller_state = LongCaptureControllerState::default();
         let action_payload = options
             .payload
             .as_deref()
@@ -466,6 +485,8 @@ impl AuxApp {
             record_editor_payload,
             record_editor_state,
             capture_toolbar_state,
+            long_controller_payload,
+            long_controller_state,
             action_payload,
             action_state,
             action_cursor,
@@ -1383,6 +1404,64 @@ impl eframe::App for AuxApp {
                             }
                             ParagraphAction::Restore { id } => {
                                 call("restore", &id, serde_json::Value::Null)
+                            }
+                        }
+                    });
+            }
+            "long-capture-controller" => {
+                let payload = self.long_controller_payload.clone();
+                let controller_ctx = LongCaptureControllerCtx {
+                    palette: &palette,
+                    lang: self.lang,
+                };
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(palette.bg))
+                    .show(ctx, |ui| {
+                        match aux_long_capture_controller::render(
+                            ui,
+                            &payload,
+                            &mut self.long_controller_state,
+                            &controller_ctx,
+                        ) {
+                            LongCaptureControllerAction::None => {}
+                            action => {
+                                let json = match &action {
+                                    LongCaptureControllerAction::Close => {
+                                        serde_json::json!({ "action": "close" })
+                                    }
+                                    LongCaptureControllerAction::ToggleCapture => {
+                                        serde_json::json!({ "action": "toggle" })
+                                    }
+                                    LongCaptureControllerAction::SetAxis(axis) => {
+                                        serde_json::json!({ "action": "set-axis", "axis": axis.as_str() })
+                                    }
+                                    LongCaptureControllerAction::AdjustSelection => {
+                                        serde_json::json!({ "action": "adjust-selection" })
+                                    }
+                                    LongCaptureControllerAction::TrimChanged { start, end } => {
+                                        serde_json::json!({ "action": "trim", "start": start, "end": end })
+                                    }
+                                    LongCaptureControllerAction::Pin => {
+                                        serde_json::json!({ "action": "pin" })
+                                    }
+                                    LongCaptureControllerAction::Save => {
+                                        serde_json::json!({ "action": "save" })
+                                    }
+                                    LongCaptureControllerAction::FastSave => {
+                                        serde_json::json!({ "action": "fast-save" })
+                                    }
+                                    LongCaptureControllerAction::Copy => {
+                                        serde_json::json!({ "action": "copy" })
+                                    }
+                                    LongCaptureControllerAction::None => serde_json::Value::Null,
+                                };
+                                if json.is_null() {
+                                    return;
+                                }
+                                if action == LongCaptureControllerAction::Close {
+                                    close = true;
+                                }
+                                self.bridge.call("long-capture.controller-action", json);
                             }
                         }
                     });
