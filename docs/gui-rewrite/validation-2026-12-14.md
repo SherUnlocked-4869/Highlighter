@@ -247,3 +247,11 @@ delta so no pointer movement is lost.
 - tests: `aux_record_control` 8 passed (adds the mode/system-audio kittest); takeover test asserts
   the payload's `systemAudio`; screenshots refreshed; `npm run check` ok.
 - still WebView-only: error/save-progress text, countdown, audio preflight.
+## Full gates after the overlay/record-control work (2026-12-14, round 5)
+
+- `cargo test` (fresh `CARGO_TARGET_DIR=.tmp-test/cargo-target2`, `RUST_TEST_THREADS=1`) → **267 passed /
+  0 failed / 2 ignored**, 26 targets. (The previous `.tmp-test/cargo-target` could not relink
+  `page_function_settings.exe` after a WARP crash left a zombie process holding it; a fresh target
+  dir was used.)
+- `npm test` (four traps) → **3892 passed / 0 failed**.
+- `npm run check`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` → ok.

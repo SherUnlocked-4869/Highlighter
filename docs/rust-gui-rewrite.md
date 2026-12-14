@@ -185,7 +185,7 @@ npm run check
 最近一次本分支结果：
 
 ```text
-cargo test         256 passed / 2 ignored（43 lib + 213 集成；RUST_TEST_THREADS=1）
+cargo test         267 passed / 2 ignored（43 lib + 224 集成；RUST_TEST_THREADS=1）
 cargo clippy       ok
 cargo fmt --check  ok
 npm run build:gui  ok（HighlighterGui.exe 10,068,992 bytes）
@@ -193,13 +193,13 @@ native\gui\bin\HighlighterGui.exe --demo --smoke                exit 0
 native\gui\bin\HighlighterGui.exe --window clipboard --demo --smoke exit 0
 native\gui\bin\HighlighterGui.exe --window search --demo --smoke    exit 0
 native\gui\bin\HighlighterGui.exe --window pin --payload .tmp-test/pin-smoke-payload.json --demo --smoke  exit 0
-node --test gui-*  27 passed（gui-bridge + gui-commands + pin-native-session）
+node --test gui-*  28 passed（gui-bridge + gui-commands + pin-native-session）
 npm run verify:gui ok（bin 与 packaged 哈希一致；--require-signature 在无证书时按预期失败）
 electron-builder --win dir / nsis portable --x64  ok
   dist/Highlighter-Setup-5.2.1.exe      165,608,426 bytes
   dist/Highlighter-5.2.1-portable.exe   151,919,290 bytes
   resources/native/gui/HighlighterGui.exe 10,075,136 bytes；packaged --demo --smoke exit 0
-仓库 npm test      3882 passed / 0 failed
+仓库 npm test      3892 passed / 0 failed
 npm run check      ok
 真实数据 --smoke   exit 0；config/history/usage/clipboard size+mtime 不变
 ```
