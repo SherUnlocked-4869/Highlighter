@@ -1,0 +1,382 @@
+//! Native recording-editor window (`--window record-editor`), first slice.
+//!
+//! The editor's full timeline/export UI is still in the WebView `record/editor.html`.
+//! This module is the native renderer seed for it: project summary (duration /
+//! resolution / fps / audio), a trim range the user can drag and an Export action.
+//! It is deliberately payload-driven so the host can later feed the same
+//! `editorInitPayload` shape and poll a native editor state.
+
+use egui::{
+    Align, CornerRadius, FontFamily, FontId, Label, Layout, Rect, RichText, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, Vec2,
+};
+
+use crate::aux_record_control::format_elapsed;
+use crate::i18n::{t, Language};
+use crate::theme::{display_font, Palette};
+use crate::ui::widgets::{self, ButtonKind};
+
+/// Shortest selectable trim range in milliseconds.
+pub const MIN_TRIM_MS: u64 = 100;
+
+/// Static project summary as sent by the record domain's `editorInitPayload`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordEditorPayload {
+    pub project_id: String,
+    pub name: String,
+    /// `ready` or `recoverable`.
+    pub recovery: String,
+    pub duration_ms: u64,
+    pub width: u32,
+    pub height: u32,
+    pub frame_rate: u32,
+    pub audio_tracks: u32,
+    pub audio_codec: String,
+}
+
+impl RecordEditorPayload {
+    pub fn parse(json: &serde_json::Value) -> Self {
+        let number = |value: Option<&serde_json::Value>| -> u64 {
+            value.and_then(serde_json::Value::as_u64).unwrap_or(0)
+        };
+        let project = json.get("project");
+        let metadata = json.get("metadata");
+        let video = metadata.and_then(|value| value.get("video"));
+        let audio = metadata.and_then(|value| value.get("audio"));
+        let string = |value: Option<&serde_json::Value>| -> String {
+            value
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        Self {
+            project_id: string(project.and_then(|value| value.get("id"))),
+            name: string(project.and_then(|value| value.get("name"))),
+            recovery: string(json.get("recovery").and_then(|value| value.get("state"))),
+            duration_ms: number(metadata.and_then(|value| value.get("durationMs"))),
+            width: number(video.and_then(|value| value.get("width"))) as u32,
+            height: number(video.and_then(|value| value.get("height"))) as u32,
+            frame_rate: number(video.and_then(|value| value.get("frameRate"))) as u32,
+            audio_tracks: number(audio.and_then(|value| value.get("tracks"))) as u32,
+            audio_codec: string(audio.and_then(|value| value.get("codec"))),
+        }
+    }
+
+    pub fn from_json_text(text: &str) -> Result<Self, String> {
+        let json: serde_json::Value = serde_json::from_str(text)
+            .map_err(|error| format!("invalid record editor payload: {error}"))?;
+        if !json.is_object() {
+            return Err("record editor payload must be a JSON object".to_owned());
+        }
+        Ok(Self::parse(&json))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrimEdge {
+    Start,
+    End,
+}
+
+/// Per-window editor state: the trim selection the user is editing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordEditorState {
+    pub trim_start_ms: u64,
+    pub trim_end_ms: u64,
+    dragging: Option<TrimEdge>,
+    drag_pointer_x: f32,
+}
+
+impl RecordEditorState {
+    pub fn new(payload: &RecordEditorPayload) -> Self {
+        Self {
+            trim_start_ms: 0,
+            trim_end_ms: payload.duration_ms,
+            dragging: None,
+            drag_pointer_x: 0.0,
+        }
+    }
+
+    pub fn duration_ms(&self) -> u64 {
+        self.trim_end_ms.saturating_sub(self.trim_start_ms)
+    }
+
+    pub fn reset_range(&mut self, payload: &RecordEditorPayload) {
+        self.trim_start_ms = 0;
+        self.trim_end_ms = payload.duration_ms;
+    }
+}
+
+/// What the host should forward to the recording domain.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RecordEditorAction {
+    #[default]
+    None,
+    Close,
+    Export {
+        start_ms: u64,
+        end_ms: u64,
+    },
+}
+
+/// Borrowed host services needed by [`render`].
+pub struct RecordEditorCtx<'a> {
+    pub palette: &'a Palette,
+    pub lang: Language,
+}
+
+fn format_time(ms: u64) -> String {
+    format_elapsed(ms)
+}
+
+fn meta_line(payload: &RecordEditorPayload, lang: Language) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if payload.duration_ms > 0 {
+        parts.push(format!(
+            "{} {}",
+            t(lang, "recording.editor.final-size"),
+            format_time(payload.duration_ms)
+        ));
+    }
+    if payload.width > 0 && payload.height > 0 {
+        parts.push(format!("{}×{}", payload.width, payload.height));
+    }
+    if payload.frame_rate > 0 {
+        parts.push(format!("{} fps", payload.frame_rate));
+    }
+    if payload.audio_tracks > 0 {
+        let codec = if payload.audio_codec.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", payload.audio_codec)
+        };
+        parts.push(format!(
+            "{}×{}{}",
+            payload.audio_tracks,
+            t(lang, "record.volume.system"),
+            codec
+        ));
+    }
+    parts.join(" · ")
+}
+
+fn trim_from_x(x: f32, track: Rect, duration_ms: u64) -> u64 {
+    if track.width() <= 0.0 || duration_ms == 0 {
+        return 0;
+    }
+    let ratio = ((x - track.left()) / track.width()).clamp(0.0, 1.0);
+    (ratio as f64 * duration_ms as f64).round() as u64
+}
+
+/// Draw one frame of the native record editor seed.
+pub fn render(
+    ui: &mut Ui,
+    payload: &RecordEditorPayload,
+    state: &mut RecordEditorState,
+    ctx: &RecordEditorCtx<'_>,
+) -> RecordEditorAction {
+    let palette = ctx.palette;
+    let lang = ctx.lang;
+    let mut action = RecordEditorAction::None;
+    let viewport = ui.max_rect();
+    ui.painter()
+        .rect_filled(viewport, CornerRadius::same(0), palette.bg);
+    let margin = 18.0;
+    let mut body = ui.new_child(
+        UiBuilder::new()
+            .max_rect(viewport.shrink(margin))
+            .layout(Layout::top_down(Align::Min)),
+    );
+    body.spacing_mut().item_spacing = Vec2::new(8.0, 12.0);
+
+    body.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.add(
+            Label::new(
+                RichText::new(t(lang, "recording.editor.title"))
+                    .font(display_font(19.0))
+                    .color(palette.ink),
+            )
+            .truncate(),
+        );
+        let title = if payload.name.is_empty() {
+            payload.project_id.as_str()
+        } else {
+            payload.name.as_str()
+        };
+        if !title.is_empty() {
+            ui.add(Label::new(RichText::new(title).size(13.0).color(palette.muted)).truncate());
+        }
+        if payload.recovery == "recoverable" {
+            ui.add(
+                Label::new(
+                    RichText::new(t(lang, "recording.editor.save.conflict"))
+                        .size(11.0)
+                        .color(palette.warn),
+                )
+                .truncate(),
+            );
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::button(
+                ui,
+                palette,
+                t(lang, "recording.editor.window-close"),
+                ButtonKind::Subtle,
+            )
+            .clicked()
+            {
+                action = RecordEditorAction::Close;
+            }
+        });
+    });
+
+    let meta = meta_line(payload, lang);
+    if !meta.is_empty() {
+        body.add(Label::new(
+            RichText::new(meta).size(12.0).color(palette.muted),
+        ));
+    }
+
+    // Stage placeholder: video playback stays in the WebView editor for now.
+    let stage_height = (body.available_height() - 210.0).max(140.0);
+    let (stage_rect, _) = body.allocate_exact_size(
+        Vec2::new(body.available_width(), stage_height),
+        Sense::hover(),
+    );
+    body.painter().rect(
+        stage_rect,
+        CornerRadius::same(palette.radius_lg),
+        palette.surface,
+        Stroke::new(1.0_f32, palette.line_2),
+        StrokeKind::Inside,
+    );
+    let stage_center = stage_rect.center();
+    body.painter().text(
+        stage_center,
+        egui::Align2::CENTER_CENTER,
+        format!(
+            "{} · {}",
+            format_time(state.trim_start_ms),
+            format_time(state.trim_end_ms)
+        ),
+        FontId::new(18.0, FontFamily::Monospace),
+        palette.ink,
+    );
+
+    let duration = payload.duration_ms.max(1);
+    let track_height = 34.0;
+    let (track, track_response) = body.allocate_exact_size(
+        Vec2::new(body.available_width(), track_height),
+        Sense::click_and_drag(),
+    );
+    body.painter().rect(
+        track,
+        CornerRadius::same(palette.radius_sm),
+        palette.surface_3,
+        Stroke::new(1.0_f32, palette.line_2),
+        StrokeKind::Inside,
+    );
+    let start_x = track.left() + track.width() * (state.trim_start_ms as f32 / duration as f32);
+    let end_x = track.left() + track.width() * (state.trim_end_ms as f32 / duration as f32);
+    let selection = Rect::from_min_max(
+        egui::pos2(start_x, track.top()),
+        egui::pos2(end_x.max(start_x + 2.0), track.bottom()),
+    );
+    body.painter()
+        .rect_filled(selection, CornerRadius::same(2), palette.primary_soft);
+    for (x, color) in [(start_x, palette.primary), (end_x, palette.primary)] {
+        let handle = Rect::from_center_size(
+            egui::pos2(x, track.center().y),
+            Vec2::new(4.0, track_height),
+        );
+        body.painter()
+            .rect_filled(handle, CornerRadius::same(2), color);
+    }
+
+    if track_response.drag_started() {
+        let press = body
+            .ctx()
+            .input(|input| input.pointer.press_origin())
+            .or(track_response.interact_pointer_pos());
+        if let Some(origin) = press {
+            let d_start = (origin.x - start_x).abs();
+            let d_end = (origin.x - end_x).abs();
+            state.dragging = if d_start <= 12.0 && d_start <= d_end {
+                Some(TrimEdge::Start)
+            } else if d_end <= 12.0 {
+                Some(TrimEdge::End)
+            } else {
+                None
+            };
+            state.drag_pointer_x = origin.x;
+        }
+    }
+    if track_response.dragged() {
+        if let (Some(edge), Some(pointer)) = (state.dragging, track_response.interact_pointer_pos())
+        {
+            state.drag_pointer_x = pointer.x;
+            let value = trim_from_x(pointer.x, track, duration);
+            match edge {
+                TrimEdge::Start => {
+                    state.trim_start_ms = value.min(state.trim_end_ms.saturating_sub(MIN_TRIM_MS));
+                }
+                TrimEdge::End => {
+                    state.trim_end_ms =
+                        value.max((state.trim_start_ms + MIN_TRIM_MS).min(duration));
+                }
+            }
+        }
+    }
+    if track_response.drag_stopped() {
+        state.dragging = None;
+    }
+
+    let selection_text = format!(
+        "{} – {} · {}",
+        format_time(state.trim_start_ms),
+        format_time(state.trim_end_ms),
+        format_time(state.duration_ms())
+    );
+    body.add(Label::new(
+        RichText::new(selection_text).size(12.0).color(palette.ink),
+    ));
+    body.add(
+        Label::new(
+            RichText::new(t(lang, "recording.editor.hint"))
+                .size(11.0)
+                .color(palette.muted),
+        )
+        .wrap_mode(egui::TextWrapMode::Wrap),
+    );
+
+    body.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if widgets::button(
+            ui,
+            palette,
+            t(lang, "recording.editor.timeline.full-range"),
+            ButtonKind::Subtle,
+        )
+        .clicked()
+        {
+            state.reset_range(payload);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let export = widgets::button(
+                ui,
+                palette,
+                t(lang, "recording.editor.export"),
+                ButtonKind::Primary,
+            );
+            if export.clicked() && state.trim_end_ms > state.trim_start_ms {
+                action = RecordEditorAction::Export {
+                    start_ms: state.trim_start_ms,
+                    end_ms: state.trim_end_ms,
+                };
+            }
+        });
+    });
+
+    action
+}

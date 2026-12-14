@@ -14,6 +14,7 @@ pub mod aux_paragraph;
 pub mod aux_pin;
 pub mod aux_recognition;
 pub mod aux_record_control;
+pub mod aux_record_editor;
 pub mod auxiliary;
 pub mod bridge;
 pub mod cli;

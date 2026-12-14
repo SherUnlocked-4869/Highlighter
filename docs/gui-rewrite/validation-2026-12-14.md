@@ -268,3 +268,15 @@ delta so no pointer movement is lost.
   the controlState round-trip of the two fields); clippy + `npm run check` ok; screenshots refreshed.
 - remaining WebView-only parity: countdown, audio preflight.
 - `npm test` after this change: 3893 tests — first run had one load-sensitive flake (`capture-skip-history.test.js` canvas save), which passed 38/38 standalone and in the second full run (3893 passed / 0 failed).
+## Record editor renderer seed (2026-12-14 late 9)
+
+- New `native/gui/src/aux_record_editor.rs` + `native/gui/tests/aux_record_editor.rs` (4 tests):
+  `RecordEditorPayload` parses the `editorInitPayload` shape (project id/name, recovery state,
+  metadata duration/video/audio); the window shows the title + project name + a meta line
+  (duration, resolution, fps, audio), a stage placeholder, a trim timeline with two draggable
+  handles (100 ms minimum), selection text, the export hint, Full range reset, Export and Close
+  actions. `RecordEditorAction::{Close, Export { start_ms, end_ms }}`.
+- screenshots: `docs/gui-rewrite/screenshots/record-editor-light.png` / `-dark.png` (1120×760).
+- tests: `cargo test --test aux_record_editor` → 4 passed; fmt/clippy ok.
+- NOT wired: no `--window record-editor` host branch, no bridge commands, no product entry yet;
+  the WebView editor still owns preview/timeline/export.
