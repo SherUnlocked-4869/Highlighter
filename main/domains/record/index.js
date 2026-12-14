@@ -3368,6 +3368,24 @@ function createRecordDomain(deps) {
     return { status: 'accepted', task: submitted.task, targetPath, requestId }
   }
 
+  // Reload the editor init payload for a native record-editor window (re-probe after a recovery
+  // attempt, or a plain refresh). Mirrors the WebView editorReload path without a sender.
+  async function bridgeEditorReload(payload = {}) {
+    const id = text(payload.projectId)
+    if (!id) return { ok: false, code: 'not-found' }
+    pauseAnalysisCache.delete(id)
+    let project = await getProject(id)
+    if (!project) return { ok: false, code: 'not-found' }
+    if (project.state === 'capturing') return { ok: false, code: 'project-busy' }
+    if (project.state === 'recoverable') project = (await attemptProjectRecovery(project)) || project
+    const init = await editorInitPayload(project).catch((error) => {
+      log('Recording editor reload failed:', id, error?.message || error)
+      return null
+    })
+    if (!init) return { ok: false, code: 'source-unavailable' }
+    return { ok: true, ...init }
+  }
+
   // Status lookup for a native-editor export: owner-scoped to the bridge owner id.
   async function bridgeEditorExportStatus(payload = {}) {
     const exportService = requireExportService()
@@ -4194,6 +4212,7 @@ function createRecordDomain(deps) {
       // dialog and the request carries a range/format only - no path can be smuggled in.
       editorExportFromBridge: async (_event, payload = {}) => bridgeEditorExport(payload),
       editorExportStatusFromBridge: async (_event, payload = {}) => bridgeEditorExportStatus(payload),
+      editorReloadFromBridge: async (_event, payload = {}) => bridgeEditorReload(payload),
       editorExport: async (event, payload = {}) => {
         assertManagedDataWritable()
         const win = requireEditorSender(event)

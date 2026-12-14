@@ -242,6 +242,7 @@ pub enum RecordEditorAction {
     #[default]
     None,
     Close,
+    Reload,
     Export {
         start_ms: u64,
         end_ms: u64,
@@ -359,6 +360,16 @@ pub fn render(
             .clicked()
             {
                 action = RecordEditorAction::Close;
+            }
+            if widgets::button(
+                ui,
+                palette,
+                pick(lang, "重新载入", "Reload"),
+                ButtonKind::Subtle,
+            )
+            .clicked()
+            {
+                action = RecordEditorAction::Reload;
             }
         });
     });

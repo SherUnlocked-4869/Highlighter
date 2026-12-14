@@ -293,6 +293,7 @@ struct AuxApp {
     record_editor_export_status_pending: Option<u64>,
     record_editor_export_task_id: String,
     record_editor_export_request_id: String,
+    record_editor_reload_pending: Option<u64>,
     capture_toolbar_state: CaptureToolbarState,
     long_controller_payload: LongCaptureControllerPayload,
     long_controller_state: LongCaptureControllerState,
@@ -492,6 +493,7 @@ impl AuxApp {
             record_editor_export_status_pending: None,
             record_editor_export_task_id: String::new(),
             record_editor_export_request_id: String::new(),
+            record_editor_reload_pending: None,
             capture_toolbar_state,
             long_controller_payload,
             long_controller_state,
@@ -932,6 +934,24 @@ impl eframe::App for AuxApp {
                         Reply::Err(message) => {
                             self.record_editor_state.export_status = ExportStatus::Failed;
                             self.record_editor_state.export_detail = message;
+                        }
+                    }
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+            }
+            if let Some(id) = self.record_editor_reload_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.record_editor_reload_pending = None;
+                    if let Reply::Ok(value) = reply {
+                        if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+                            if let Ok(next) =
+                                RecordEditorPayload::from_json_text(&value.to_string())
+                            {
+                                self.record_editor_state = RecordEditorState::new(&next);
+                                self.record_editor_payload = next;
+                            }
                         }
                     }
                     ctx.request_repaint();
@@ -1638,6 +1658,13 @@ impl eframe::App for AuxApp {
                                 self.record_editor_export_status_pending = None;
                                 self.record_editor_state.export_status = ExportStatus::Queued;
                                 self.record_editor_state.export_detail.clear();
+                            }
+                            RecordEditorAction::Reload => {
+                                let id = self.bridge.call(
+                                    "record.editor-reload",
+                                    serde_json::json!({ "projectId": payload.project_id.as_str() }),
+                                );
+                                self.record_editor_reload_pending = Some(id);
                             }
                         }
                     });

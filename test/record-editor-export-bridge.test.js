@@ -53,6 +53,7 @@ function createHarness({ project: projectOverride = null, exportResult = null } 
   const projectService = {
     createProject: () => {},
     getProject: async (id) => (id === project.id ? project : null),
+    publicProject: (value) => ({ id: value.id, name: value.name, state: value.state }),
     projectDirectory: () => path.join(root, '.tmp-test', 'rec-editor-export-bridge'),
     sourcePathOf: async () => path.join(root, '.tmp-test', 'rec-editor-export-bridge', 'source.webm')
   }
@@ -139,4 +140,18 @@ test('record.editor-export-status is owner-scoped and reports the accepted reque
   assert.equal(harness.statusQueries[0].taskId, 't1')
   assert.equal(harness.statusQueries[0].requestId, accepted.requestId)
   assert.equal(harness.statusQueries[0].sessionId, 'p1')
+})
+test('record.editor-reload returns a fresh editor init payload', async () => {
+  const harness = createHarness()
+  const answer = await harness.controller.editorReloadFromBridge(null, { projectId: 'p1' })
+  assert.equal(answer.ok, true)
+  assert.equal(answer.project.id, 'p1')
+  assert.equal(answer.project.name, 'Take one')
+  assert.equal(answer.metadata.durationMs, 5000)
+  assert.equal(answer.metadata.video.width, 1280)
+  assert.equal(answer.recovery.state, 'ready')
+  const missing = await harness.controller.editorReloadFromBridge(null, { projectId: 'nope' })
+  assert.deepEqual(missing, { ok: false, code: 'not-found' })
+  const noId = await harness.controller.editorReloadFromBridge(null, {})
+  assert.deepEqual(noId, { ok: false, code: 'not-found' })
 })

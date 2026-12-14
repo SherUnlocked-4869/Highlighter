@@ -272,3 +272,16 @@ fn export_status_line_covers_queued_running_and_terminal_states() {
     assert!(ExportStatus::Succeeded.is_terminal());
     assert!(!ExportStatus::Running.is_terminal());
 }
+
+#[test]
+fn reload_button_emits_the_reload_action() {
+    let p = payload();
+    let state = RecordEditorState::new(&p);
+    let mut harness = build_harness(p, state, Mode::Light, Language::ZhCn);
+    harness.get_by_label("重新载入").click();
+    harness.run();
+    assert!(harness
+        .state()
+        .actions
+        .contains(&RecordEditorAction::Reload));
+}

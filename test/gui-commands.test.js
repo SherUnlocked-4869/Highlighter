@@ -391,3 +391,20 @@ test('record.editor-export-status routes to the recording controller bridge meth
   assert.deepEqual(calls, [{ projectId: 'p1', taskId: 't1' }])
 
 })
+
+test('record.editor-reload routes to the recording controller bridge method', async () => {
+  const calls = []
+  const { commands } = create({
+    overrides: {
+      recordController: {
+        editorReloadFromBridge: async (_event, params) => {
+          calls.push(params)
+          return { ok: true }
+        }
+      }
+    }
+  })
+  const answer = await commands.invoke('record.editor-reload', { projectId: 'p1' })
+  assert.equal(answer.ok, true)
+  assert.deepEqual(calls, [{ projectId: 'p1' }])
+})

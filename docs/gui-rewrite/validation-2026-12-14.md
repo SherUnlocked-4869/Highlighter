@@ -418,3 +418,13 @@ delta so no pointer movement is lost.
   set 121 passed; npm run check ok.
 - default product entry remains the WebView editor; the native takeover is opt-in because the
   native editor is still a seed (summary/trim/export settings, no timeline/preview).
+## Record editor reload bridge + button (2026-12-14 late 22)
+
+- `main/domains/record/index.js`: new `bridgeEditorReload(payload)` + controller `editorReloadFromBridge`
+  (deletes pauseAnalysisCache, attempts recovery for recoverable projects, returns
+  `{ok:true, ...editorInitPayload}`); `main/services/gui-commands.js`: `record.editor-reload` route.
+- `aux_record_editor.rs`: `RecordEditorAction::Reload` + title-bar 「重新载入 / Reload」 button.
+- `auxiliary.rs`: reload pending reply → `RecordEditorPayload::from_json_text` → rebuild payload and
+  RecordEditorState; 80ms repaint while waiting.
+- tests: aux_record_editor 7 passed (new reload ktest); Node bridge 20 passed (reload domain test +
+  gui-commands route test); clippy ok; editor screenshots refreshed; smoke exit 0.
