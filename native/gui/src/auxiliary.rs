@@ -38,7 +38,7 @@ use crate::aux_record_control::{
     self, RecordControlAction, RecordControlCtx, RecordControlPayload, RecordControlState,
 };
 use crate::aux_record_editor::{
-    self, RecordEditorAction, RecordEditorCtx, RecordEditorPayload, RecordEditorState,
+    self, ExportStatus, RecordEditorAction, RecordEditorCtx, RecordEditorPayload, RecordEditorState,
 };
 use crate::bridge::{Bridge, Reply};
 use crate::cli::Options;
@@ -289,6 +289,10 @@ struct AuxApp {
     long_overlay_editing_applied: bool,
     record_editor_payload: RecordEditorPayload,
     record_editor_state: RecordEditorState,
+    record_editor_export_pending: Option<u64>,
+    record_editor_export_status_pending: Option<u64>,
+    record_editor_export_task_id: String,
+    record_editor_export_request_id: String,
     capture_toolbar_state: CaptureToolbarState,
     long_controller_payload: LongCaptureControllerPayload,
     long_controller_state: LongCaptureControllerState,
@@ -484,6 +488,10 @@ impl AuxApp {
             long_overlay_editing_applied: false,
             record_editor_payload,
             record_editor_state,
+            record_editor_export_pending: None,
+            record_editor_export_status_pending: None,
+            record_editor_export_task_id: String::new(),
+            record_editor_export_request_id: String::new(),
             capture_toolbar_state,
             long_controller_payload,
             long_controller_state,
@@ -882,6 +890,92 @@ impl eframe::App for AuxApp {
                     .call("record.control-state", serde_json::json!({}));
                 self.record_poll_pending = Some(id);
                 ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        }
+        if self.kind == "record-editor" && self.bridge.online() {
+            if let Some(id) = self.record_editor_export_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.record_editor_export_pending = None;
+                    match reply {
+                        Reply::Ok(value) => {
+                            let status = value
+                                .get("status")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default();
+                            if status == "accepted" {
+                                self.record_editor_export_task_id = value
+                                    .get("task")
+                                    .and_then(|task| task.get("taskId"))
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string();
+                                self.record_editor_export_request_id = value
+                                    .get("requestId")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string();
+                                self.record_editor_state.export_status = ExportStatus::Queued;
+                                self.record_editor_state.export_detail = value
+                                    .get("targetPath")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string();
+                            } else {
+                                self.record_editor_state.export_status = ExportStatus::Failed;
+                                self.record_editor_state.export_detail = value
+                                    .get("code")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("export-failed")
+                                    .to_string();
+                            }
+                        }
+                        Reply::Err(message) => {
+                            self.record_editor_state.export_status = ExportStatus::Failed;
+                            self.record_editor_state.export_detail = message;
+                        }
+                    }
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+            }
+            if matches!(
+                self.record_editor_state.export_status,
+                ExportStatus::Queued | ExportStatus::Running
+            ) {
+                if let Some(id) = self.record_editor_export_status_pending {
+                    if let Some(reply) = self.bridge.take(id) {
+                        self.record_editor_export_status_pending = None;
+                        if let Reply::Ok(value) = reply {
+                            if let Some(task) = value.get("task") {
+                                let next = task
+                                    .get("state")
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(ExportStatus::parse)
+                                    .unwrap_or_default();
+                                if next != ExportStatus::Idle {
+                                    self.record_editor_state.export_status = next;
+                                }
+                                if next.is_terminal() {
+                                    self.record_editor_export_task_id.clear();
+                                    self.record_editor_export_request_id.clear();
+                                }
+                            }
+                        }
+                    }
+                    ctx.request_repaint_after(Duration::from_millis(300));
+                } else {
+                    let id = self.bridge.call(
+                        "record.editor-export-status",
+                        serde_json::json!({
+                            "projectId": self.record_editor_payload.project_id,
+                            "taskId": self.record_editor_export_task_id,
+                            "requestId": self.record_editor_export_request_id
+                        }),
+                    );
+                    self.record_editor_export_status_pending = Some(id);
+                    ctx.request_repaint_after(Duration::from_millis(300));
+                }
             }
         }
         if self.kind == "long-capture-overlay" && self.bridge.online() {
@@ -1529,7 +1623,7 @@ impl eframe::App for AuxApp {
                                 resolution,
                                 quality,
                             } => {
-                                self.bridge.call(
+                                let id = self.bridge.call(
                                     "record.editor-export",
                                     serde_json::json!({
                                         "projectId": payload.project_id.as_str(),
@@ -1540,6 +1634,10 @@ impl eframe::App for AuxApp {
                                         "quality": quality.as_str()
                                     }),
                                 );
+                                self.record_editor_export_pending = Some(id);
+                                self.record_editor_export_status_pending = None;
+                                self.record_editor_state.export_status = ExportStatus::Queued;
+                                self.record_editor_state.export_detail.clear();
                             }
                         }
                     });

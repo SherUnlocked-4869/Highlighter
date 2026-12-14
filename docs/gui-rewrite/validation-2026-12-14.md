@@ -384,3 +384,17 @@ delta so no pointer movement is lost.
   gif/default range/fallback tokens, invalid requests/unknown/non-ready projects) and a
   gui-commands routing test; record/regression set 117 passed; npm check, fmt, clippy ok.
 - still: the record editor product entry remains the WebView editor (no domain takeover yet).
+## Record editor export status polling (2026-12-14 late 19)
+
+- `main/domains/record/index.js`: `bridgeEditorExport` now returns `requestId`; new
+  `bridgeEditorExportStatus` + controller `editorExportStatusFromBridge` (owner-scoped to
+  `bridge:native-editor`, resolves sessionId from the project).
+- `main/services/gui-commands.js`: `record.editor-export-status` route; Node tests extended (status
+  query args + gui-commands routing), 18 passed in the two bridge/gui test files.
+- `aux_record_editor.rs`: new `ExportStatus` (Idle/Queued/Running/Succeeded/Failed/Cancelled, parse +
+  is_terminal) + state fields `export_status`/`export_detail`; status line renders queued/running/
+  succeeded(detail)/failed(detail)/cancelled. New ktest; aux_record_editor 6 passed.
+- `auxiliary.rs`: after Export the host records the pending reply, stores taskId/requestId/targetPath,
+  sets Queued and polls `record.editor-export-status` every 300ms until a terminal state.
+- smoke `--window record-editor ... --smoke` exit 0; fmt/clippy ok.
+- still no record-editor product entry takeover.

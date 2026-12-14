@@ -12,7 +12,7 @@ use egui::{
 };
 
 use crate::aux_record_control::format_elapsed;
-use crate::i18n::{t, Language};
+use crate::i18n::{pick, t, Language};
 use crate::theme::{display_font, Palette};
 use crate::ui::widgets::{self, ButtonKind};
 
@@ -168,6 +168,35 @@ impl ExportQuality {
     }
 }
 
+/// Outcome state of the editor's export task (fed by the host's status polling).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportStatus {
+    #[default]
+    Idle,
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl ExportStatus {
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "queued" => Self::Queued,
+            "running" => Self::Running,
+            "succeeded" => Self::Succeeded,
+            "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Idle,
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Succeeded | Self::Failed | Self::Cancelled)
+    }
+}
+
 /// Per-window editor state: the trim selection the user is editing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordEditorState {
@@ -176,6 +205,8 @@ pub struct RecordEditorState {
     pub format: ExportFormat,
     pub resolution: ExportResolution,
     pub quality: ExportQuality,
+    pub export_status: ExportStatus,
+    pub export_detail: String,
     dragging: Option<TrimEdge>,
     drag_pointer_x: f32,
 }
@@ -188,6 +219,8 @@ impl RecordEditorState {
             format: ExportFormat::default(),
             resolution: ExportResolution::default(),
             quality: ExportQuality::default(),
+            export_status: ExportStatus::default(),
+            export_detail: String::new(),
             dragging: None,
             drag_pointer_x: 0.0,
         }
@@ -520,6 +553,41 @@ pub fn render(
             }
         }
     });
+
+    if state.export_status != ExportStatus::Idle {
+        let (message, color) = match state.export_status {
+            ExportStatus::Queued => (
+                pick(lang, "导出排队中…", "Queued for export…").to_owned(),
+                palette.muted,
+            ),
+            ExportStatus::Running => (
+                pick(lang, "正在导出…", "Exporting…").to_owned(),
+                palette.primary,
+            ),
+            ExportStatus::Succeeded => (
+                format!(
+                    "{} {}",
+                    pick(lang, "导出完成", "Export finished"),
+                    state.export_detail
+                ),
+                palette.ok,
+            ),
+            ExportStatus::Failed => (
+                format!(
+                    "{} {}",
+                    pick(lang, "导出失败", "Export failed"),
+                    state.export_detail
+                ),
+                palette.danger,
+            ),
+            ExportStatus::Cancelled => (
+                pick(lang, "导出已取消", "Export cancelled").to_owned(),
+                palette.muted,
+            ),
+            ExportStatus::Idle => (String::new(), palette.muted),
+        };
+        body.add(Label::new(RichText::new(message).size(11.5).color(color)).truncate());
+    }
 
     body.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;

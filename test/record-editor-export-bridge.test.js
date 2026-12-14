@@ -21,6 +21,7 @@ function fakeWindow() {
 
 function createHarness({ project: projectOverride = null, exportResult = null } = {}) {
   const submitted = []
+  const statusQueries = []
   const sessions = new Map()
   const project = projectOverride || {
     id: 'p1', name: 'Take one', state: 'ready',
@@ -43,6 +44,10 @@ function createHarness({ project: projectOverride = null, exportResult = null } 
       submitted.push(input)
       if (exportResult) return exportResult
       return { ok: true, task: { taskId: 't1', state: 'queued' } }
+    },
+    status: async (query) => {
+      statusQueries.push(query)
+      return { ok: true, task: { taskId: 't1', state: 'running' } }
     }
   }
   const projectService = {
@@ -73,7 +78,7 @@ function createHarness({ project: projectOverride = null, exportResult = null } 
     getRecordingProjectService: () => projectService,
     getRecordingExportService: () => exportService
   })
-  return { controller: domain.createRecordingController(), submitted, sessions }
+  return { controller: domain.createRecordingController(), submitted, statusQueries, sessions }
 }
 
 test('record.editor-export translates the native editor payload into an export request', async () => {
@@ -118,4 +123,20 @@ test('record.editor-export rejects invalid requests, unknown projects and non-re
   const busy = createHarness({ project: { id: 'p1', name: 'Take', state: 'capturing' } })
   assert.deepEqual(await busy.controller.editorExportFromBridge(null, { projectId: 'p1', format: 'mp4' }), { status: 'failed', code: 'not-ready' })
   assert.equal(harness.submitted.length, 0)
+})
+test('record.editor-export-status is owner-scoped and reports the accepted requestId', async () => {
+  const harness = createHarness()
+  const accepted = await harness.controller.editorExportFromBridge(null, { projectId: 'p1', format: 'mp4' })
+  assert.equal(accepted.status, 'accepted')
+  assert.equal(typeof accepted.requestId, 'string')
+  const answer = await harness.controller.editorExportStatusFromBridge(null, {
+    projectId: 'p1', taskId: 't1', requestId: accepted.requestId
+  })
+  assert.equal(answer.ok, true)
+  assert.equal(answer.task.state, 'running')
+  assert.equal(harness.statusQueries.length, 1)
+  assert.equal(harness.statusQueries[0].ownerId, 'bridge:native-editor')
+  assert.equal(harness.statusQueries[0].taskId, 't1')
+  assert.equal(harness.statusQueries[0].requestId, accepted.requestId)
+  assert.equal(harness.statusQueries[0].sessionId, 'p1')
 })

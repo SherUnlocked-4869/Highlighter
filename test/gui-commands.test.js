@@ -373,3 +373,21 @@ test('record.editor-export routes to the recording controller bridge method', as
   assert.equal(answer.status, 'accepted')
   await assert.rejects(() => commands.invoke('record.editor-export', 'nope'), /object/)
 })
+
+test('record.editor-export-status routes to the recording controller bridge method', async () => {
+  const calls = []
+  const { commands } = create({
+    overrides: {
+      recordController: {
+        editorExportStatusFromBridge: async (_event, params) => {
+          calls.push(params)
+          return { ok: true, task: { taskId: 't1', state: 'running' } }
+        }
+      }
+    }
+  })
+  const answer = await commands.invoke('record.editor-export-status', { projectId: 'p1', taskId: 't1' })
+  assert.equal(answer.ok, true)
+  assert.deepEqual(calls, [{ projectId: 'p1', taskId: 't1' }])
+
+})

@@ -7,8 +7,8 @@ use egui::Color32;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_record_editor::{
-    render, ExportFormat, ExportQuality, ExportResolution, RecordEditorAction, RecordEditorCtx,
-    RecordEditorPayload, RecordEditorState,
+    render, ExportFormat, ExportQuality, ExportResolution, ExportStatus, RecordEditorAction,
+    RecordEditorCtx, RecordEditorPayload, RecordEditorState,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::theme::{Mode, Theme};
@@ -239,4 +239,36 @@ fn export_settings_choices_update_state_and_travel_in_the_export_action() {
         ExportQuality::Ultra.label_key(),
         "recording.editor.quality.ultra"
     );
+}
+
+#[test]
+fn export_status_line_covers_queued_running_and_terminal_states() {
+    let p = payload();
+    let state = RecordEditorState::new(&p);
+    let idle = build_harness(p.clone(), state, Mode::Light, Language::ZhCn);
+    assert_eq!(idle.state().state.export_status, ExportStatus::Idle);
+    assert_eq!(idle.query_all_by_label("导出排队中…").count(), 0);
+
+    let mut state = RecordEditorState::new(&p);
+    state.export_status = ExportStatus::Running;
+    let running = build_harness(p.clone(), state, Mode::Light, Language::ZhCn);
+    assert!(running.get_all_by_label("正在导出…").count() >= 1);
+
+    let mut state = RecordEditorState::new(&p);
+    state.export_status = ExportStatus::Succeeded;
+    state.export_detail = "D:/out/clip.mp4".to_owned();
+    let done = build_harness(p.clone(), state, Mode::Light, Language::ZhCn);
+    assert!(done.get_all_by_label("导出完成 D:/out/clip.mp4").count() >= 1);
+
+    let mut state = RecordEditorState::new(&p);
+    state.export_status = ExportStatus::Failed;
+    state.export_detail = "not-ready".to_owned();
+    let failed = build_harness(p, state, Mode::Dark, Language::EnUs);
+    assert!(failed.get_all_by_label("Export failed not-ready").count() >= 1);
+
+    assert_eq!(ExportStatus::parse("queued"), ExportStatus::Queued);
+    assert_eq!(ExportStatus::parse("cancelled"), ExportStatus::Cancelled);
+    assert_eq!(ExportStatus::parse("??"), ExportStatus::Idle);
+    assert!(ExportStatus::Succeeded.is_terminal());
+    assert!(!ExportStatus::Running.is_terminal());
 }

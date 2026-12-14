@@ -3324,7 +3324,20 @@ function createRecordDomain(deps) {
       }
     })
     if (!submitted?.ok) return { status: 'failed', code: submitted?.code || 'export-failed' }
-    return { status: 'accepted', task: submitted.task, targetPath }
+    return { status: 'accepted', task: submitted.task, targetPath, requestId }
+  }
+
+  // Status lookup for a native-editor export: owner-scoped to the bridge owner id.
+  async function bridgeEditorExportStatus(payload = {}) {
+    const exportService = requireExportService()
+    const projectId = text(payload.projectId)
+    const sessionId = projectId ? (findSessionForProject(projectId)?.id || '') : ''
+    return exportService.status({
+      taskId: text(payload.taskId),
+      sessionId,
+      requestId: text(payload.requestId),
+      ownerId: 'bridge:native-editor'
+    })
   }
 
   function createRecordingController() {
@@ -4139,6 +4152,7 @@ function createRecordDomain(deps) {
       // Contract §9.3: the ONE export entry point. The target path comes from a main-process save
       // dialog and the request carries a range/format only - no path can be smuggled in.
       editorExportFromBridge: async (_event, payload = {}) => bridgeEditorExport(payload),
+      editorExportStatusFromBridge: async (_event, payload = {}) => bridgeEditorExportStatus(payload),
       editorExport: async (event, payload = {}) => {
         assertManagedDataWritable()
         const win = requireEditorSender(event)
