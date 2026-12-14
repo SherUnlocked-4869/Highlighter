@@ -927,6 +927,8 @@ function createGuiCommands({
     'record.workbench-windows': () => invokeRecord('workbenchWindows', {}),
     'record.workbench-start': (params) => invokeRecord('workbenchStart', optionalObject(params)),
     'record.workbench-focus': () => invokeRecord('workbenchFocus', {}),
+    'record.control-state': () => invokeRecord('controlState', {}),
+    'record.control-action': (params) => invokeRecord('controlAction', optionalObject(params)),
     'record.project-list': (params) => invokeRecord('projectList', optionalObject(params)),
     'record.project-open': (params) => invokeRecord('projectOpen', optionalObject(params)),
     'record.project-rename': (params) => invokeRecord('projectRename', optionalObject(params)),

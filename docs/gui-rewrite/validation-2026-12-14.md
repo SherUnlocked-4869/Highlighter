@@ -111,3 +111,34 @@ while the Pin domain keeps owning state (see the handoff "2026-12-14 晚间续�
 | `cargo test` in the original `native/gui/target` | the debug `aux_recognition` kittest binary crashed in `d3d10warp.dll` (0xC0000005, environment WARP software rasteriser) after a preceding aux test binary; the dead process kept the exe locked, so the full suite above was run in a fresh `CARGO_TARGET_DIR=.tmp-test/cargo-target`, where every target passed. `aux_recognition` also passed 17/17 standalone (3 runs) in the original target. Re-check on CI. |
 
 New kittest cases in `native/gui/tests/aux_pin.rs` (+4, 19 → 23): annotate entry gated by the`annotate` capability, opacity dims the picture mesh, drag-at-fit emits `ViewportCommand::StartDrag` instead of panning, drag while zoomed pans. The refreshed `pin-light.png` / `pin-dark.png` in `docs/gui-rewrite/screenshots/` are those from the passing run.
+## Native recording control bar renderer (2026-12-14 late)
+
+Increment only: the native `--window record-control` renderer exists and is mounted by the aux
+host, but the product entry has not been switched yet (recordings still show the WebView control
+window, which also owns the getDisplayMedia gesture). See the handoff "本轮追加" bullet.
+
+- `native/gui/src/aux_record_control.rs` (new) + `native/gui/tests/aux_record_control.rs` (6 tests):
+  status dot/label, `mm:ss` / `h:mm:ss` timer, pause/resume, finish, microphone mute; parses the
+  normalized state and only adopts a newer `stateVersion`.
+- `native/gui/src/auxiliary.rs`: `--window record-control` renders the module, polls
+  `record.control-state` every 200 ms and maps actions to `record.control-action`.
+- `main/services/gui-commands.js`: `record.control-state` / `record.control-action`; the record
+  domain's `createRecordingController()` gained `controlState` / `controlAction`
+  (pause/resume/stop/set-microphone-muted through the existing `issueCommand` arbitration).
+- screenshots: `docs/gui-rewrite/screenshots/record-control-light.png` / `-dark.png` (420×120).
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --manifest-path native/gui/Cargo.toml --check` | ok |
+| `cargo clippy --manifest-path native/gui/Cargo.toml --all-targets -- -D warnings` | ok |
+| `cargo test --test aux_record_control --test aux_pin` | 6 + 23 passed |
+| full `cargo test` (`CARGO_TARGET_DIR=.tmp-test/cargo-target`, `RUST_TEST_THREADS=1`) | **256 passed / 0 failed / 2 ignored** (43 lib + 213 integration, 25 targets) |
+| `node --test test/record-control-bar.test.js test/gui-commands.test.js` | 39 passed |
+| `npm run check` | ok |
+| `npm test` (four AGENTS traps) | **3882 passed / 0 failed** |
+| `--window record-control --demo --smoke` (debug build) | exit 0 |
+
+Flake note: two default-thread full `cargo test` runs crashed with 0xC0000005 in `d3d10warp.dll`
+at different `page_*` kittest binaries (`page_local_search`, `page_function_settings`) after
+~200 passing tests; each target passes alone and the single-threaded full run passed 256/256.
+Treat parallel kittest runs on this host's WARP rasteriser as unstable.

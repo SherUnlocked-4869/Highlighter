@@ -315,3 +315,23 @@ test('pin.poll, pin.action and pin.set-click-through drive the registered native
   assert.deepEqual(legacy, { ok: true, clickThrough: true }, 'a session-less call keeps the old echo shape')
 })
 
+
+test('record.control-state and record.control-action route to the recording controller', async () => {
+  const actions = []
+  const state = { status: 'recording', elapsedMs: 1200, microphoneMuted: false, stateVersion: 3, mode: 'display', microphone: true }
+  const { commands } = create({
+    overrides: {
+      recordController: {
+        controlState: async () => state,
+        controlAction: async (_event, params) => {
+          actions.push(params)
+          return { ok: true }
+        }
+      }
+    }
+  })
+  assert.deepEqual(await commands.invoke('record.control-state', {}), state)
+  assert.deepEqual(await commands.invoke('record.control-action', { action: 'pause' }), { ok: true })
+  assert.deepEqual(await commands.invoke('record.control-action', { action: 'set-microphone-muted', value: true }), { ok: true })
+  assert.deepEqual(actions, [{ action: 'pause' }, { action: 'set-microphone-muted', value: true }])
+})

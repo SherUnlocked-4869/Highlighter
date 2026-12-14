@@ -158,7 +158,7 @@ clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 以下窗口尚未迁移，原生入口启用时仍由 Electron 创建（不影响主窗与已迁移面板）：
 
 - 划词 action/结果窗：工具栏 AI 动作已切到原生 `--window action`，通过 `action.poll` 回放流式事件、`action.ask/stop` 跟进；置顶、打开设置与重试按钮尚未接宿主，SelectionWindowManager 仍负责回收/托盘；
-- 录屏工作台控制条、录制编辑器；
+- 录屏工作台控制条：原生 `--window record-control` 渲染器已落地（`aux_record_control.rs`：状态/计时/暂停继续/完成/麦克风静音；桥命令 `record.control-state` / `record.control-action`），**产品入口尚未切换**——录制仍显示 WebView 控制窗（`getDisplayMedia` 手势也要求它可见）；倒计时/音频预检/更多面板/标注/错误提示等仍待接。录制编辑器仍是 WebView；
 - 贴图窗口的高级路径：静态贴图已走原生 `--window pin`（见 §4.1）。标注/文本层、OCR/翻译结果、实时窗口贴图、长截图贴图、崩溃恢复保留以及“导出当前视图/PDF”仍由 WebView pin 负责；这些入口在创建时自动保留 WebView 窗口，不会进入原生贴图；
 - 长截图覆盖层；
 - 截图选择/标注工具栏；
@@ -185,7 +185,7 @@ npm run check
 最近一次本分支结果：
 
 ```text
-cargo test         250 passed / 2 ignored（43 lib + 207 集成）
+cargo test         256 passed / 2 ignored（43 lib + 213 集成；RUST_TEST_THREADS=1）
 cargo clippy       ok
 cargo fmt --check  ok
 npm run build:gui  ok（HighlighterGui.exe 10,068,992 bytes）
@@ -193,13 +193,13 @@ native\gui\bin\HighlighterGui.exe --demo --smoke                exit 0
 native\gui\bin\HighlighterGui.exe --window clipboard --demo --smoke exit 0
 native\gui\bin\HighlighterGui.exe --window search --demo --smoke    exit 0
 native\gui\bin\HighlighterGui.exe --window pin --payload .tmp-test/pin-smoke-payload.json --demo --smoke  exit 0
-node --test gui-*  26 passed（gui-bridge + gui-commands + pin-native-session）
+node --test gui-*  27 passed（gui-bridge + gui-commands + pin-native-session）
 npm run verify:gui ok（bin 与 packaged 哈希一致；--require-signature 在无证书时按预期失败）
 electron-builder --win dir / nsis portable --x64  ok
   dist/Highlighter-Setup-5.2.1.exe      165,608,426 bytes
   dist/Highlighter-5.2.1-portable.exe   151,919,290 bytes
   resources/native/gui/HighlighterGui.exe 10,075,136 bytes；packaged --demo --smoke exit 0
-仓库 npm test      3881 passed / 0 failed
+仓库 npm test      3882 passed / 0 failed
 npm run check      ok
 真实数据 --smoke   exit 0；config/history/usage/clipboard size+mtime 不变
 ```

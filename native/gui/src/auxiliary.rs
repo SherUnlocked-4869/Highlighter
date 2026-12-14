@@ -23,6 +23,9 @@ use crate::aux_pin::{self, PinAction, PinCtx, PinPayload, PinState};
 use crate::aux_recognition::{
     self, RecognitionAction, RecognitionCtx, RecognitionPayload, RecognitionState,
 };
+use crate::aux_record_control::{
+    self, RecordControlAction, RecordControlCtx, RecordControlPayload, RecordControlState,
+};
 use crate::bridge::{Bridge, Reply};
 use crate::cli::Options;
 use crate::data::Workspace;
@@ -213,6 +216,9 @@ struct AuxApp {
     pin_ready_sent: bool,
     pin_last_outer: Option<[f32; 4]>,
     pin_expected_outer: Option<[f32; 4]>,
+    record_payload: RecordControlPayload,
+    record_state: RecordControlState,
+    record_poll_pending: Option<u64>,
     action_payload: ActionPayload,
     action_state: ActionState,
     action_cursor: u64,
@@ -311,6 +317,13 @@ impl AuxApp {
             })
             .unwrap_or_default();
         let pin_window = kind == "pin";
+        let record_payload = options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| RecordControlPayload::from_json_text(&text).ok())
+            .unwrap_or_default();
+        let record_state = RecordControlState::default();
         let action_payload = options
             .payload
             .as_deref()
@@ -361,6 +374,9 @@ impl AuxApp {
             pin_ready_sent: false,
             pin_last_outer: None,
             pin_expected_outer: None,
+            record_payload,
+            record_state,
+            record_poll_pending: None,
             action_payload,
             action_state,
             action_cursor,
@@ -738,6 +754,26 @@ impl eframe::App for AuxApp {
             }
         }
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
+        if self.kind == "record-control" && self.bridge.online() {
+            if let Some(id) = self.record_poll_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.record_poll_pending = None;
+                    if let Reply::Ok(value) = reply {
+                        if value.is_object() {
+                            let next = RecordControlState::parse(&value);
+                            self.record_state.adopt(next);
+                        }
+                    }
+                }
+                ctx.request_repaint_after(Duration::from_millis(200));
+            } else {
+                let id = self
+                    .bridge
+                    .call("record.control-state", serde_json::json!({}));
+                self.record_poll_pending = Some(id);
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        }
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             close = true;
         }
@@ -1217,6 +1253,45 @@ impl eframe::App for AuxApp {
                             }
                             ParagraphAction::Restore { id } => {
                                 call("restore", &id, serde_json::Value::Null)
+                            }
+                        }
+                    });
+            }
+            "record-control" => {
+                let payload = self.record_payload.clone();
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(palette.bg))
+                    .show(ctx, |ui| {
+                        let mut rctx = RecordControlCtx {
+                            palette: &palette,
+                            lang: self.lang,
+                            icons: &mut self.icons,
+                        };
+                        match aux_record_control::render(ui, &payload, &self.record_state, &mut rctx) {
+                            RecordControlAction::None => {}
+                            RecordControlAction::Pause => {
+                                self.bridge.call(
+                                    "record.control-action",
+                                    serde_json::json!({ "action": "pause" }),
+                                );
+                            }
+                            RecordControlAction::Resume => {
+                                self.bridge.call(
+                                    "record.control-action",
+                                    serde_json::json!({ "action": "resume" }),
+                                );
+                            }
+                            RecordControlAction::Stop => {
+                                self.bridge.call(
+                                    "record.control-action",
+                                    serde_json::json!({ "action": "stop" }),
+                                );
+                            }
+                            RecordControlAction::SetMicrophoneMuted(value) => {
+                                self.bridge.call(
+                                    "record.control-action",
+                                    serde_json::json!({ "action": "set-microphone-muted", "value": value }),
+                                );
                             }
                         }
                     });

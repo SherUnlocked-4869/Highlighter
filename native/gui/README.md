@@ -87,7 +87,7 @@ npm run test:gui
 - 文档画廊（ignored）：`cargo test --manifest-path native/gui/Cargo.toml --test gallery -- --ignored`，同时写入 `docs/gui-rewrite/screenshots/`。
 - 启动冒烟：`native\gui\bin\HighlighterGui.exe --demo --smoke`；辅助窗：`--window clipboard --demo --smoke`、`--window search --demo --smoke`。
 - 发布包检查：`npm run verify:gui` 校验 `native/gui/bin` 与安装包副本的 SHA-256 一致、`app.asar` 含桥模块；`--require-signature` 在无证书时按预期失败。
-- 最近门禁（2026-12-14 晚，pin 原生入口后）：`cargo test` 全绿（250 passed，43 lib + 207 集成，2 ignored）；`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 全绿；`node --test test/gui-bridge.test.js test/gui-commands.test.js test/pin-native-session.test.js` 26 passed；仓库 `npm test` 3881 passed、`npm run check` 通过。
+- 最近门禁（2026-12-14 晚，pin 原生入口后）：`cargo test` 全绿（256 passed，43 lib + 213 集成，2 ignored；`RUST_TEST_THREADS=1`）；`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 全绿；`node --test test/gui-bridge.test.js test/gui-commands.test.js test/pin-native-session.test.js` 27 passed；仓库 `npm test` 3882 passed、`npm run check` 通过。
 
 ## 目录
 
@@ -133,7 +133,7 @@ native/gui/
 
 ## 当前限制
 
-- 录制控制条与编辑器、长截图覆盖层、截图标注工具栏仍由 WebView 渲染；主窗、剪贴板面板、本地搜索、表格/二维码识别窗、文档识别窗、图片拆分编辑器（智能空白带分析）、段落审阅、划词 AI 结果窗、贴图静态主路径（`--window pin`）、入口/桥/打包已原生。PDF/打印由原生页面触发的不可见 `printToPDF` 后端完成，不是用户可见窗口。原生贴图的标注/OCR 文本层/实时窗口贴图仍回退 WebView。
+- 录制控制条与编辑器、长截图覆盖层、截图标注工具栏仍由 WebView 渲染（录制控制条的原生渲染器 `aux_record_control.rs` 已落地并通过 6 项 kittest，`--window record-control` 可单独运行，但产品入口尚未切换）；主窗、剪贴板面板、本地搜索、表格/二维码识别窗、文档识别窗、图片拆分编辑器（智能空白带分析）、段落审阅、划词 AI 结果窗、贴图静态主路径（`--window pin`）、入口/桥/打包已原生。PDF/打印由原生页面触发的不可见 `printToPDF` 后端完成，不是用户可见窗口。原生贴图的标注/OCR 文本层/实时窗口贴图仍回退 WebView。
 - 录制页没有麦克风电平预检。
 - 未在真实安装包与双显示器实机验收；打包/签名/托盘/更新路径需真实桌面会话确认。
 - 本机无代码签名证书，`HighlighterGui.exe`/安装包均为 `NotSigned`；`scripts/sign-gui-exe.js` 已接入 `afterPack`，发布机设置 `WINDOWS_CERTIFICATE_FILE` 或文件路径形式的 `CSC_LINK` 即会签名，证书本身是外部依赖。

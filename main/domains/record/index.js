@@ -3828,6 +3828,33 @@ function createRecordDomain(deps) {
         const focused = focusActive()
         return { ok: focused }
       },
+      // Native record-control window: the WebView control window owns the capture
+      // engine (getDisplayMedia/MediaRecorder); the native bar reads the normalized
+      // state the tray already uses and issues the same arbitrated commands.
+      controlState: () => {
+        const control = recordWindow
+        if (!control || control.isDestroyed() || !control._recordState) return null
+        return {
+          ...control._recordState,
+          mode: RECORD_MODES.includes(control._recordMode) ? control._recordMode : DEFAULT_RECORD_MODE,
+          sessionId: control._recordSessionId || '',
+          microphone: control._recordCaptureConfig?.audio?.microphone === true
+        }
+      },
+      controlAction: async (_event, payload = {}) => {
+        const control = recordWindow
+        if (!control || control.isDestroyed()) return { ok: false, code: 'no-active-recording' }
+        const action = typeof payload?.action === 'string' ? payload.action : ''
+        const status = (control._recordState || DEFAULT_STATE).status
+        if (action === 'pause') return { ok: status === 'recording' && issueCommand(control, 'pause') }
+        if (action === 'resume') return { ok: status === 'paused' && issueCommand(control, 'resume') }
+        if (action === 'stop') return { ok: (status === 'recording' || status === 'paused') && issueCommand(control, 'stop') }
+        if (action === 'set-microphone-muted') {
+          if (control._recordCaptureConfig?.audio?.microphone !== true) return { ok: false, code: 'microphone-unavailable' }
+          return { ok: issueCommand(control, 'set-microphone-muted', payload?.value === true) }
+        }
+        return { ok: false, code: 'unknown-action' }
+      },
       projectList: async (_event, payload = {}) => {
         const service = projectServiceOrNull()
         if (!service) return { items: [], total: 0, offset: 0, limit: 0, code: 'project-service-unavailable' }
