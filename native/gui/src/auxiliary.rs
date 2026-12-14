@@ -13,6 +13,9 @@ use egui::{
     Ui, Vec2,
 };
 
+use crate::aux_recognition::{
+    self, RecognitionAction, RecognitionCtx, RecognitionPayload, RecognitionState,
+};
 use crate::bridge::{Bridge, Reply};
 use crate::cli::Options;
 use crate::data::Workspace;
@@ -107,6 +110,8 @@ struct AuxApp {
     images: ImageCache,
     panel: ClipboardPanel,
     search: SearchPanel,
+    recognition_payload: RecognitionPayload,
+    recognition_state: RecognitionState,
     quit_on_blur: bool,
     was_focused: bool,
 }
@@ -134,6 +139,12 @@ impl AuxApp {
             Bridge::discover(&options)
         };
         bridge.attach_context(&cc.egui_ctx);
+        let recognition_payload = options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| RecognitionPayload::from_json_text(&text).ok())
+            .unwrap_or_default();
         Self {
             kind,
             quit_on_blur: !options.demo,
@@ -147,6 +158,8 @@ impl AuxApp {
             images: ImageCache::default(),
             panel: ClipboardPanel::default(),
             search: SearchPanel::default(),
+            recognition_payload,
+            recognition_state: RecognitionState::default(),
             was_focused: false,
         }
     }
@@ -199,6 +212,52 @@ impl eframe::App for AuxApp {
                 );
                 if self.search.quit {
                     close = true;
+                }
+            }
+            "recognition" => {
+                let payload = self.recognition_payload.clone();
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(palette.surface))
+                    .show(ctx, |ui| {
+                        let mut rctx = RecognitionCtx {
+                            palette: &palette,
+                            lang: self.lang,
+                            icons: &mut self.icons,
+                            images: &mut self.images,
+                        };
+                        match aux_recognition::render(
+                            ui,
+                            &payload,
+                            &mut self.recognition_state,
+                            &mut rctx,
+                        ) {
+                            RecognitionAction::None => {}
+                            RecognitionAction::Close => close = true,
+                            RecognitionAction::CopyText(text) => ui.ctx().copy_text(text),
+                            RecognitionAction::OpenUrl(url) => {
+                                self.bridge
+                                    .call("app.open-external", serde_json::json!({ "url": url }));
+                            }
+                            RecognitionAction::SaveMarkdown => {
+                                self.bridge.call(
+                                    "recognition.save-markdown",
+                                    serde_json::json!({
+                                        "markdown": payload.document.as_ref().map(|d| d.markdown.clone()).unwrap_or_default()
+                                    }),
+                                );
+                            }
+                            RecognitionAction::ExportTable => {
+                                self.bridge.call(
+                                    "recognition.export-table",
+                                    serde_json::json!({
+                                        "rows": payload.table.as_ref().map(|t| t.rows.clone()).unwrap_or_default()
+                                    }),
+                                );
+                            }
+                        }
+                    });
+                if self.recognition_state.loading && payload.kind.is_empty() {
+                    ctx.request_repaint_after(Duration::from_millis(200));
                 }
             }
             other => {

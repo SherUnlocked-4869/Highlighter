@@ -468,6 +468,7 @@ function registerAllIpc({
     functionRouter,
     clipboard,
     nativeImage,
+    dialog,
     log,
     getGuiHost: () => guiHost
   })

@@ -90,6 +90,7 @@ function createGuiCommands({
   clipboard,
   nativeImage,
   shell,
+  dialog = null,
   log = () => {},
   getGuiHost = () => null
 } = {}) {
@@ -145,6 +146,23 @@ function createGuiCommands({
       return require('electron').shell
     } catch (_error) {
       return null
+    }
+  }
+
+  function resolveDialog() {
+    if (dialog && typeof dialog.showSaveDialog === 'function') return dialog
+    try {
+      return require('electron').dialog
+    } catch (_error) {
+      return null
+    }
+  }
+
+  function documentsDirectory() {
+    try {
+      return app.getPath('documents')
+    } catch (_error) {
+      return app.getPath('userData')
     }
   }
 
@@ -466,6 +484,41 @@ function createGuiCommands({
     'ocr.status': () => {
       if (!ocrController || typeof ocrController.ocrStatus !== 'function') throw commandError('OCR_UNAVAILABLE', 'OCR service is unavailable')
       return ocrController.ocrStatus()
+    },
+
+    'recognition.save-markdown': async (params) => {
+      const markdown = text(params.markdown, 'markdown', 2_000_000)
+      if (!markdown.trim()) throw commandError('INVALID_ARGUMENT', 'markdown is empty')
+      const activeDialog = resolveDialog()
+      if (!activeDialog) throw commandError('DIALOG_UNAVAILABLE', 'save dialog is unavailable')
+      const result = await activeDialog.showSaveDialog({
+        title: '保存 Markdown',
+        defaultPath: path.join(documentsDirectory(), 'Highlighter_export.md'),
+        filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }]
+      })
+      if (!result || result.canceled || !result.filePath) return { canceled: true }
+      fs.writeFileSync(result.filePath, markdown, 'utf8')
+      return { ok: true, filePath: result.filePath }
+    },
+
+    'recognition.export-table': async (params) => {
+      if (!Array.isArray(params.rows) || !params.rows.length) throw commandError('INVALID_ARGUMENT', 'rows are required')
+      if (params.rows.length > 500) throw commandError('INVALID_ARGUMENT', 'too many rows')
+      const rows = params.rows.map((row) => {
+        if (!Array.isArray(row) || row.length > 100) throw commandError('INVALID_ARGUMENT', 'invalid table row')
+        return row.map((cell) => text(String(cell ?? ''), 'cell', 10000))
+      })
+      const activeDialog = resolveDialog()
+      if (!activeDialog) throw commandError('DIALOG_UNAVAILABLE', 'save dialog is unavailable')
+      const result = await activeDialog.showSaveDialog({
+        title: '导出 Excel',
+        defaultPath: path.join(documentsDirectory(), 'Highlighter_table.xlsx'),
+        filters: [{ name: 'Excel', extensions: ['xlsx'] }]
+      })
+      if (!result || result.canceled || !result.filePath) return { canceled: true }
+      const { buildXlsxBuffer } = require('./table-workbook')
+      fs.writeFileSync(result.filePath, buildXlsxBuffer(rows))
+      return { ok: true, filePath: result.filePath }
     },
 
     'record.workbench-state': () => invokeRecord('workbenchState', {}),

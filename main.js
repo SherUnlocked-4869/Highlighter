@@ -698,6 +698,8 @@ recognitionDomain = createRecognitionDomain({
   clipboard,
   createLocalWindow,
   getSettings,
+  openNativeRecognition: (payload) => guiHost?.enabled?.() === true && guiHost.openWindow('recognition', payload).ok === true,
+  canOpenNativeRecognition: () => guiHost?.enabled?.() === true,
   dataUrlToBuffer,
   recognizeWithPerformance: (...args) => recognizeWithPerformance(...args),
   buildTableFromOcr,

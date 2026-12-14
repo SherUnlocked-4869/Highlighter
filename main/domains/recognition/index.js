@@ -94,6 +94,8 @@ function createRecognitionDomain(deps) {
     // constructed. Absent -> the legacy "path or null" return is preserved unchanged.
     getExportResultService = () => null
   } = deps
+  const openNativeRecognition = typeof deps.openNativeRecognition === 'function' ? deps.openNativeRecognition : null
+  const canOpenNativeRecognition = typeof deps.canOpenNativeRecognition === 'function' ? deps.canOpenNativeRecognition : null
 
   const recognitionWindows = new Set()
   // Document recognition: the recognizer is built by the IPC assembly (it owns aiClient and
@@ -227,6 +229,17 @@ function createRecognitionDomain(deps) {
     const regions = isDocument ? documentRegionsFrom(dataUrl, options) : []
     if (isDocument && !regions.length) throw new Error('Document recognition requires a selection image')
     if (!isDocument && !dataUrl) throw new Error('识别图片数据为空')
+    // Table/QR results are produced before the native window opens, so the
+    // native side only has to render. Document mode stays on the WebView path
+    // until its revision/session UI is ported.
+    if (!isDocument && openNativeRecognition && typeof canOpenNativeRecognition === 'function' && canOpenNativeRecognition()) {
+      void prepareNativeRecognition(type, dataUrl, options)
+        .then((payload) => openNativeRecognition(payload))
+        .catch((error) => {
+          log('Native recognition window failed:', error?.message || String(error))
+        })
+      return null
+    }
     const settings = getSettings()
     const pagePath = path.join(rootDirectory, 'recognition', 'recognition.html')
     const win = createLocalWindow(pagePath, {
@@ -284,6 +297,63 @@ function createRecognitionDomain(deps) {
       win._recognitionDocumentRequests = null
     })
     return win
+  }
+
+  function imagePayloadBase64(dataUrl) {
+    const value = String(dataUrl || '')
+    const comma = value.indexOf(',')
+    return comma >= 0 ? value.slice(comma + 1) : value
+  }
+
+  function decodeQrDataUrl(dataUrl) {
+    const jsQR = require('jsqr')
+    const electron = require('electron')
+    const image = electron.nativeImage.createFromDataURL(dataUrl)
+    if (!image || image.isEmpty()) return ''
+    const size = image.getSize()
+    if (!size.width || !size.height) return ''
+    const bgra = image.toBitmap()
+    const rgba = Buffer.alloc(bgra.length)
+    for (let index = 0; index + 3 < bgra.length; index += 4) {
+      rgba[index] = bgra[index + 2]
+      rgba[index + 1] = bgra[index + 1]
+      rgba[index + 2] = bgra[index]
+      rgba[index + 3] = bgra[index + 3]
+    }
+    const decoded = jsQR(new Uint8ClampedArray(rgba), size.width, size.height)
+    return decoded && typeof decoded.data === 'string' ? decoded.data : ''
+  }
+
+  async function prepareNativeRecognition(type, dataUrl, options) {
+    const payload = {
+      type,
+      imagePngBase64: imagePayloadBase64(dataUrl),
+      scaleFactor: Number(options?.scaleFactor) || 1
+    }
+    try {
+      const settings = getSettings()
+      if (type === 'table') {
+        const ocrResult = await recognizeWithPerformance(dataUrlToBuffer(dataUrl), {
+          scaleFactor: options?.scaleFactor,
+          detectAngle: settings.ocr.detectAngle,
+          minConfidence: settings.ocr.minConfidence
+        }, 'table')
+        const table = buildTableFromOcr(ocrResult, { minConfidence: settings.ocr.minConfidence })
+        if (!table) throw new Error('未识别到稳定的表格结构，请扩大选区并确保至少包含两行两列')
+        payload.table = {
+          rows: table.rows,
+          rowCount: table.rowCount,
+          columnCount: table.columnCount
+        }
+      } else if (type === 'qr') {
+        const text = decodeQrDataUrl(dataUrl)
+        if (!text) throw new Error('未识别到二维码内容')
+        payload.qr = { text }
+      }
+    } catch (error) {
+      payload.error = error?.message || String(error)
+    }
+    return payload
   }
 
   function createRecognitionController() {
