@@ -25,6 +25,9 @@ function createLongCaptureDomain(deps) {
     getLongCaptureTempRoot,
     openNativeImageSplit = null,
     canOpenNativeImageSplit = null,
+    openNativeLongOverlay = null,
+    canOpenNativeLongOverlay = null,
+    closeNativeLongOverlay = null,
     captureDomain,
     pinDomain,
     persistHistoryFile,
@@ -98,6 +101,9 @@ function createLongCaptureDomain(deps) {
     if (!state || state.closing) return
     state.closing = true
     currentLongCapture = null
+    if (state.nativeOverlay === true && typeof closeNativeLongOverlay === 'function') {
+      try { closeNativeLongOverlay() } catch {}
+    }
     if (state.overlayWindow && !state.overlayWindow.isDestroyed()) state.overlayWindow.close()
     if (state.controllerWindow && !state.controllerWindow.isDestroyed()) state.controllerWindow.close()
     state.session.cleanup()
@@ -145,6 +151,18 @@ function createLongCaptureDomain(deps) {
     if (!state || state.overlayWindow.isDestroyed() || state.controllerWindow.isDestroyed()) return false
     state.selectionEditing = !!enabled
     state.overlayLockedAxis = state.selectionEditing && hasContent ? (axis === 'horizontal' ? 'horizontal' : 'vertical') : ''
+    if (state.nativeOverlay === true) {
+      // The native overlay polls the snapshot for editing/lockedAxis; only the
+      // controller-order hand-off below still needs the WebView calls.
+      if (state.selectionEditing) {
+        setImmediate(() => {
+          if (!state.controllerWindow.isDestroyed()) state.controllerWindow.moveTop()
+        })
+      } else if (!state.controllerWindow.isDestroyed()) {
+        state.controllerWindow.focus()
+      }
+      return true
+    }
     state.overlayWindow.setFocusable(state.selectionEditing)
     state.overlayWindow.setIgnoreMouseEvents(!state.selectionEditing, { forward: true })
     state.overlayWindow.webContents.send('long-overlay:editing', {
@@ -188,6 +206,8 @@ function createLongCaptureDomain(deps) {
     })
     const overlayPagePath = path.join(rootDirectory, 'long-capture', 'overlay.html')
     const controllerPagePath = path.join(rootDirectory, 'long-capture', 'long-capture.html')
+    const useNativeOverlay = typeof canOpenNativeLongOverlay === 'function' && canOpenNativeLongOverlay() === true &&
+      typeof openNativeLongOverlay === 'function'
     const overlayWindow = createLocalWindow(overlayPagePath, {
       role: 'long-capture-overlay',
       ...display.bounds,
@@ -246,12 +266,26 @@ function createLongCaptureDomain(deps) {
 
     try {
       await Promise.all([
-        overlayWindow.loadFile(overlayPagePath),
+        useNativeOverlay ? Promise.resolve() : overlayWindow.loadFile(overlayPagePath),
         controllerWindow.loadFile(controllerPagePath)
       ])
       if (captureWindow.isDestroyed() || currentLongCapture?.controllerWindow !== controllerWindow) throw new Error('长截图窗口初始化已取消')
       captureWindow.close()
-      overlayWindow.showInactive()
+      let nativeOverlay = false
+      if (useNativeOverlay) {
+        try {
+          nativeOverlay = openNativeLongOverlay(
+            { displayBounds: init.displayBounds, selectionBounds: init.selectionBounds },
+            { onExit: () => { if (currentLongCapture?.controllerWindow === controllerWindow) closeLongCapture() } }
+          ) === true
+        } catch (error) {
+          log('Native long-capture overlay open failed:', error.message)
+          nativeOverlay = false
+        }
+        if (nativeOverlay) currentLongCapture.nativeOverlay = true
+        else await overlayWindow.loadFile(overlayPagePath)
+      }
+      if (!nativeOverlay) overlayWindow.showInactive()
       controllerWindow.show()
       controllerWindow.focus()
       return true
@@ -567,7 +601,7 @@ function createLongCaptureDomain(deps) {
         const state = currentLongCapture
         if (!state || event.sender !== state.controllerWindow.webContents || state.overlayWindow.isDestroyed()) return
         state.overlayActive = !!active
-        state.overlayWindow.webContents.send('long-overlay:active', !!active)
+        if (state.nativeOverlay !== true) state.overlayWindow.webContents.send('long-overlay:active', !!active)
       },
       longAddStrip: (event, { arrayBuffer, metadata } = {}) => {
         if (isMigrationInProgress?.()) throw new Error('数据目录正在迁移，请稍候')

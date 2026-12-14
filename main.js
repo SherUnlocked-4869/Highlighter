@@ -649,15 +649,15 @@ longCaptureDomain = createLongCaptureDomain({
   log,
   assertManagedDataWritable,
   isMigrationInProgress: () => dataRootMigrationInProgress,
-  LongCaptureSession,
-  getLongCaptureTempRoot: () => activePaths?.longCaptureCache || app.getPath('temp'),
+  LongCaptureSession, getLongCaptureTempRoot: () => activePaths?.longCaptureCache || app.getPath('temp'),
   openNativeImageSplit: (payload) => guiHost?.enabled?.() === true && guiHost.openWindow('image-split', payload).ok === true,
-  canOpenNativeImageSplit: () => guiHost?.enabled?.() === true,
+  canOpenNativeImageSplit: () => guiHost?.enabled?.() === true, canOpenNativeLongOverlay: () => guiHost?.enabled?.() === true,
+  openNativeLongOverlay: (payload, hooks) => guiHost?.enabled?.() === true &&
+    guiHost.openWindow('long-capture-overlay', payload, { onExit: hooks?.onExit })?.ok === true,
+  closeNativeLongOverlay: () => guiHost?.closeWindow?.('long-capture-overlay'),
   captureDomain,
-  pinDomain,
-  persistHistoryFile: (...args) => persistHistoryFile(...args),
-  ensureDirectory,
-  makeCaptureName,
+  pinDomain, persistHistoryFile: (...args) => persistHistoryFile(...args),
+  ensureDirectory, makeCaptureName,
   LONG_CAPTURE_PREFIX: captureNaming.LONG_CAPTURE_PREFIX,
   updateSettings: (patch) => settingsService.updateSettings(patch)
 })

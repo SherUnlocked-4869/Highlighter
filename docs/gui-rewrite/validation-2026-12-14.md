@@ -218,3 +218,23 @@ delta so no pointer movement is lost.
   `--window long-capture-overlay --payload .tmp-test/long-overlay-smoke.json --demo --smoke` → exit 0.
 - still not in the product entry: the long-capture domain keeps creating the WebView overlay
   window; the controller is untouched.
+## Long-capture overlay product switch (2026-12-14 late 6)
+
+- `main.js`: createLongCaptureDomain receives `canOpenNativeLongOverlay` / `openNativeLongOverlay` /
+  `closeNativeLongOverlay` through guiHost.openWindow('long-capture-overlay', payload, { onExit })
+  (kept at 1245 lines by merging existing dependency lines and appending canOpen to an existing one).
+- `main/domains/long-capture/index.js`: with the native host enabled the WebView overlay page is
+  not loaded; the domain opens the native overlay after the controller loads, sets `nativeOverlay`,
+  skips the WebView editing/active IPC sends, closes the native window in closeLongCapture and
+  turns a native window exit into closeLongCapture; a spawn failure falls back to loading the
+  WebView overlay page.
+- new `test/long-capture-overlay-native.test.js` (4 tests): native replaces the WebView overlay and
+  gets the init bounds; editing/lockedAxis/active flow into overlaySnapshot; bounds are clamped,
+  pushed to the controller and only apply while editing; native exit closes the take; disabled
+  host / failed spawn falls back to the WebView page.
+
+| Command | Result |
+| --- | --- |
+| `node --test test/long-capture-overlay-native.test.js` | 4 passed |
+| long-capture + image-split + record-native regression set | 51 passed |
+| `npm run check` | ok (main.js 1245 lines) |
