@@ -348,16 +348,18 @@ function registerAllIpc({
   // Feature 3 (spec section 3): construct the document recognizer and attach it to the
   // recognition domain before any result window can ask for it. Collaborators are the
   // same AI client / provider resolver the rest of the app uses; crops are local sharp.
+  let documentRecognitionService = null
   if (recognitionDomain && typeof recognitionDomain.attachDocumentRecognizer === 'function' &&
       aiClient && typeof aiClient.convertImage === 'function') {
-    recognitionDomain.attachDocumentRecognizer(createDocumentRecognitionService({
+    documentRecognitionService = createDocumentRecognitionService({
       convertImage: aiClient.convertImage,
       resolveProvider: (settings) => resolveVisionAiProvider(settings),
       sharp: (input) => require('sharp')(input),
       fs,
       path,
       log
-    }))
+    })
+    recognitionDomain.attachDocumentRecognizer(documentRecognitionService)
   }
 
   registerCaptureIpc({
@@ -469,6 +471,7 @@ function registerAllIpc({
     clipboard,
     nativeImage,
     dialog,
+    documentService: documentRecognitionService,
     log,
     getGuiHost: () => guiHost
   })

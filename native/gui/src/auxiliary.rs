@@ -13,6 +13,7 @@ use egui::{
     Ui, Vec2,
 };
 
+use crate::aux_document::{self, DocumentAction, DocumentCtx, DocumentPayload, DocumentState};
 use crate::aux_image_split::{
     self, ImageSplitAction, ImageSplitCtx, ImageSplitPayload, ImageSplitState, OcrBox,
 };
@@ -65,6 +66,12 @@ pub fn run(options: Options) -> eframe::Result<()> {
             [900.0, 600.0],
             "Highlighter 拆分图片",
             "highlighter-image-split",
+        ),
+        "document-recognition" => (
+            [1120.0, 760.0],
+            [720.0, 560.0],
+            "Highlighter 文档识别",
+            "highlighter-document-recognition",
         ),
         _ => (
             [480.0, 640.0],
@@ -128,6 +135,8 @@ struct AuxApp {
     image_split_smart_pending: Option<u64>,
     image_split_smart_requested: bool,
     image_split_ocr_pending: Option<u64>,
+    document_payload: DocumentPayload,
+    document_state: DocumentState,
     quit_on_blur: bool,
     was_focused: bool,
 }
@@ -180,6 +189,13 @@ impl AuxApp {
             })
             .unwrap_or_default();
         let image_split_state = ImageSplitState::new(&image_split_payload);
+        let document_payload = options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| DocumentPayload::from_json_text(&text).ok())
+            .unwrap_or_default();
+        let document_state = DocumentState::default();
         Self {
             kind,
             quit_on_blur: !options.demo,
@@ -202,6 +218,8 @@ impl AuxApp {
             image_split_smart_pending: None,
             image_split_smart_requested: false,
             image_split_ocr_pending: None,
+            document_payload,
+            document_state,
             was_focused: false,
         }
     }
@@ -445,6 +463,119 @@ impl eframe::App for AuxApp {
                                 self.image_split_pending = Some(id);
                             }
                             _ => {}
+                        }
+                    });
+            }
+            "document-recognition" => {
+                let payload = self.document_payload.clone();
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(palette.bg))
+                    .show(ctx, |ui| {
+                        let mut dctx = DocumentCtx {
+                            palette: &palette,
+                            lang: self.lang,
+                            icons: &mut self.icons,
+                            images: &mut self.images,
+                        };
+                        match aux_document::render(
+                            ui,
+                            &payload,
+                            &mut self.document_state,
+                            &mut dctx,
+                        ) {
+                            DocumentAction::None => {}
+                            DocumentAction::Close => {
+                                self.bridge.call(
+                                    "document.cancel",
+                                    serde_json::json!({ "requestId": payload.request_id }),
+                                );
+                                close = true;
+                            }
+                            DocumentAction::CopyMarkdown => {
+                                ui.ctx()
+                                    .copy_text(self.document_state.current_markdown(&payload));
+                            }
+                            DocumentAction::ExportMarkdown => {
+                                self.bridge.call(
+                                    "document.export",
+                                    serde_json::json!({ "requestId": payload.request_id }),
+                                );
+                            }
+                            DocumentAction::EditBlock { block_id, text } => {
+                                self.bridge.call(
+                                    "document.block",
+                                    serde_json::json!({
+                                        "requestId": payload.request_id,
+                                        "blockId": block_id,
+                                        "patch": { "text": text }
+                                    }),
+                                );
+                            }
+                            DocumentAction::RetryRegion { region_id } => {
+                                self.bridge.call(
+                                    "document.retry",
+                                    serde_json::json!({
+                                        "requestId": payload.request_id,
+                                        "regionId": region_id
+                                    }),
+                                );
+                            }
+                            DocumentAction::MoveBlock {
+                                block_id,
+                                target_index,
+                            } => {
+                                self.bridge.call(
+                                    "document.move",
+                                    serde_json::json!({
+                                        "requestId": payload.request_id,
+                                        "blockId": block_id,
+                                        "targetIndex": target_index
+                                    }),
+                                );
+                            }
+                            DocumentAction::SetFormula { block_id, latex } => {
+                                self.bridge.call(
+                                    "document.formula",
+                                    serde_json::json!({
+                                        "requestId": payload.request_id,
+                                        "blockId": block_id,
+                                        "latex": latex
+                                    }),
+                                );
+                            }
+                            DocumentAction::FrameFigure {
+                                figure_id,
+                                block_id,
+                                ..
+                            } => {
+                                self.bridge.call(
+                                    "document.figure-frame",
+                                    serde_json::json!({
+                                        "requestId": payload.request_id,
+                                        "figureId": figure_id,
+                                        "blockId": block_id,
+                                        "box": null
+                                    }),
+                                );
+                            }
+                            DocumentAction::ExportFigure { figure_id } => {
+                                self.bridge.call(
+                                    "document.figure-export",
+                                    serde_json::json!({
+                                        "requestId": payload.request_id,
+                                        "figureId": figure_id
+                                    }),
+                                );
+                            }
+                            DocumentAction::CopyFigure { figure_id } => {
+                                self.bridge.call(
+                                    "document.figure-copy",
+                                    serde_json::json!({
+                                        "requestId": payload.request_id,
+                                        "figureId": figure_id
+                                    }),
+                                );
+                            }
                         }
                     });
             }

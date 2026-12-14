@@ -92,6 +92,7 @@ function createGuiCommands({
   nativeImage,
   shell,
   dialog = null,
+  documentService = null,
   log = () => {},
   getGuiHost = () => null
 } = {}) {
@@ -533,6 +534,108 @@ function createGuiCommands({
       const { buildXlsxBuffer } = require('./table-workbook')
       fs.writeFileSync(result.filePath, buildXlsxBuffer(rows))
       return { ok: true, filePath: result.filePath }
+    },
+
+    'document.get': (params) => {
+      if (!documentService) throw commandError('DOCUMENT_UNAVAILABLE', 'document recognition is unavailable')
+      return documentService.getResult({ requestId: text(params.requestId, 'requestId', 96) })
+    },
+
+    'document.block': (params) => {
+      if (!documentService) throw commandError('DOCUMENT_UNAVAILABLE', 'document recognition is unavailable')
+      return documentService.updateBlock({
+        requestId: text(params.requestId, 'requestId', 96),
+        blockId: text(params.blockId, 'blockId', 96),
+        patch: optionalObject(params.patch)
+      })
+    },
+
+    'document.retry': (params) => {
+      if (!documentService) throw commandError('DOCUMENT_UNAVAILABLE', 'document recognition is unavailable')
+      return documentService.retryRegion({
+        requestId: text(params.requestId, 'requestId', 96),
+        regionId: text(params.regionId, 'regionId', 96),
+        settings: getSettings()
+      })
+    },
+
+    'document.move': (params) => {
+      if (!documentService) throw commandError('DOCUMENT_UNAVAILABLE', 'document recognition is unavailable')
+      return documentService.moveBlock({
+        requestId: text(params.requestId, 'requestId', 96),
+        blockId: text(params.blockId, 'blockId', 96),
+        targetIndex: Math.max(0, Math.trunc(Number(params.targetIndex) || 0))
+      })
+    },
+
+    'document.formula': (params) => {
+      if (!documentService) throw commandError('DOCUMENT_UNAVAILABLE', 'document recognition is unavailable')
+      return documentService.updateFormula({
+        requestId: text(params.requestId, 'requestId', 96),
+        blockId: text(params.blockId, 'blockId', 96),
+        latex: text(params.latex, 'latex', 4000)
+      })
+    },
+
+    'document.figure-frame': (params) => {
+      if (!documentService) throw commandError('DOCUMENT_UNAVAILABLE', 'document recognition is unavailable')
+      return documentService.setFigureFrame({
+        requestId: text(params.requestId, 'requestId', 96),
+        figureId: params.figureId === undefined ? '' : text(params.figureId, 'figureId', 96),
+        blockId: params.blockId === undefined ? '' : text(params.blockId, 'blockId', 96),
+        box: Array.isArray(params.box) ? params.box.slice(0, 4).map(Number) : null
+      })
+    },
+
+    'document.export': async (params) => {
+      if (!documentService) throw commandError('DOCUMENT_UNAVAILABLE', 'document recognition is unavailable')
+      const activeDialog = resolveDialog()
+      if (!activeDialog) throw commandError('DIALOG_UNAVAILABLE', 'save dialog is unavailable')
+      const result = await activeDialog.showSaveDialog({
+        title: t('recognition.document.action.export-markdown'),
+        defaultPath: path.join(documentsDirectory(), 'Highlighter_document.md'),
+        filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }]
+      })
+      if (!result || result.canceled || !result.filePath) return { canceled: true }
+      return documentService.exportMarkdown({
+        requestId: text(params.requestId, 'requestId', 96),
+        filePath: result.filePath
+      })
+    },
+
+    'document.cancel': (params) => {
+      if (!documentService) throw commandError('DOCUMENT_UNAVAILABLE', 'document recognition is unavailable')
+      return documentService.cancel({ requestId: text(params.requestId, 'requestId', 96) })
+    },
+
+    'document.figure-copy': (params) => {
+      if (!documentService) throw commandError('DOCUMENT_UNAVAILABLE', 'document recognition is unavailable')
+      const result = documentService.figurePng({
+        requestId: text(params.requestId, 'requestId', 96),
+        figureId: text(params.figureId, 'figureId', 96)
+      })
+      if (!result || result.ok !== true || !result.buffer) return { ok: false, code: result?.code || 'unknown-figure' }
+      clipboard.writeImage(nativeImage.createFromBuffer(result.buffer))
+      return { ok: true }
+    },
+
+    'document.figure-export': async (params) => {
+      if (!documentService) throw commandError('DOCUMENT_UNAVAILABLE', 'document recognition is unavailable')
+      const result = documentService.figurePng({
+        requestId: text(params.requestId, 'requestId', 96),
+        figureId: text(params.figureId, 'figureId', 96)
+      })
+      if (!result || result.ok !== true || !result.buffer) return { ok: false, code: result?.code || 'unknown-figure' }
+      const activeDialog = resolveDialog()
+      if (!activeDialog) throw commandError('DIALOG_UNAVAILABLE', 'save dialog is unavailable')
+      const saved = await activeDialog.showSaveDialog({
+        title: t('recognition.document.action.export-figure'),
+        defaultPath: path.join(documentsDirectory(), result.fileName || 'figure.png'),
+        filters: [{ name: 'PNG', extensions: ['png'] }]
+      })
+      if (!saved || saved.canceled || !saved.filePath) return { canceled: true }
+      fs.writeFileSync(saved.filePath, result.buffer)
+      return { ok: true, filePath: saved.filePath }
     },
 
     'image-split.choose-file': async () => {

@@ -8,9 +8,9 @@ Branch: `rust/gui-main-window` (base `58e6dd77`).
 | --- | --- |
 | `cargo fmt --manifest-path native/gui/Cargo.toml --check` | ok |
 | `cargo clippy --manifest-path native/gui/Cargo.toml --all-targets -- -D warnings` | ok |
-| `cargo test --manifest-path native/gui/Cargo.toml` | **158 passed / 0 failed / 2 ignored** (43 lib + 115 integration) |
+| `cargo test --manifest-path native/gui/Cargo.toml` | **177 passed / 0 failed / 2 ignored** (43 lib + 134 integration) |
 | `npm run test:gui` | same cargo test target |
-| `npm run build:gui` | `native/gui/bin/HighlighterGui.exe` **9,759,744 bytes** |
+| `npm run build:gui` | `native/gui/bin/HighlighterGui.exe` **9,874,944 bytes** |
 | `HighlighterGui.exe --demo --smoke --route home` | exit 0 |
 | `HighlighterGui.exe --window clipboard --demo --smoke` | exit 0 |
 | `HighlighterGui.exe --window search --demo --smoke` | exit 0 |
@@ -48,9 +48,9 @@ Size + mtime before/after, unchanged:
 
 | Artifact | Bytes |
 | --- | ---: |
-| `dist/Highlighter-Setup-5.2.1.exe` | 165,521,149 |
-| `dist/Highlighter-5.2.1-portable.exe` | 151,828,236 |
-| `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 9,759,744 |
+| `dist/Highlighter-Setup-5.2.1.exe` | 165,546,777 |
+| `dist/Highlighter-5.2.1-portable.exe` | 151,856,839 |
+| `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 9,874,944 |
 
 `app.asar` contains `main/services/gui-bridge.js`, `gui-commands.js` and
 `gui-host.js`; `extraResources` contains the native executable at
@@ -78,7 +78,7 @@ with a certificate and a real desktop session.
 
 ## Known gaps at this record
 
-- WebView windows not migrated: document recognition, paragraph review,
+- WebView windows not migrated: paragraph review,
   recording control bar/editor, pin, long capture,
   capture/annotation toolbar. The main window, clipboard panel, local search
   and the table/QR recognition window are native. The image split editor is native

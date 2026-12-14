@@ -96,6 +96,8 @@ function createRecognitionDomain(deps) {
   } = deps
   const openNativeRecognition = typeof deps.openNativeRecognition === 'function' ? deps.openNativeRecognition : null
   const canOpenNativeRecognition = typeof deps.canOpenNativeRecognition === 'function' ? deps.canOpenNativeRecognition : null
+  const openNativeDocument = typeof deps.openNativeDocument === 'function' ? deps.openNativeDocument : null
+  const canOpenNativeDocument = typeof deps.canOpenNativeDocument === 'function' ? deps.canOpenNativeDocument : null
 
   const recognitionWindows = new Set()
   // Document recognition: the recognizer is built by the IPC assembly (it owns aiClient and
@@ -240,6 +242,14 @@ function createRecognitionDomain(deps) {
         })
       return null
     }
+    if (isDocument && openNativeDocument && typeof canOpenNativeDocument === 'function' && canOpenNativeDocument()) {
+      void prepareNativeDocument(regions, options)
+        .then((payload) => openNativeDocument(payload))
+        .catch((error) => {
+          log('Native document window failed:', error?.message || String(error))
+        })
+      return null
+    }
     const settings = getSettings()
     const pagePath = path.join(rootDirectory, 'recognition', 'recognition.html')
     const win = createLocalWindow(pagePath, {
@@ -349,6 +359,61 @@ function createRecognitionDomain(deps) {
         const text = decodeQrDataUrl(dataUrl)
         if (!text) throw new Error(t('recognition.error.qr-not-found'))
         payload.qr = { text }
+      }
+    } catch (error) {
+      payload.error = error?.message || String(error)
+    }
+    return payload
+  }
+
+  async function prepareNativeDocument(regions, options) {
+    const recognizer = requireDocumentRecognizer()
+    const settings = getSettings()
+    const requestId = require('node:crypto').randomUUID()
+    const payload = {
+      requestId,
+      imageBase64: imagePayloadBase64(regions[0]?.dataUrl),
+      pageWidth: Math.round(Number(regions[0]?.page?.width) || regions[0]?.width || 0),
+      pageHeight: Math.round(Number(regions[0]?.page?.height) || regions[0]?.height || 0),
+      regions: regions.map((region) => ({
+        id: region.id,
+        width: Math.round(Number(region.page?.width) || region.width || 0),
+        height: Math.round(Number(region.page?.height) || region.height || 0)
+      })),
+      blocks: [],
+      figures: [],
+      warnings: [],
+      markdown: '',
+      error: null
+    }
+    try {
+      const answer = await recognizer.run({
+        requestId,
+        regions,
+        settings,
+        signal: new AbortController().signal,
+        local: options?.local === true
+      })
+      if (!answer || answer.ok !== true || !answer.result) {
+        payload.error = answer?.code || 'document-recognition-failed'
+        return payload
+      }
+      const result = answer.result
+      payload.regions = result.regions.map((region) => ({
+        id: region.id,
+        width: Math.round(Number(region.page?.width) || region.width || 0),
+        height: Math.round(Number(region.page?.height) || region.height || 0)
+      }))
+      payload.blocks = result.blocks
+      payload.figures = result.figures.map((figure) => ({
+        ...figure,
+        imageDataUrl: figure.imageDataUrl || ''
+      }))
+      payload.warnings = result.warnings
+      payload.markdown = documentRecognition.composeMarkdown(result.blocks)
+      if (result.regions[0]?.page) {
+        payload.pageWidth = result.regions[0].page.width
+        payload.pageHeight = result.regions[0].page.height
       }
     } catch (error) {
       payload.error = error?.message || String(error)

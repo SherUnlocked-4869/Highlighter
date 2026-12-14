@@ -2,7 +2,7 @@
 
 本文档记录把 Electron 主设置窗口（`config/config.html`）迁移到 Rust + eframe/egui 原生 GUI 的目标、架构、逐页状态与验收方式。工作分支为 `rust/gui-main-window`，crate 位于 `native/gui`。
 
-> 当前状态（2026-12-14）：主窗口 15 个路由全部由原生 egui 渲染；设置、历史、用量、剪贴板、模型、更新、数据目录等写操作经本地认证桥回到 Electron 主进程（唯一写入者）；打包版默认由 Rust 主窗接管入口，可用设置/环境变量回滚。剪贴板面板、本地搜索、识别结果的表格/二维码窗口、图片拆分编辑器已迁为原生；文档识别、段落审阅、录制工作台与编辑器/贴图/长截图/截图标注工具栏仍由 WebView 渲染，属于本分支剩余工作。PDF/打印导出已由原生页面触发，复用主进程 `printToPDF` 的不可见辅助页，不存在用户可见的打印 WebView 窗口。
+> 当前状态（2026-12-14）：主窗口 15 个路由全部由原生 egui 渲染；设置、历史、用量、剪贴板、模型、更新、数据目录等写操作经本地认证桥回到 Electron 主进程（唯一写入者）；打包版默认由 Rust 主窗接管入口，可用设置/环境变量回滚。剪贴板面板、本地搜索、识别结果的表格/二维码窗口、文档识别窗口、图片拆分编辑器已迁为原生；段落审阅、录制工作台与编辑器/贴图/长截图/截图标注工具栏仍由 WebView 渲染，属于本分支剩余工作。PDF/打印导出已由原生页面触发，复用主进程 `printToPDF` 的不可见辅助页，不存在用户可见的打印 WebView 窗口。
 
 ## 1. 目标与边界
 
@@ -146,13 +146,14 @@ clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 | 剪贴板面板 | 托盘/快捷键/设置页“打开” | 原生 `--window clipboard`：列表/搜索/类型筛选/复制/固定/删除/清空/缩略图；与主进程 sidecar 共用数据 |
 | 本地搜索 | 托盘/快捷键/设置页“打开” | 原生 `--window search`：搜索/结果/打开/定位/复制路径；Everything 未就绪显示错误 |
 | 识别结果（表格/二维码） | 采集工具栏/历史 OCR | 原生 `--window recognition --payload <json>`：表格网格、二维码文本、复制、打开链接、导出 Excel/Markdown；源图预览 |
+| 文档识别结果 | 采集“文档识别” | 原生 `--window document-recognition --payload <json>`：源图/区域、块编辑、公式、重试、上移下移、Markdown 复制/导出、图表导出/复制；框选图表仅发起宿主请求 |
 | 图片拆分编辑器 | 截图/贴图/历史“拆分图片” | 原生 `--window image-split --payload <json>`：智能空白带（OCR 框保护）/等分/精确/网格切线、撤销重做、缩放、导出；文本框叠加绘制仍待补 |
 
 ### 4.2 仍由 WebView 渲染的窗口
 
 以下窗口尚未迁移，原生入口启用时仍由 Electron 创建（不影响主窗与已迁移面板）：
 
-- 文档识别结果与段落审阅（表格/二维码已原生）；
+- 段落审阅；
 - 录屏工作台控制条、录制编辑器；
 - 贴图窗口、长截图覆盖层；
 - 截图选择/标注工具栏；
@@ -179,19 +180,19 @@ npm run check
 最近一次本分支结果：
 
 ```text
-cargo test         158 passed / 2 ignored（43 lib + 115 集成）
+cargo test         177 passed / 2 ignored（43 lib + 134 集成）
 cargo clippy       ok
 cargo fmt --check  ok
-npm run build:gui  ok（HighlighterGui.exe 9,759,744 bytes）
+npm run build:gui  ok（HighlighterGui.exe 9,874,944 bytes）
 native\gui\bin\HighlighterGui.exe --demo --smoke                exit 0
 native\gui\bin\HighlighterGui.exe --window clipboard --demo --smoke exit 0
 native\gui\bin\HighlighterGui.exe --window search --demo --smoke    exit 0
 node --test gui-*  11 passed
 npm run verify:gui ok（bin 与 packaged 哈希一致；--require-signature 在无证书时按预期失败）
 electron-builder --win dir / nsis portable --x64  ok
-  dist/Highlighter-Setup-5.2.1.exe      165,521,149 bytes
-  dist/Highlighter-5.2.1-portable.exe   151,828,236 bytes
-  resources/native/gui/HighlighterGui.exe 9,759,744 bytes；packaged --demo --smoke exit 0
+  dist/Highlighter-Setup-5.2.1.exe      165,546,777 bytes
+  dist/Highlighter-5.2.1-portable.exe   151,856,839 bytes
+  resources/native/gui/HighlighterGui.exe 9,874,944 bytes；packaged --demo --smoke exit 0
 仓库 npm test      3865 passed / 0 failed
 npm run check      ok
 真实数据 --smoke   exit 0；config/history/usage/clipboard size+mtime 不变
@@ -228,7 +229,7 @@ cargo test --manifest-path native/gui/Cargo.toml --test gallery -- --ignored
 | 系统设置 | ![系统亮色](gui-rewrite/screenshots/settings-system-light.png) | ![系统暗色](gui-rewrite/screenshots/settings-system-dark.png) |
 | 关于 | ![关于亮色](gui-rewrite/screenshots/about-light.png) | ![关于暗色](gui-rewrite/screenshots/about-dark.png) |
 
-子视图证据：`home-shortcuts-*`、`models-provider-editor-light`、`models-feature-light`、`function-settings-*-{capture,ocr,record}`、`local-search-editor-light`、`selection-toolbar-*`，位于 `native/gui/target/screenshots/`，可按需复制到文档目录。原生识别窗：![识别表格](gui-rewrite/screenshots/recognition-table-light.png) ![识别二维码暗色](gui-rewrite/screenshots/recognition-qr-dark.png) ![识别文档亮色](gui-rewrite/screenshots/recognition-document-light.png)。原生拆分编辑器：![拆分亮色](gui-rewrite/screenshots/image-split-light.png) ![拆分暗色](gui-rewrite/screenshots/image-split-dark.png)。
+子视图证据：`home-shortcuts-*`、`models-provider-editor-light`、`models-feature-light`、`function-settings-*-{capture,ocr,record}`、`local-search-editor-light`、`selection-toolbar-*`，位于 `native/gui/target/screenshots/`，可按需复制到文档目录。原生识别窗：![识别表格](gui-rewrite/screenshots/recognition-table-light.png) ![识别二维码暗色](gui-rewrite/screenshots/recognition-qr-dark.png) ![识别文档亮色](gui-rewrite/screenshots/recognition-document-light.png)。原生文档识别窗：![文档识别亮色](gui-rewrite/screenshots/document-recognition-light.png) ![文档识别暗色](gui-rewrite/screenshots/document-recognition-dark.png)。原生拆分编辑器：![拆分亮色](gui-rewrite/screenshots/image-split-light.png) ![拆分暗色](gui-rewrite/screenshots/image-split-dark.png)。
 
 ### 5.3 真实数据只读冒烟
 

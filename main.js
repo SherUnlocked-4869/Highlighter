@@ -702,6 +702,8 @@ recognitionDomain = createRecognitionDomain({
   getSettings,
   openNativeRecognition: (payload) => guiHost?.enabled?.() === true && guiHost.openWindow('recognition', payload).ok === true,
   canOpenNativeRecognition: () => guiHost?.enabled?.() === true,
+  openNativeDocument: (payload) => guiHost?.enabled?.() === true && guiHost.openWindow('document-recognition', payload).ok === true,
+  canOpenNativeDocument: () => guiHost?.enabled?.() === true,
   dataUrlToBuffer,
   recognizeWithPerformance: (...args) => recognizeWithPerformance(...args),
   buildTableFromOcr,
