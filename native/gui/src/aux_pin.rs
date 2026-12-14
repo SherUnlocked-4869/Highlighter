@@ -584,6 +584,8 @@ pub enum PinAction {
     ZoomTo(f32),
     /// The display rotation changed, clockwise, in `0..360`.
     Rotate(i32),
+    /// The context menu toggled whether the pin stays always on top.
+    SetAlwaysOnTop(bool),
     /// The user asked for the annotation surface.
     StartAnnotation,
 }
@@ -826,6 +828,47 @@ fn canvas(
             pick(ctx.lang, "贴图画面", "Pinned picture"),
         )
     });
+
+    if !state.click_through {
+        let lang = ctx.lang;
+        response.context_menu(|ui| {
+            if ui.button(pick(lang, "复制原图", "Copy original")).clicked() {
+                set_action(action, PinAction::Copy);
+                ui.close();
+            }
+            if ui.button(pick(lang, "保存原图", "Save original")).clicked() {
+                set_action(action, PinAction::Save);
+                ui.close();
+            }
+            ui.separator();
+            if ui.button(pick(lang, "旋转 90°", "Rotate 90°")).clicked() {
+                state.rotation = normalize_rotation(state.rotation + 90);
+                state.pan = Vec2::ZERO;
+                set_action(action, PinAction::Rotate(state.rotation));
+                ui.close();
+            }
+            let top_label = if state.always_on_top {
+                pick(lang, "取消置顶", "Stop keeping on top")
+            } else {
+                pick(lang, "置顶", "Always on top")
+            };
+            if ui.button(top_label).clicked() {
+                state.always_on_top = !state.always_on_top;
+                set_action(action, PinAction::SetAlwaysOnTop(state.always_on_top));
+                ui.close();
+            }
+            if ui.button(pick(lang, "点击穿透", "Click-through")).clicked() {
+                state.set_click_through(true);
+                set_action(action, PinAction::ToggleClickThrough(true));
+                ui.close();
+            }
+            ui.separator();
+            if ui.button(pick(lang, "关闭贴图", "Close pin")).clicked() {
+                set_action(action, PinAction::Close);
+                ui.close();
+            }
+        });
+    }
 
     if !state.click_through {
         // At fit scale the picture fills the window, so a drag moves the window

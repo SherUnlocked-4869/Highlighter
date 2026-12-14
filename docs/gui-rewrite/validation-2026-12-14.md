@@ -331,3 +331,13 @@ delta so no pointer movement is lost.
 - tests: `cargo test --test aux_record_editor` → 5 passed (export literal updated; new
   export-settings kittest); fmt/clippy ok; screenshots refreshed (record-editor-{light,dark}.png).
 - still not product-wired: export bridge not implemented; no native editor takeover.
+## Native pin context menu (2026-12-14 late 14)
+
+- `aux_pin.rs`: the canvas now has a right-click context menu with Copy original, Save original,
+  Rotate 90°, always-on-top toggle, Click-through and Close pin. New `PinAction::SetAlwaysOnTop(bool)`.
+- `auxiliary.rs`: maps SetAlwaysOnTop to `pin.action {action:'always-on-top', enabled}` (main's
+  handleNativePinAction already routes that to applyPinAlwaysOnTop).
+- test: `context_menu_offers_the_pin_actions_and_toggles_always_on_top` (secondary click opens,
+  Copy action, always-on-top state flips, Close) → `aux_pin` 24 passed; clippy ok.
+- the menu close item is labelled 关闭贴图 / Close pin to avoid colliding with the toolbar's 关闭.
+- still WebView-only: annotation, OCR/翻译, workspace snapshots, export view/PDF.

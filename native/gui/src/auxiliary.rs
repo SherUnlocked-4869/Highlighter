@@ -1238,6 +1238,18 @@ impl eframe::App for AuxApp {
                                     );
                                 }
                             }
+                            PinAction::SetAlwaysOnTop(enabled) => {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({
+                                            "pinId": pin_id,
+                                            "action": "always-on-top",
+                                            "enabled": enabled
+                                        }),
+                                    );
+                                }
+                            }
                             PinAction::StartAnnotation | PinAction::None => {}
                         }
                     });

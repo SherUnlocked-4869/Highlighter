@@ -884,3 +884,36 @@ fn dragging_while_zoomed_in_pans_the_picture() {
         "a zoomed-in drag should pan the picture"
     );
 }
+
+#[test]
+fn context_menu_offers_the_pin_actions_and_toggles_always_on_top() {
+    let mut harness = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    harness.get_by_label("贴图画面").click_secondary();
+    harness.run();
+    assert!(harness.get_all_by_label("复制原图").count() >= 1);
+    assert!(harness.get_all_by_label("保存原图").count() >= 1);
+    assert!(harness.get_all_by_label("旋转 90°").count() >= 1);
+    assert!(harness.get_all_by_label("取消置顶").count() >= 1);
+    assert!(harness.get_all_by_label("点击穿透").count() >= 1);
+    harness.get_by_label("复制原图").click();
+    harness.run();
+    assert!(harness.state().actions.contains(&PinAction::Copy));
+
+    let mut top = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    top.get_by_label("贴图画面").click_secondary();
+    top.run();
+    top.get_by_label("取消置顶").click();
+    top.run();
+    assert!(top
+        .state()
+        .actions
+        .contains(&PinAction::SetAlwaysOnTop(false)));
+    assert!(!top.state().pin.always_on_top());
+
+    let mut closer = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    closer.get_by_label("贴图画面").click_secondary();
+    closer.run();
+    closer.get_by_label("关闭贴图").click();
+    closer.run();
+    assert!(closer.state().actions.contains(&PinAction::Close));
+}
