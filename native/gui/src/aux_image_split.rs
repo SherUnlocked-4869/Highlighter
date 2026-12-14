@@ -76,6 +76,9 @@ pub struct ImageSplitPayload {
     pub step: u32,
     /// Optional absolute cut positions (source pixels) for the primary axis.
     pub positions: Vec<u32>,
+    /// OCR row boxes in source pixels, used by the "show text boxes" overlay and
+    /// by the host's smart-cut protection.
+    pub ocr_boxes: Vec<OcrBox>,
     /// A user-facing failure reported by the host, if any.
     pub error: Option<String>,
 }
@@ -91,6 +94,7 @@ impl Default for ImageSplitPayload {
             count: 3,
             step: 300,
             positions: Vec::new(),
+            ocr_boxes: Vec::new(),
             error: None,
         }
     }
@@ -167,6 +171,25 @@ impl ImageSplitPayload {
             .map(str::trim)
             .filter(|message| !message.is_empty())
             .map(ToOwned::to_owned);
+        let mut ocr_boxes = Vec::new();
+        if let Some(values) = json.get("ocrBoxes").and_then(serde_json::Value::as_array) {
+            for value in values.iter().take(12000) {
+                let x0 = value.get("x0").and_then(serde_json::Value::as_u64);
+                let y0 = value.get("y0").and_then(serde_json::Value::as_u64);
+                let x1 = value.get("x1").and_then(serde_json::Value::as_u64);
+                let y1 = value.get("y1").and_then(serde_json::Value::as_u64);
+                if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (x0, y0, x1, y1) {
+                    if x1 > x0 && y1 > y0 {
+                        ocr_boxes.push(OcrBox {
+                            x0: x0 as u32,
+                            y0: y0 as u32,
+                            x1: x1 as u32,
+                            y1: y1 as u32,
+                        });
+                    }
+                }
+            }
+        }
         Self {
             image,
             width,
@@ -176,6 +199,7 @@ impl ImageSplitPayload {
             count,
             step,
             positions,
+            ocr_boxes,
             error,
         }
     }
@@ -337,6 +361,15 @@ pub struct SplitLine {
     pub axis: String,
     /// Absolute position in source pixels.
     pub at: u32,
+}
+
+/// One OCR text-row box in source pixel coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OcrBox {
+    pub x0: u32,
+    pub y0: u32,
+    pub x1: u32,
+    pub y1: u32,
 }
 
 /// The side effect the host should perform after rendering.
@@ -549,6 +582,7 @@ pub struct ImageSplitState {
     selected: Option<(SplitAxis, usize)>,
     position_input: String,
     show_boxes: bool,
+    ocr_boxes: Vec<OcrBox>,
     zoom: ZoomMode,
     history: Vec<Snapshot>,
     future: Vec<Snapshot>,
@@ -576,6 +610,7 @@ impl Default for ImageSplitState {
             selected: None,
             position_input: String::new(),
             show_boxes: false,
+            ocr_boxes: Vec::new(),
             zoom: ZoomMode::Fit,
             history: Vec::new(),
             future: Vec::new(),
@@ -771,6 +806,24 @@ impl ImageSplitState {
     pub fn toggle_text_boxes(&mut self) -> bool {
         self.show_boxes = !self.show_boxes;
         self.show_boxes
+    }
+
+    /// Replace the OCR overlay boxes. The host fetches them on demand; they are
+    /// never persisted and never touch the cut history.
+    pub fn apply_ocr_boxes(&mut self, boxes: &[OcrBox]) {
+        self.ocr_boxes = boxes
+            .iter()
+            .copied()
+            .filter(|item| item.x1 > item.x0 && item.y1 > item.y0)
+            .take(12000)
+            .collect();
+        if !self.ocr_boxes.is_empty() {
+            self.show_boxes = true;
+        }
+    }
+
+    pub fn ocr_box_count(&self) -> usize {
+        self.ocr_boxes.len()
     }
 
     pub fn set_fit(&mut self) {
@@ -1046,6 +1099,7 @@ impl ImageSplitState {
         self.selected = None;
         self.position_input.clear();
         self.show_boxes = false;
+        self.ocr_boxes.clear();
         self.zoom = ZoomMode::Fit;
         self.history.clear();
         self.future.clear();
@@ -1674,7 +1728,11 @@ fn canvas_area(
     );
     draw_cuts(&painter, state, palette);
     if state.show_boxes {
-        draw_boxes_note(&painter, state, palette, lang);
+        if state.ocr_boxes.is_empty() {
+            draw_boxes_note(&painter, state, palette, lang);
+        } else {
+            draw_ocr_boxes(&painter, state, palette);
+        }
     }
 }
 
@@ -1883,6 +1941,34 @@ fn draw_boxes_note(
         StrokeKind::Inside,
     );
     painter.galley(rect.center() - galley.size() / 2.0, galley, palette.muted);
+}
+
+fn draw_ocr_boxes(painter: &egui::Painter, state: &ImageSplitState, palette: &Palette) {
+    let view = state.view;
+    if view.scale <= 0.0 || !view.image.is_positive() {
+        return;
+    }
+    let clip = painter.clip_rect();
+    for item in &state.ocr_boxes {
+        let rect = Rect::from_min_max(
+            view.image.min + Vec2::new(item.x0 as f32 * view.scale, item.y0 as f32 * view.scale),
+            view.image.min + Vec2::new(item.x1 as f32 * view.scale, item.y1 as f32 * view.scale),
+        );
+        if !rect.intersects(clip) || !view.image.intersects(rect) {
+            continue;
+        }
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(1),
+            palette.primary.gamma_multiply(0.10),
+        );
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(1),
+            Stroke::new(1.0_f32, palette.primary.gamma_multiply(0.75)),
+            StrokeKind::Inside,
+        );
+    }
 }
 
 fn canvas_placeholder(
@@ -2658,6 +2744,7 @@ mod tests {
             count,
             step: 300,
             positions: Vec::new(),
+            ocr_boxes: Vec::new(),
             error: None,
         }
     }

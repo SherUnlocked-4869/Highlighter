@@ -14,7 +14,7 @@ use egui::{
 };
 
 use crate::aux_image_split::{
-    self, ImageSplitAction, ImageSplitCtx, ImageSplitPayload, ImageSplitState,
+    self, ImageSplitAction, ImageSplitCtx, ImageSplitPayload, ImageSplitState, OcrBox,
 };
 use crate::aux_recognition::{
     self, RecognitionAction, RecognitionCtx, RecognitionPayload, RecognitionState,
@@ -261,10 +261,23 @@ impl eframe::App for AuxApp {
                     Reply::Ok(value) => value
                         .get("boxes")
                         .and_then(serde_json::Value::as_array)
-                        .cloned()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| {
+                                    Some(OcrBox {
+                                        x0: item.get("x0")?.as_u64()? as u32,
+                                        y0: item.get("y0")?.as_u64()? as u32,
+                                        x1: item.get("x1")?.as_u64()? as u32,
+                                        y1: item.get("y1")?.as_u64()? as u32,
+                                    })
+                                })
+                                .collect::<Vec<_>>()
+                        })
                         .unwrap_or_default(),
                     Reply::Err(_) => Vec::new(),
                 };
+                self.image_split_state.apply_ocr_boxes(&boxes);
                 self.image_split_ocr_pending = None;
                 let id = self.bridge.call(
                     "image-split.smart-cuts",
@@ -274,7 +287,12 @@ impl eframe::App for AuxApp {
                         "height": self.image_split_payload.height,
                         "axis": self.image_split_state.axis().as_str(),
                         "count": self.image_split_state.count(),
-                        "ocrBoxes": boxes
+                        "ocrBoxes": boxes.iter().map(|item| serde_json::json!({
+                            "x0": item.x0,
+                            "y0": item.y0,
+                            "x1": item.x1,
+                            "y1": item.y1
+                        })).collect::<Vec<_>>()
                     }),
                 );
                 self.image_split_smart_pending = Some(id);

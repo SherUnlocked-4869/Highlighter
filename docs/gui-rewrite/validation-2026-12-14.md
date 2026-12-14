@@ -8,9 +8,9 @@ Branch: `rust/gui-main-window` (base `58e6dd77`).
 | --- | --- |
 | `cargo fmt --manifest-path native/gui/Cargo.toml --check` | ok |
 | `cargo clippy --manifest-path native/gui/Cargo.toml --all-targets -- -D warnings` | ok |
-| `cargo test --manifest-path native/gui/Cargo.toml` | **157 passed / 0 failed / 2 ignored** (43 lib + 114 integration) |
+| `cargo test --manifest-path native/gui/Cargo.toml` | **158 passed / 0 failed / 2 ignored** (43 lib + 115 integration) |
 | `npm run test:gui` | same cargo test target |
-| `npm run build:gui` | `native/gui/bin/HighlighterGui.exe` **9,753,600 bytes** |
+| `npm run build:gui` | `native/gui/bin/HighlighterGui.exe` **9,759,744 bytes** |
 | `HighlighterGui.exe --demo --smoke --route home` | exit 0 |
 | `HighlighterGui.exe --window clipboard --demo --smoke` | exit 0 |
 | `HighlighterGui.exe --window search --demo --smoke` | exit 0 |
@@ -48,9 +48,9 @@ Size + mtime before/after, unchanged:
 
 | Artifact | Bytes |
 | --- | ---: |
-| `dist/Highlighter-Setup-5.2.1.exe` | 165,519,119 |
-| `dist/Highlighter-5.2.1-portable.exe` | 151,827,923 |
-| `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 9,753,600 |
+| `dist/Highlighter-Setup-5.2.1.exe` | 165,521,149 |
+| `dist/Highlighter-5.2.1-portable.exe` | 151,828,236 |
+| `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 9,759,744 |
 
 `app.asar` contains `main/services/gui-bridge.js`, `gui-commands.js` and
 `gui-host.js`; `extraResources` contains the native executable at

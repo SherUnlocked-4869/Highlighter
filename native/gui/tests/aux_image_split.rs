@@ -15,7 +15,8 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_image_split::{
     equal_cuts, precise_cuts, render, ImageSplitAction, ImageSplitCtx, ImageSplitPayload,
-    ImageSplitState, SplitAxis, SplitIssue, SplitLine, SplitMode, SplitUnit, MAX_SPLIT_LINES,
+    ImageSplitState, OcrBox, SplitAxis, SplitIssue, SplitLine, SplitMode, SplitUnit,
+    MAX_SPLIT_LINES,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::icons::IconCache;
@@ -187,6 +188,7 @@ fn base_payload() -> ImageSplitPayload {
         count: 3,
         step: 6,
         positions: Vec::new(),
+        ocr_boxes: Vec::new(),
         error: None,
     }
 }
@@ -201,6 +203,7 @@ fn payload_with(mode: &str, axis: &str, count: u32, width: u32, height: u32) -> 
         count,
         step: 6,
         positions: Vec::new(),
+        ocr_boxes: Vec::new(),
         error: None,
     }
 }
@@ -215,6 +218,28 @@ fn export_actions(harness: &Harness<'_, SplitWindow>) -> Vec<Vec<SplitLine>> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn ocr_boxes_are_kept_and_enable_the_overlay() {
+    let mut state = ImageSplitState::new(&base_payload());
+    assert_eq!(state.ocr_box_count(), 0);
+    state.apply_ocr_boxes(&[
+        OcrBox {
+            x0: 2,
+            y0: 2,
+            x1: 8,
+            y1: 6,
+        },
+        OcrBox {
+            x0: 8,
+            y0: 2,
+            x1: 8,
+            y1: 6,
+        },
+    ]);
+    assert_eq!(state.ocr_box_count(), 1);
+    assert!(state.show_boxes());
 }
 
 // ---------------------------------------------------------------------------

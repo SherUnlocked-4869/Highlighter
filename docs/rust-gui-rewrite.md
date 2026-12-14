@@ -179,19 +179,19 @@ npm run check
 最近一次本分支结果：
 
 ```text
-cargo test         132 passed / 2 ignored（40 lib + 92 集成）
+cargo test         158 passed / 2 ignored（43 lib + 115 集成）
 cargo clippy       ok
 cargo fmt --check  ok
-npm run build:gui  ok（HighlighterGui.exe 9,753,600 bytes）
+npm run build:gui  ok（HighlighterGui.exe 9,759,744 bytes）
 native\gui\bin\HighlighterGui.exe --demo --smoke                exit 0
 native\gui\bin\HighlighterGui.exe --window clipboard --demo --smoke exit 0
 native\gui\bin\HighlighterGui.exe --window search --demo --smoke    exit 0
 node --test gui-*  11 passed
 npm run verify:gui ok（bin 与 packaged 哈希一致；--require-signature 在无证书时按预期失败）
 electron-builder --win dir / nsis portable --x64  ok
-  dist/Highlighter-Setup-5.2.1.exe      165,519,119 bytes
-  dist/Highlighter-5.2.1-portable.exe   151,827,923 bytes
-  resources/native/gui/HighlighterGui.exe 9,753,600 bytes；packaged --demo --smoke exit 0
+  dist/Highlighter-Setup-5.2.1.exe      165,521,149 bytes
+  dist/Highlighter-5.2.1-portable.exe   151,828,236 bytes
+  resources/native/gui/HighlighterGui.exe 9,759,744 bytes；packaged --demo --smoke exit 0
 仓库 npm test      3865 passed / 0 failed
 npm run check      ok
 真实数据 --smoke   exit 0；config/history/usage/clipboard size+mtime 不变
