@@ -146,7 +146,7 @@ clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 | 剪贴板面板 | 托盘/快捷键/设置页“打开” | 原生 `--window clipboard`：列表/搜索/类型筛选/复制/固定/删除/清空/缩略图；与主进程 sidecar 共用数据 |
 | 本地搜索 | 托盘/快捷键/设置页“打开” | 原生 `--window search`：搜索/结果/打开/定位/复制路径；Everything 未就绪显示错误 |
 | 识别结果（表格/二维码） | 采集工具栏/历史 OCR | 原生 `--window recognition --payload <json>`：表格网格、二维码文本、复制、打开链接、导出 Excel/Markdown；源图预览 |
-| 图片拆分编辑器 | 截图/贴图/历史“拆分图片” | 原生 `--window image-split --payload <json>`：等分/精确/网格切线、撤销重做、缩放、导出；智能模式当前用等分预览，文本框开关未接 OCR |
+| 图片拆分编辑器 | 截图/贴图/历史“拆分图片” | 原生 `--window image-split --payload <json>`：智能空白带/等分/精确/网格切线、撤销重做、缩放、导出；文本框开关未接 OCR |
 
 ### 4.2 仍由 WebView 渲染的窗口
 
@@ -182,17 +182,17 @@ npm run check
 cargo test         132 passed / 2 ignored（40 lib + 92 集成）
 cargo clippy       ok
 cargo fmt --check  ok
-npm run build:gui  ok（HighlighterGui.exe 9,747,968 bytes）
+npm run build:gui  ok（HighlighterGui.exe 9,752,576 bytes）
 native\gui\bin\HighlighterGui.exe --demo --smoke                exit 0
 native\gui\bin\HighlighterGui.exe --window clipboard --demo --smoke exit 0
 native\gui\bin\HighlighterGui.exe --window search --demo --smoke    exit 0
 node --test gui-*  11 passed
 npm run verify:gui ok（bin 与 packaged 哈希一致；--require-signature 在无证书时按预期失败）
 electron-builder --win dir / nsis portable --x64  ok
-  dist/Highlighter-Setup-5.2.1.exe      165,517,234 bytes
-  dist/Highlighter-5.2.1-portable.exe   151,817,074 bytes
-  resources/native/gui/HighlighterGui.exe 9,747,968 bytes；packaged --demo --smoke exit 0
-仓库 npm test      3863 passed / 0 failed
+  dist/Highlighter-Setup-5.2.1.exe      165,518,527 bytes
+  dist/Highlighter-5.2.1-portable.exe   151,823,467 bytes
+  resources/native/gui/HighlighterGui.exe 9,752,576 bytes；packaged --demo --smoke exit 0
+仓库 npm test      3864 passed / 0 failed
 npm run check      ok
 真实数据 --smoke   exit 0；config/history/usage/clipboard size+mtime 不变
 ```

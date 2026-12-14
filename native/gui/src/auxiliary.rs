@@ -125,6 +125,8 @@ struct AuxApp {
     image_split_state: ImageSplitState,
     image_split_file_path: String,
     image_split_pending: Option<u64>,
+    image_split_smart_pending: Option<u64>,
+    image_split_smart_requested: bool,
     quit_on_blur: bool,
     was_focused: bool,
 }
@@ -196,6 +198,8 @@ impl AuxApp {
             image_split_state,
             image_split_file_path,
             image_split_pending: None,
+            image_split_smart_pending: None,
+            image_split_smart_requested: false,
             was_focused: false,
         }
     }
@@ -229,6 +233,44 @@ impl eframe::App for AuxApp {
                 Some(Reply::Err(_)) => self.image_split_pending = None,
                 None => ctx.request_repaint_after(Duration::from_millis(50)),
             }
+        }
+        if let Some(id) = self.image_split_smart_pending {
+            match self.bridge.take(id) {
+                Some(Reply::Ok(value)) => {
+                    if let Some(positions) =
+                        value.get("positions").and_then(serde_json::Value::as_array)
+                    {
+                        let positions = positions
+                            .iter()
+                            .filter_map(serde_json::Value::as_u64)
+                            .map(|at| at as u32)
+                            .collect::<Vec<_>>();
+                        self.image_split_state.apply_smart_positions(&positions);
+                    }
+                    self.image_split_smart_pending = None;
+                }
+                Some(Reply::Err(_)) => self.image_split_smart_pending = None,
+                None => ctx.request_repaint_after(Duration::from_millis(50)),
+            }
+        }
+        if self.kind == "image-split"
+            && !self.image_split_smart_requested
+            && self.image_split_payload.mode == "smart"
+            && !self.image_split_file_path.is_empty()
+            && self.image_split_payload.image.is_some()
+        {
+            self.image_split_smart_requested = true;
+            let id = self.bridge.call(
+                "image-split.smart-cuts",
+                serde_json::json!({
+                    "filePath": self.image_split_file_path,
+                    "width": self.image_split_payload.width,
+                    "height": self.image_split_payload.height,
+                    "axis": self.image_split_state.axis().as_str(),
+                    "count": self.image_split_state.count()
+                }),
+            );
+            self.image_split_smart_pending = Some(id);
         }
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
         let mut close = false;

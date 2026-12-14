@@ -616,6 +616,36 @@ function createGuiCommands({
       }
     },
 
+    'image-split.smart-cuts': async (params) => {
+      const filePath = text(params.filePath, 'filePath', 4096)
+      if (!fs.existsSync(filePath)) throw commandError('INVALID_IMAGE', 'the image is missing')
+      const width = Number(params.width) || 0
+      const height = Number(params.height) || 0
+      if (width < 2 || height < 2) throw commandError('INVALID_ARGUMENT', 'invalid image dimensions')
+      const axis = params.axis === 'horizontal' ? 'horizontal' : 'vertical'
+      const expectedBlocks = Math.max(1, Math.min(100, Math.trunc(Number(params.count) || 3)))
+      const length = axis === 'vertical' ? width : height
+      const profiles = await splitService().profiles({ filePath, axis })
+      const imageSplit = require('../../shared/image-split')
+      const computed = imageSplit.computeSmartCuts(
+        {
+          length,
+          expectedBlocks,
+          profiles,
+          ocrBoxes: Array.isArray(params.ocrBoxes) ? params.ocrBoxes : []
+        },
+        {
+          axis,
+          searchRatio: imageSplit.LIMITS.smartSearchRatio,
+          ocrGuardPx: imageSplit.LIMITS.ocrGuardPx
+        }
+      )
+      return {
+        positions: computed.cuts.map((cut) => cut.position),
+        warnings: computed.warnings
+      }
+    },
+
     'record.workbench-state': () => invokeRecord('workbenchState', {}),
     'record.workbench-windows': () => invokeRecord('workbenchWindows', {}),
     'record.workbench-start': (params) => invokeRecord('workbenchStart', optionalObject(params)),

@@ -199,3 +199,27 @@ test('workspace.revision changes when a tracked file changes', async () => {
   assert.notEqual(first, second)
   fs.rmSync(root, { recursive: true, force: true })
 })
+
+test('image-split smart cuts use the shared profile search', async () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const path = require('node:path')
+  const sharp = require('sharp')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-smart-cuts-'))
+  const file = path.join(root, 'source.png')
+  await sharp({ create: { width: 120, height: 90, channels: 3, background: '#ffffff' } })
+    .png()
+    .toFile(file)
+  const { commands } = create()
+  const result = await commands.invoke('image-split.smart-cuts', {
+    filePath: file,
+    width: 120,
+    height: 90,
+    axis: 'vertical',
+    count: 3
+  })
+  assert.ok(Array.isArray(result.positions))
+  assert.ok(result.positions.length >= 1)
+  assert.ok(result.positions.every((at) => at > 0 && at < 120))
+  fs.rmSync(root, { recursive: true, force: true })
+})

@@ -827,6 +827,38 @@ impl ImageSplitState {
         true
     }
 
+    /// Replace the primary axis cuts with positions computed by the host's smart
+    /// profile search. Used when the host answers [`ImageSplitAction`] with
+    /// `image-split.smart-cuts`.
+    pub fn apply_smart_positions(&mut self, positions: &[u32]) -> bool {
+        if !self.initialized {
+            return false;
+        }
+        let axis = self.primary_axis();
+        let length = self.axis_length(axis);
+        if length < 2 || positions.is_empty() {
+            return false;
+        }
+        let mut values = positions
+            .iter()
+            .copied()
+            .filter(|at| *at > 0 && *at < length)
+            .collect::<Vec<_>>();
+        values.sort_unstable();
+        values.dedup();
+        values.truncate(MAX_SPLIT_LINES);
+        if values.is_empty() {
+            return false;
+        }
+        self.push_history();
+        self.mode = SplitMode::Smart;
+        *self.cuts_mut(axis) = cut_list(values);
+        self.selected = None;
+        self.issue = None;
+        self.fix_selection();
+        true
+    }
+
     pub fn has_manual_cuts(&self) -> bool {
         self.vertical
             .iter()
