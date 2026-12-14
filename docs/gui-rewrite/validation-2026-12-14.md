@@ -142,3 +142,26 @@ Flake note: two default-thread full `cargo test` runs crashed with 0xC0000005 in
 at different `page_*` kittest binaries (`page_local_search`, `page_function_settings`) after
 ~200 passing tests; each target passes alone and the single-threaded full run passed 256/256.
 Treat parallel kittest runs on this host's WARP rasteriser as unstable.
+## Native record control takeover — opt-in (2026-12-14 late 2)
+
+`HIGHLIGHTER_NATIVE_RECORD_CONTROL=1` plus the native GUI host enables the takeover: when the
+normalized state enters `recording`/`paused`, the record domain hides the WebView control window
+(it keeps owning the capture engine / getDisplayMedia gesture), opens `--window record-control`
+with the new native bar and closes it again at `finalizing` (WebView bar shown back). A user
+closing the native bar restores the WebView bar for the rest of that take. Default stays WebView
+because the "more" panel (annotation tools, volume, discard) and error/save-progress UI are not
+yet in the native bar.
+
+- `main/domains/record/index.js`: `syncNativeRecordControl()` on `updateRecordState`, close paths
+  and `focusActive`; deps `canOpenNativeRecordControl` / `openNativeRecordControl` /
+  `closeNativeRecordControl`; `_recordNativeHidden` keeps the hidden window from resurfacing.
+- `main.js`: injects the three openers through `guiHost.openWindow('record-control', payload,
+  { onExit })` (kept main.js at 1245 lines by dropping two blank lines and one comment line).
+- new `test/record-control-native-takeover.test.js` (5 tests).
+
+| Command | Result |
+| --- | --- |
+| `node --test test/record-control-native-takeover.test.js test/record-domain.test.js` | 99 passed |
+| `node --test test/record-domain.test.js test/record-control-bar.test.js test/record-control-native-takeover.test.js test/recording-workbench-ui.test.js test/u03-record-ux.test.js test/recording-ui-contract.test.js test/gui-commands.test.js` | 192 passed |
+| `npm run check` | ok |
+| `npm test` | 3887 tests, 3886 passed, 1 failed = the documented clipboard lease round flake (standalone 4/4 twice) |

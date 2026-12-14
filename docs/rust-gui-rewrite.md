@@ -158,7 +158,7 @@ clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 以下窗口尚未迁移，原生入口启用时仍由 Electron 创建（不影响主窗与已迁移面板）：
 
 - 划词 action/结果窗：工具栏 AI 动作已切到原生 `--window action`，通过 `action.poll` 回放流式事件、`action.ask/stop` 跟进；置顶、打开设置与重试按钮尚未接宿主，SelectionWindowManager 仍负责回收/托盘；
-- 录屏工作台控制条：原生 `--window record-control` 渲染器已落地（`aux_record_control.rs`：状态/计时/暂停继续/完成/麦克风静音；桥命令 `record.control-state` / `record.control-action`），**产品入口尚未切换**——录制仍显示 WebView 控制窗（`getDisplayMedia` 手势也要求它可见）；倒计时/音频预检/更多面板/标注/错误提示等仍待接。录制编辑器仍是 WebView；
+- 录制控制条：原生 `--window record-control` 渲染器（`aux_record_control.rs`）与**实验性接管**已落地。`HIGHLIGHTER_NATIVE_RECORD_CONTROL=1` 且 native GUI host 启用时，状态进入 recording/paused 会隐藏 WebView 控制窗（保留采集引擎与 `getDisplayMedia` 手势）、打开原生条（计时/暂停继续/完成/麦克风静音），finalizing 时关闭原生条并恢复 WebView；用户关闭原生条则该 take 余下时间恢复 WebView。**默认仍走 WebView**：更多面板（标注工具/音量/放弃本次）、倒计时/音频预检/错误/保存进度等 UI 尚未迁到原生条，默认接管会丢功能，所以用环境变量 opt-in。录制编辑器仍是 WebView；
 - 贴图窗口的高级路径：静态贴图已走原生 `--window pin`（见 §4.1）。标注/文本层、OCR/翻译结果、实时窗口贴图、长截图贴图、崩溃恢复保留以及“导出当前视图/PDF”仍由 WebView pin 负责；这些入口在创建时自动保留 WebView 窗口，不会进入原生贴图；
 - 长截图覆盖层；
 - 截图选择/标注工具栏；

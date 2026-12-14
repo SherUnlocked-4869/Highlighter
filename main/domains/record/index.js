@@ -641,11 +641,19 @@ function createRecordDomain(deps) {
     // the existing pin domain (budget, placement, opacity, recovery all stay in one place).
     // Injected as a value like the capture domain's copy, because main.js constructs the pin
     // domain before this one; absent here means the channel degrades to `pin-unavailable`.
-    pinDomain = null
+    pinDomain = null,
+    // Native recording control bar (optional): while a take is recording/paused the
+    // WebView control window (engine owner, getDisplayMedia gesture) is hidden and
+    // the native `--window record-control` bar is shown until the take finalizes.
+    canOpenNativeRecordControl = null,
+    openNativeRecordControl = null,
+    closeNativeRecordControl = null
   } = deps
 
   let recordWindow = null
   let recordFrameWindow = null
+  let nativeRecordControl = null
+  let nativeRecordControlDismissed = false
   // projectId -> editor BrowserWindow. The editor owns a project LEASE: while an editor window is
   // open the project cannot be deleted (contract §4.4: an editing reference blocks immediate delete).
   const editorWindows = new Map()
@@ -1500,7 +1508,71 @@ function createRecordDomain(deps) {
     // off). The native side stops delivering as soon as the disable returns, and the finish-time
     // media mapping also drops anything whose wall time falls inside a paused interval.
     if (previous.status !== next.status) syncEventTrackKeyboard(next.status === 'recording')
+    syncNativeRecordControl()
     return next
+  }
+
+  // Native record-control takeover. The WebView control window stays alive (and keeps
+  // owning getDisplayMedia/MediaRecorder) but is hidden while the recording is live;
+  // the native bar renders the same normalized state and its actions come back through
+  // record.control-action -> issueCommand. A user closing the native bar restores the
+  // WebView bar for the rest of that take instead of reopening in a loop.
+  function syncNativeRecordControl() {
+    const control = recordWindow
+    const state = control && !control.isDestroyed() ? control._recordState : null
+    const active = !!control && !!state && (state.status === 'recording' || state.status === 'paused')
+    if (!active) {
+      nativeRecordControlDismissed = false
+      if (nativeRecordControl) {
+        nativeRecordControl = null
+        try { if (typeof closeNativeRecordControl === 'function') closeNativeRecordControl() } catch {}
+      }
+      if (control && !control.isDestroyed() && control._recordNativeHidden === true) {
+        control._recordNativeHidden = false
+        try { control.show(); control.focus() } catch {}
+      }
+      return
+    }
+    if (nativeRecordControl || nativeRecordControlDismissed) return
+    // Opt-in until the more/annotation/error surfaces reach the native bar: enabling it by
+    // default would hide the WebView "more" panel (annotation tools, volume, discard).
+    if (process.env.HIGHLIGHTER_NATIVE_RECORD_CONTROL !== '1') return
+    if (typeof canOpenNativeRecordControl !== 'function' || canOpenNativeRecordControl() !== true) return
+    if (typeof openNativeRecordControl !== 'function') return
+    const payload = {
+      sessionId: control._recordSessionId || '',
+      mode: RECORD_MODES.includes(control._recordMode) ? control._recordMode : DEFAULT_RECORD_MODE,
+      title: '',
+      microphone: control._recordCaptureConfig?.audio?.microphone === true
+    }
+    let opened = false
+    try {
+      opened = openNativeRecordControl(payload, {
+        onExit: () => {
+          // Only a window the user closed themselves lands here; main-initiated closes
+          // clear nativeRecordControl first.
+          if (!nativeRecordControl) return
+          nativeRecordControl = null
+          nativeRecordControlDismissed = true
+          if (recordWindow && !recordWindow.isDestroyed()) {
+            recordWindow._recordNativeHidden = false
+            try { recordWindow.show(); recordWindow.focus() } catch {}
+          }
+        }
+      }) === true
+    } catch (error) {
+      log('Native record control open failed:', error.message)
+      opened = false
+    }
+    if (!opened) return
+    nativeRecordControl = payload.sessionId || 'native'
+    control._recordNativeHidden = true
+    try {
+      if (typeof control.webContents?.setBackgroundThrottling === 'function') {
+        control.webContents.setBackgroundThrottling(false)
+      }
+    } catch {}
+    try { control.hide() } catch {}
   }
 
   // DEV-04: forwards the recording/paused state to the event-track host when the take opted into
@@ -1566,6 +1638,7 @@ function createRecordDomain(deps) {
   function focusActive() {
     const control = recordWindow
     if (!control || control.isDestroyed()) return false
+    if (control._recordNativeHidden === true) return true
     try {
       if (typeof control.isMinimized === 'function' && control.isMinimized()) control.restore()
       control.show()
@@ -1635,6 +1708,7 @@ function createRecordDomain(deps) {
     if (draining) beginRecordingCleanup()
     try {
       if (recordWindow === control) recordWindow = null
+      if (recordWindow === null) syncNativeRecordControl()
       if (recordFrameWindow === frame) recordFrameWindow = null
       if (control) refreshTray()
       // R4 §2.2: the window-source watch must never outlive the control bar.
@@ -2711,6 +2785,7 @@ function createRecordDomain(deps) {
         abandonProjectCapture(controlWindow, 'closed').catch((error) => log('Recording project abandon failed:', error.message))
       ]
       if (recordWindow === controlWindow) recordWindow = null
+      if (recordWindow === null) syncNativeRecordControl()
       if (recordFrameWindow?._recordOwner === controlWindow) {
         const ownedFrame = recordFrameWindow
         recordFrameWindow = null

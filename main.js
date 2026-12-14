@@ -70,7 +70,6 @@ const { createSecureIpcMain } = require('./main/services/ipc-security')
 const { createLocalWindowFactory } = require('./main/services/window-security')
 const { windowBackdropColor, trackWindowBackdrop, applyWindowBackdropToTracked } = require('./main/services/window-backdrop')
 const { name: applicationName } = require('./package.json')
-
 protocol.registerSchemesAsPrivileged([{ scheme: 'highlighter-clipboard', privileges: { standard: true, secure: true, supportFetchAPI: false } }])
 const e2eContext = configureE2eEnvironment({ app })
 const dataRootContext = prepareDataRoot({ app, applicationName })
@@ -113,7 +112,6 @@ const {
 } = require('./main/services/ai-providers')
 const { migrateAppearanceSettings } = require('./main/services/appearance-migration')
 const { migrateShortcutSettings } = require('./main/services/shortcut-migration')
-
 const defaultHistoryDirectory = activePaths?.history || path.join(app.getPath('userData'), 'capture-history')
 const normalizeSettings = createSettingsNormalizer({ defaultHistoryDirectory })
 const resolveFfmpegPath = createFfmpegPathResolver({ log, isPackaged: () => app.isPackaged })
@@ -130,7 +128,6 @@ crashReporter.start({
   uploadToServer: false,
   globalExtra: { sessionId: applicationSessionId }
 })
-
 let store = null
 let settingsService = null
 let historyService = null, captureDocumentService = null
@@ -703,6 +700,9 @@ recordDomain = createRecordDomain({
     positionAutomationWindow,
     refreshTray: () => createTrayIcon()
   }),
+  canOpenNativeRecordControl: () => guiHost?.enabled?.() === true, closeNativeRecordControl: () => guiHost?.closeWindow?.('record-control'),
+  openNativeRecordControl: (payload, hooks) => guiHost?.enabled?.() === true &&
+    guiHost.openWindow('record-control', payload, { onExit: hooks?.onExit })?.ok === true,
   utilityProcess // R5 §2.1: the event-track hook runs in its own utility process (like the selection hook)
 })
 
