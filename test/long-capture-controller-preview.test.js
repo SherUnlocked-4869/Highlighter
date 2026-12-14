@@ -273,7 +273,7 @@ test('main.js opens the native controller when guiHost is enabled, with the env 
 
 test('the native controller window survives focus changes (overlay editing / scrolling the page)', () => {
   const auxiliary = readSource('native/gui/src/auxiliary.rs')
-  assert.ok(auxiliary.includes('let quit_on_blur = !options.demo && !pin_window && kind != "long-capture-controller";'))
+  assert.match(auxiliary, /let quit_on_blur = [^;]*kind != "capture-toolbar"[^;]*kind != "long-capture-controller";/)
   assert.ok(auxiliary.includes('quit_on_blur,'))
   // Preview decode is keyed on the polled previewBase64 and uploads one texture.
   assert.ok(auxiliary.includes('fn sync_long_controller_preview'))

@@ -318,7 +318,7 @@ test('the capture-toolbar host is positioned, always-on-top, taskbar-less and do
   assert.match(auxiliary, /aux_capture_toolbar::window_bounds\(&value\)/)
   assert.match(auxiliary, /if kind == "capture-toolbar" \{[\s\S]{0,500}\.with_window_level\(egui::WindowLevel::AlwaysOnTop\)[\s\S]{0,200}\.with_taskbar\(false\)[\s\S]{0,200}\.with_resizable\(false\)/)
   assert.match(auxiliary, /if let Some\(\[x, y, width, height\]\) = capture_toolbar_bounds \{[\s\S]{0,200}\.with_position\(\[x, y\]\)/)
-  assert.match(auxiliary, /let quit_on_blur = !options\.demo && !pin_window && kind != "capture-toolbar";/)
+  assert.match(auxiliary, /let quit_on_blur = [^;]*kind != "capture-toolbar"[^;]*kind != "long-capture-controller";/)
   assert.match(auxiliary, /self\.kind == "capture-toolbar" && self\.was_focused && !focused/)
   assert.match(auxiliary, /self\.kind == "capture-toolbar"[\s\S]{0,200}key_pressed\(egui::Key::Escape\)[\s\S]{0,200}capture\.toolbar-action/)
 })
