@@ -23,6 +23,7 @@ struct EditorWindow {
     theme: Theme,
     lang: Language,
     actions: Vec<RecordEditorAction>,
+    preview: Option<egui::TextureHandle>,
 }
 
 impl EditorWindow {
@@ -42,6 +43,7 @@ impl EditorWindow {
             theme,
             lang,
             actions: Vec::new(),
+            preview: None,
         }
     }
 }
@@ -55,6 +57,7 @@ impl eframe::App for EditorWindow {
                     let editor_ctx = RecordEditorCtx {
                         palette: &self.theme.palette,
                         lang: self.lang,
+                        preview: self.preview.as_ref(),
                     };
                     render(ui, &self.payload, &mut self.state, &editor_ctx)
                 };
@@ -284,4 +287,48 @@ fn reload_button_emits_the_reload_action() {
         .state()
         .actions
         .contains(&RecordEditorAction::Reload));
+}
+
+#[test]
+fn a_preview_texture_is_drawn_inside_the_stage() {
+    let p = payload();
+    let state = RecordEditorState::new(&p);
+    let mut harness = build_harness(p, state, Mode::Light, Language::ZhCn);
+    let pixels = [0u8, 255, 0, 255].repeat(16);
+    let image = egui::ColorImage::from_rgba_unmultiplied([4, 4], &pixels);
+    let texture = harness.ctx.load_texture(
+        "record-editor-preview-test",
+        image,
+        egui::TextureOptions::LINEAR,
+    );
+    harness.state_mut().preview = Some(texture);
+    harness.run();
+    let rendered = harness
+        .render()
+        .expect("wgpu renderer should produce an image");
+    let green = rendered
+        .pixels()
+        .filter(|pixel| pixel[1] > 180 && pixel[0] < 120 && pixel[2] < 120)
+        .count();
+    assert!(
+        green > 50,
+        "preview texture did not reach the stage: {green} green pixels"
+    );
+
+    assert_eq!(
+        highlighter_gui::aux_record_editor::decode_base64("aGk="),
+        Some(b"hi".to_vec())
+    );
+    assert_eq!(
+        highlighter_gui::aux_record_editor::decode_base64("aGk"),
+        Some(b"hi".to_vec())
+    );
+    assert_eq!(
+        highlighter_gui::aux_record_editor::decode_base64("!!"),
+        None
+    );
+    assert_eq!(
+        highlighter_gui::aux_record_editor::decode_base64(""),
+        Some(Vec::new())
+    );
 }

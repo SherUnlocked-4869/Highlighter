@@ -155,3 +155,8 @@ test('record.editor-reload returns a fresh editor init payload', async () => {
   const noId = await harness.controller.editorReloadFromBridge(null, {})
   assert.deepEqual(noId, { ok: false, code: 'not-found' })
 })
+test('record.editor-thumbnail reports missing ffmpeg and missing ids without spawning', async () => {
+  const harness = createHarness()
+  assert.deepEqual(await harness.controller.editorThumbnailFromBridge(null, {}), { ok: false, code: 'not-found' })
+  assert.deepEqual(await harness.controller.editorThumbnailFromBridge(null, { projectId: 'p1' }), { ok: false, code: 'ffmpeg-unavailable' })
+})

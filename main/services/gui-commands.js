@@ -944,6 +944,7 @@ function createGuiCommands({
     'record.editor-export-status': (params) =>
       invokeRecord('editorExportStatusFromBridge', optionalObject(params)),
     'record.editor-reload': (params) => invokeRecord('editorReloadFromBridge', optionalObject(params)),
+    'record.editor-thumbnail': (params) => invokeRecord('editorThumbnailFromBridge', optionalObject(params)),
 
     'record.control-state': () => invokeRecord('controlState', {}),
     'record.control-action': (params) => invokeRecord('controlAction', optionalObject(params)),

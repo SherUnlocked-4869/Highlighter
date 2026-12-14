@@ -294,6 +294,9 @@ struct AuxApp {
     record_editor_export_task_id: String,
     record_editor_export_request_id: String,
     record_editor_reload_pending: Option<u64>,
+    record_editor_preview: Option<egui::TextureHandle>,
+    record_editor_thumbnail_pending: Option<u64>,
+    record_editor_thumbnail_requested: bool,
     capture_toolbar_state: CaptureToolbarState,
     long_controller_payload: LongCaptureControllerPayload,
     long_controller_state: LongCaptureControllerState,
@@ -494,6 +497,9 @@ impl AuxApp {
             record_editor_export_task_id: String::new(),
             record_editor_export_request_id: String::new(),
             record_editor_reload_pending: None,
+            record_editor_preview: None,
+            record_editor_thumbnail_pending: None,
+            record_editor_thumbnail_requested: false,
             capture_toolbar_state,
             long_controller_payload,
             long_controller_state,
@@ -951,12 +957,55 @@ impl eframe::App for AuxApp {
                             {
                                 self.record_editor_state = RecordEditorState::new(&next);
                                 self.record_editor_payload = next;
+                                self.record_editor_preview = None;
+                                self.record_editor_thumbnail_requested = false;
+                                self.record_editor_thumbnail_pending = None;
                             }
                         }
                     }
                     ctx.request_repaint();
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(80));
+                }
+            }
+            if !self.record_editor_thumbnail_requested && self.bridge.online() {
+                if let Some(id) = self.record_editor_thumbnail_pending {
+                    if let Some(reply) = self.bridge.take(id) {
+                        self.record_editor_thumbnail_pending = None;
+                        self.record_editor_thumbnail_requested = true;
+                        if let Reply::Ok(value) = reply {
+                            if let Some(encoded) =
+                                value.get("imageBase64").and_then(serde_json::Value::as_str)
+                            {
+                                if let Some(bytes) = aux_record_editor::decode_base64(encoded) {
+                                    if let Ok(image) = image::load_from_memory(&bytes) {
+                                        let rgba = image.to_rgba8();
+                                        let color = egui::ColorImage::from_rgba_unmultiplied(
+                                            [rgba.width() as usize, rgba.height() as usize],
+                                            rgba.as_raw(),
+                                        );
+                                        self.record_editor_preview = Some(ctx.load_texture(
+                                            "record-editor-preview",
+                                            color,
+                                            egui::TextureOptions::LINEAR,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        ctx.request_repaint();
+                    } else {
+                        ctx.request_repaint_after(Duration::from_millis(80));
+                    }
+                } else {
+                    let id = self.bridge.call(
+                        "record.editor-thumbnail",
+                        serde_json::json!({
+                            "projectId": self.record_editor_payload.project_id,
+                            "timeMs": 0
+                        }),
+                    );
+                    self.record_editor_thumbnail_pending = Some(id);
                 }
             }
             if matches!(
@@ -1627,6 +1676,7 @@ impl eframe::App for AuxApp {
                         let editor_ctx = RecordEditorCtx {
                             palette: &palette,
                             lang: self.lang,
+                            preview: self.record_editor_preview.as_ref(),
                         };
                         match aux_record_editor::render(
                             ui,

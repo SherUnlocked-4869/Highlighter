@@ -3368,6 +3368,45 @@ function createRecordDomain(deps) {
     return { status: 'accepted', task: submitted.task, targetPath, requestId }
   }
 
+  // One still frame of the source for the native editor's stage preview (no playback yet).
+  // Runs ffmpeg with an argument array (no shell) and returns base64 PNG or a code.
+  async function bridgeEditorThumbnail(payload = {}) {
+    const id = text(payload.projectId)
+    if (!id) return { ok: false, code: 'not-found' }
+    const service = projectServiceOrNull()
+    if (!service) return { ok: false, code: 'project-service-unavailable' }
+    const sourcePath = await service.sourcePathOf(id).catch(() => '')
+    if (!sourcePath) return { ok: false, code: 'source-unavailable' }
+    const recordingService = typeof getRecordingService === 'function' ? getRecordingService() : null
+    const ffmpegPath = recordingService?.ffmpegPath || ''
+    if (!ffmpegPath) return { ok: false, code: 'ffmpeg-unavailable' }
+    const timeMs = Math.max(0, Math.round(Number(payload.timeMs) || 0))
+    const args = [
+      '-hide_banner', '-loglevel', 'error',
+      '-ss', (timeMs / 1000).toFixed(3),
+      '-i', sourcePath,
+      '-frames:v', '1',
+      '-vf', 'scale=480:-2',
+      '-f', 'image2pipe',
+      '-vcodec', 'png',
+      'pipe:1'
+    ]
+    const { execFile } = require('node:child_process')
+    try {
+      const bytes = await new Promise((resolve, reject) => {
+        execFile(ffmpegPath, args, { encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
+          if (error) reject(error)
+          else resolve(stdout)
+        })
+      })
+      if (!bytes || bytes.length === 0) return { ok: false, code: 'thumbnail-empty' }
+      return { ok: true, mime: 'image/png', imageBase64: Buffer.from(bytes).toString('base64') }
+    } catch (error) {
+      log('Recording editor thumbnail failed:', id, error?.message || error)
+      return { ok: false, code: 'thumbnail-failed' }
+    }
+  }
+
   // Reload the editor init payload for a native record-editor window (re-probe after a recovery
   // attempt, or a plain refresh). Mirrors the WebView editorReload path without a sender.
   async function bridgeEditorReload(payload = {}) {
@@ -4213,6 +4252,7 @@ function createRecordDomain(deps) {
       editorExportFromBridge: async (_event, payload = {}) => bridgeEditorExport(payload),
       editorExportStatusFromBridge: async (_event, payload = {}) => bridgeEditorExportStatus(payload),
       editorReloadFromBridge: async (_event, payload = {}) => bridgeEditorReload(payload),
+      editorThumbnailFromBridge: async (_event, payload = {}) => bridgeEditorThumbnail(payload),
       editorExport: async (event, payload = {}) => {
         assertManagedDataWritable()
         const win = requireEditorSender(event)

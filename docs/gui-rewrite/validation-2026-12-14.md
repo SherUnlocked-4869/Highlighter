@@ -433,3 +433,17 @@ delta so no pointer movement is lost.
 - `cargo test` (target2, RUST_TEST_THREADS=1) → **286 passed / 0 failed / 2 ignored**, 29 targets.
 - `npm test` → **3904 passed / 0 failed** (first run, no flake).
 - `npm run check`, `cargo fmt --check`, clippy → ok.
+## Native editor still-frame preview (2026-12-14 late 23)
+
+- `main/domains/record/index.js`: new `bridgeEditorThumbnail` (execFile ffmpeg with an argument array,
+  `-ss <time> -i source -frames:v 1 -vf scale=480:-2 -f image2pipe -vcodec png pipe:1`, returns
+  `{ok:true, mime:'image/png', imageBase64}` or a code); controller `editorThumbnailFromBridge`;
+  gui-commands `record.editor-thumbnail`.
+- `aux_record_editor.rs`: `RecordEditorCtx.preview: Option<&TextureHandle>`, stage draws a fitted
+  centre-cropped texture when present (else the time placeholder), `decode_base64` helper.
+- `auxiliary.rs`: record-editor host requests record.editor-thumbnail once after opening (timeMs 0),
+  decodes base64 → image::load_from_memory → ColorImage → ctx.load_texture('record-editor-preview'),
+  resets and refetches on reload.
+- tests: aux_record_editor 8 passed (new preview pixel test + decode_base64 asserts; ran
+  --test-threads=1 after one WARP access-violation flake), Node bridge + gui tests 22 passed;
+  clippy ok; smoke exit 0.

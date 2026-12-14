@@ -408,3 +408,19 @@ test('record.editor-reload routes to the recording controller bridge method', as
   assert.equal(answer.ok, true)
   assert.deepEqual(calls, [{ projectId: 'p1' }])
 })
+
+test('record.editor-thumbnail routes to the recording controller bridge method', async () => {
+  const calls = []
+  const { commands } = create({
+    overrides: {
+      recordController: {
+        editorThumbnailFromBridge: async (_event, params) => {
+          calls.push(params)
+          return { ok: true }
+        }
+      }
+    }
+  })
+  await commands.invoke('record.editor-thumbnail', { projectId: 'p1', timeMs: 0 })
+  assert.deepEqual(calls, [{ projectId: 'p1', timeMs: 0 }])
+})

@@ -7,7 +7,7 @@
 //! `editorInitPayload` shape and poll a native editor state.
 
 use egui::{
-    Align, CornerRadius, FontFamily, FontId, Label, Layout, Rect, RichText, Sense, Stroke,
+    Align, Color32, CornerRadius, FontFamily, FontId, Label, Layout, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, UiBuilder, Vec2,
 };
 
@@ -256,6 +256,8 @@ pub enum RecordEditorAction {
 pub struct RecordEditorCtx<'a> {
     pub palette: &'a Palette,
     pub lang: Language,
+    /// Optional still frame for the stage (fetched from `record.editor-thumbnail`).
+    pub preview: Option<&'a egui::TextureHandle>,
 }
 
 fn format_time(ms: u64) -> String {
@@ -394,18 +396,35 @@ pub fn render(
         Stroke::new(1.0_f32, palette.line_2),
         StrokeKind::Inside,
     );
-    let stage_center = stage_rect.center();
-    body.painter().text(
-        stage_center,
-        egui::Align2::CENTER_CENTER,
-        format!(
-            "{} · {}",
-            format_time(state.trim_start_ms),
-            format_time(state.trim_end_ms)
-        ),
-        FontId::new(18.0, FontFamily::Monospace),
-        palette.ink,
-    );
+    let mut drawn_preview = false;
+    if let Some(preview) = ctx.preview {
+        let size = preview.size_vec2();
+        if size.x > 0.0 && size.y > 0.0 {
+            let scale = (stage_rect.width() / size.x).min(stage_rect.height() / size.y);
+            let fitted = Rect::from_center_size(stage_rect.center(), size * scale);
+            body.painter().image(
+                preview.id(),
+                fitted,
+                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            drawn_preview = true;
+        }
+    }
+    if !drawn_preview {
+        let stage_center = stage_rect.center();
+        body.painter().text(
+            stage_center,
+            egui::Align2::CENTER_CENTER,
+            format!(
+                "{} · {}",
+                format_time(state.trim_start_ms),
+                format_time(state.trim_end_ms)
+            ),
+            FontId::new(18.0, FontFamily::Monospace),
+            palette.ink,
+        );
+    }
 
     let duration = payload.duration_ms.max(1);
     let track_height = 34.0;
@@ -632,4 +651,31 @@ pub fn render(
     });
 
     action
+}
+
+/// Minimal standard-base64 decoder for the editor's preview frame payload.
+pub fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for &byte in text.as_bytes() {
+        if matches!(byte, b'=' | b'\n' | b'\r' | b' ') {
+            continue;
+        }
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buffer >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
 }
