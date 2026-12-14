@@ -188,3 +188,17 @@ yet in the native bar.
 | `cargo test --test aux_record_control` | 7 passed |
 | `npm run check` | ok |
 | `npm test` (four traps) | 3887 passed / 0 failed |
+## Native long-capture selection overlay renderer (2026-12-14 late 4)
+
+Renderer-only increment (not wired to a `--window` host or the product entry yet):
+`native/gui/src/aux_long_capture.rs` + `native/gui/tests/aux_long_capture.rs` (8 tests) implement the
+long-capture selection overlay: accent/ok border, status label, 8 resize handles while editing,
+drag-move and corner/edge resize, locked-axis move along the stitch direction, 80 px minimum and
+display clamping, active → ok colour. The drag hit-test uses the press origin so a corner handle
+does not slip away once egui's drag threshold is crossed, and the drag-start frame keeps its
+delta so no pointer movement is lost.
+
+- screenshots: `docs/gui-rewrite/screenshots/long-capture-overlay-light.png` / `-dark.png`.
+- tests: `cargo test --test aux_long_capture` → 8 passed; `cargo fmt --check` and clippy ok.
+- next step: `--window long-capture-overlay` host + `long-capture.overlay-state` / overlay-bounds
+  bridge commands, then swap the WebView overlay window for the native one (hidden state host).

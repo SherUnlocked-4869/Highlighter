@@ -9,6 +9,7 @@ pub mod app;
 pub mod aux_action;
 pub mod aux_document;
 pub mod aux_image_split;
+pub mod aux_long_capture;
 pub mod aux_paragraph;
 pub mod aux_pin;
 pub mod aux_recognition;
