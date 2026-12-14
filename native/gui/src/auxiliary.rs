@@ -39,6 +39,26 @@ pub fn run(options: Options) -> eframe::Result<()> {
         .clone()
         .unwrap_or_else(|| "clipboard".to_owned());
     let workspace = Workspace::load(&options);
+    // Pin windows are positioned and sized by the Electron host (window bounds are
+    // separate from the source pixel size); the same payload also names the pin so
+    // the window can poll its session for main -> window commands.
+    let pin_json: Option<serde_json::Value> = if kind == "pin" {
+        options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    } else {
+        None
+    };
+    let pin_window_bounds = pin_json.as_ref().and_then(|value| {
+        Some((
+            value.get("windowX")?.as_f64()?,
+            value.get("windowY")?.as_f64()?,
+            value.get("windowWidth")?.as_f64()?,
+            value.get("windowHeight")?.as_f64()?,
+        ))
+    });
     let (size, min, title, app_id) = match kind.as_str() {
         "search" => (
             [840.0, 620.0],
@@ -71,20 +91,19 @@ pub fn run(options: Options) -> eframe::Result<()> {
             "highlighter-document-recognition",
         ),
         "pin" => {
-            let (width, height) = options
-                .payload
-                .as_deref()
-                .and_then(|path| std::fs::read_to_string(path).ok())
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-                .and_then(|value| {
-                    let width = value.get("width")?.as_u64()?;
-                    let height = value.get("height")?.as_u64()?;
-                    Some((width as f32, height as f32))
+            let (width, height) = pin_window_bounds
+                .map(|(_, _, width, height)| (width as f32, height as f32))
+                .or_else(|| {
+                    pin_json.as_ref().and_then(|value| {
+                        let width = value.get("width")?.as_u64()?;
+                        let height = value.get("height")?.as_u64()?;
+                        Some((width as f32, height as f32))
+                    })
                 })
                 .unwrap_or((480.0, 360.0));
             (
-                [width.clamp(160.0, 1600.0), height.clamp(120.0, 1200.0)],
-                [160.0, 120.0],
+                [width.clamp(48.0, 8000.0), height.clamp(48.0, 8000.0)],
+                [48.0, 48.0],
                 "Highlighter",
                 "highlighter-pin",
             )
@@ -108,7 +127,7 @@ pub fn run(options: Options) -> eframe::Result<()> {
             "highlighter-clipboard",
         ),
     };
-    let viewport = egui::ViewportBuilder::default()
+    let mut viewport = egui::ViewportBuilder::default()
         .with_title(title)
         .with_app_id(app_id)
         .with_inner_size(size)
@@ -116,6 +135,25 @@ pub fn run(options: Options) -> eframe::Result<()> {
         .with_decorations(false)
         .with_resizable(true)
         .with_transparent(kind == "pin");
+    if let Some((x, y, _, _)) = pin_window_bounds {
+        viewport = viewport.with_position([x as f32, y as f32]);
+    }
+    if let Some(pin) = pin_json.as_ref() {
+        let always_on_top = pin
+            .get("alwaysOnTop")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+        if always_on_top {
+            viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnTop);
+        }
+        let click_through = pin
+            .get("clickThrough")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if click_through {
+            viewport = viewport.with_mouse_passthrough(true);
+        }
+    }
     let viewport = if options.smoke {
         viewport
             .with_visible(false)
@@ -169,6 +207,12 @@ struct AuxApp {
     pin_payload: PinPayload,
     pin_state: PinState,
     pin_file_path: String,
+    pin_id: String,
+    pin_cursor: u64,
+    pin_poll_pending: Option<u64>,
+    pin_ready_sent: bool,
+    pin_last_outer: Option<[f32; 4]>,
+    pin_expected_outer: Option<[f32; 4]>,
     action_payload: ActionPayload,
     action_state: ActionState,
     action_cursor: u64,
@@ -254,6 +298,18 @@ impl AuxApp {
                     .map(str::to_owned)
             })
             .unwrap_or_default();
+        let pin_id = options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| {
+                value
+                    .get("pinId")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
         let pin_window = kind == "pin";
         let action_payload = options
             .payload
@@ -299,6 +355,12 @@ impl AuxApp {
             pin_payload,
             pin_state,
             pin_file_path,
+            pin_id,
+            pin_cursor: 0,
+            pin_poll_pending: None,
+            pin_ready_sent: false,
+            pin_last_outer: None,
+            pin_expected_outer: None,
             action_payload,
             action_state,
             action_cursor,
@@ -308,6 +370,135 @@ impl AuxApp {
             paragraph_poll_pending: None,
             was_focused: false,
         }
+    }
+
+    /// Apply one main -> window pin command drained from `pin.poll`.
+    fn apply_pin_command(
+        &mut self,
+        ctx: &egui::Context,
+        command: &serde_json::Value,
+        close: &mut bool,
+    ) {
+        let kind = command
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        match kind {
+            "show" => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                let level = if self.pin_state.always_on_top() {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                };
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+            }
+            "hide" => ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false)),
+            "focus" => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
+            "close" => *close = true,
+            "bounds" => {
+                let x = command.get("x").and_then(serde_json::Value::as_f64);
+                let y = command.get("y").and_then(serde_json::Value::as_f64);
+                let width = command.get("width").and_then(serde_json::Value::as_f64);
+                let height = command.get("height").and_then(serde_json::Value::as_f64);
+                if let (Some(x), Some(y)) = (x, y) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                        x as f32, y as f32,
+                    )));
+                }
+                if let (Some(width), Some(height)) = (width, height) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                        width as f32,
+                        height as f32,
+                    )));
+                }
+                if let (Some(x), Some(y), Some(width), Some(height)) = (x, y, width, height) {
+                    self.pin_expected_outer =
+                        Some([x as f32, y as f32, width as f32, height as f32]);
+                }
+            }
+            "opacity" => {
+                if let Some(value) = command.get("value").and_then(serde_json::Value::as_f64) {
+                    self.pin_state.set_opacity(value as f32);
+                }
+            }
+            "zoom" => {
+                if let Some(value) = command.get("value").and_then(serde_json::Value::as_f64) {
+                    self.pin_state.set_zoom(value as f32);
+                }
+            }
+            "rotation" => {
+                if let Some(degrees) = command.get("degrees").and_then(serde_json::Value::as_i64) {
+                    self.pin_state.set_rotation(degrees as i32);
+                }
+            }
+            "click-through" => {
+                let enabled = command
+                    .get("enabled")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                self.pin_state.set_click_through(enabled);
+                ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(enabled));
+            }
+            "always-on-top" => {
+                let enabled = command
+                    .get("enabled")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                self.pin_state.set_always_on_top(enabled);
+                let level = if enabled {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                };
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+            }
+            _ => {}
+        }
+    }
+
+    /// Tell the host when the user dragged the native window, so bounds, snapping,
+    /// tray listing and workspace snapshots stay authoritative in the pin domain.
+    fn report_pin_outer(&mut self, ctx: &egui::Context) {
+        let Some(outer) = ctx.input(|input| input.viewport().outer_rect) else {
+            return;
+        };
+        let current = [outer.min.x, outer.min.y, outer.width(), outer.height()];
+        let changed = self.pin_last_outer.is_some_and(|last| {
+            (last[0] - current[0]).abs() > 0.5
+                || (last[1] - current[1]).abs() > 0.5
+                || (last[2] - current[2]).abs() > 0.5
+                || (last[3] - current[3]).abs() > 0.5
+        });
+        if !changed {
+            if self.pin_last_outer.is_none() {
+                self.pin_last_outer = Some(current);
+            }
+            return;
+        }
+        self.pin_last_outer = Some(current);
+        if let Some(expected) = self.pin_expected_outer.take() {
+            let same = (expected[0] - current[0]).abs() <= 2.0
+                && (expected[1] - current[1]).abs() <= 2.0
+                && (expected[2] - current[2]).abs() <= 2.0
+                && (expected[3] - current[3]).abs() <= 2.0;
+            if same {
+                return;
+            }
+        }
+        let alt = ctx.input(|input| input.modifiers.alt);
+        self.bridge.call(
+            "pin.action",
+            serde_json::json!({
+                "pinId": self.pin_id,
+                "action": "moved",
+                "x": current[0].round(),
+                "y": current[1].round(),
+                "width": current[2].round(),
+                "height": current[3].round(),
+                "altKey": alt
+            }),
+        );
     }
 }
 
@@ -517,8 +708,36 @@ impl eframe::App for AuxApp {
                 ctx.request_repaint_after(Duration::from_millis(200));
             }
         }
-        let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
         let mut close = false;
+        if self.kind == "pin" && !self.pin_id.is_empty() && self.bridge.online() {
+            if let Some(id) = self.pin_poll_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.pin_poll_pending = None;
+                    if let Reply::Ok(value) = reply {
+                        self.pin_cursor = value
+                            .get("cursor")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(self.pin_cursor);
+                        if let Some(commands) =
+                            value.get("commands").and_then(serde_json::Value::as_array)
+                        {
+                            for command in commands {
+                                self.apply_pin_command(ctx, command, &mut close);
+                            }
+                        }
+                    }
+                }
+                ctx.request_repaint_after(Duration::from_millis(50));
+            } else {
+                let id = self.bridge.call(
+                    "pin.poll",
+                    serde_json::json!({ "pinId": self.pin_id, "since": self.pin_cursor }),
+                );
+                self.pin_poll_pending = Some(id);
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        }
+        let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             close = true;
         }
@@ -763,6 +982,7 @@ impl eframe::App for AuxApp {
             }
             "pin" => {
                 let payload = self.pin_payload.clone();
+                let pin_id = self.pin_id.clone();
                 egui::CentralPanel::default()
                     .frame(Frame::new().fill(Color32::TRANSPARENT))
                     .show(ctx, |ui| {
@@ -773,9 +993,22 @@ impl eframe::App for AuxApp {
                             images: &mut self.images,
                         };
                         match aux_pin::render(ui, &payload, &mut self.pin_state, &mut pctx) {
-                            PinAction::Close => close = true,
+                            PinAction::Close => {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({ "pinId": pin_id, "action": "close" }),
+                                    );
+                                }
+                                close = true;
+                            }
                             PinAction::Copy => {
-                                if !self.pin_file_path.is_empty() {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({ "pinId": pin_id, "action": "copy" }),
+                                    );
+                                } else if !self.pin_file_path.is_empty() {
                                     self.bridge.call(
                                         "pin.copy",
                                         serde_json::json!({ "filePath": self.pin_file_path }),
@@ -783,7 +1016,12 @@ impl eframe::App for AuxApp {
                                 }
                             }
                             PinAction::Save => {
-                                if !self.pin_file_path.is_empty() {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({ "pinId": pin_id, "action": "save" }),
+                                    );
+                                } else if !self.pin_file_path.is_empty() {
                                     self.bridge.call(
                                         "pin.save",
                                         serde_json::json!({ "filePath": self.pin_file_path }),
@@ -791,15 +1029,62 @@ impl eframe::App for AuxApp {
                                 }
                             }
                             PinAction::ToggleClickThrough(value) => {
-                                self.bridge.call(
-                                    "pin.set-click-through",
-                                    serde_json::json!({ "clickThrough": value }),
-                                );
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({
+                                            "pinId": pin_id,
+                                            "action": "click-through",
+                                            "enabled": value
+                                        }),
+                                    );
+                                } else {
+                                    self.bridge.call(
+                                        "pin.set-click-through",
+                                        serde_json::json!({ "clickThrough": value }),
+                                    );
+                                }
                                 ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(
                                     value,
                                 ));
                             }
-                            _ => {}
+                            PinAction::SetOpacity(value) => {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({
+                                            "pinId": pin_id,
+                                            "action": "opacity",
+                                            "value": value
+                                        }),
+                                    );
+                                }
+                            }
+                            PinAction::ZoomTo(value) => {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({
+                                            "pinId": pin_id,
+                                            "action": "zoom",
+                                            "value": value
+                                        }),
+                                    );
+                                }
+                            }
+                            PinAction::Rotate(value) => {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({
+                                            "pinId": pin_id,
+                                            "action": "rotate",
+                                            "value": value
+                                        }),
+                                    );
+                                }
+                            }
+                            PinAction::StartAnnotation | PinAction::None => {}
                         }
                     });
             }
@@ -952,6 +1237,16 @@ impl eframe::App for AuxApp {
                     );
                 });
             }
+        }
+        if self.kind == "pin" && !self.pin_id.is_empty() && self.bridge.online() {
+            if !self.pin_ready_sent {
+                self.pin_ready_sent = true;
+                self.bridge.call(
+                    "pin.action",
+                    serde_json::json!({ "pinId": self.pin_id, "action": "ready" }),
+                );
+            }
+            self.report_pin_outer(ctx);
         }
         if close {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

@@ -475,6 +475,7 @@ function registerAllIpc({
     selectionDomain,
     getNativeActionSession: () => selectionDomain?.getNativeActionSession?.() || null,
     getParagraphNativeSession: () => require('../services/paragraph-native-session').getParagraphNativeSession(),
+    getNativePinSession: () => require('../services/pin-native-session').getPinNativeSession(),
     log,
     getGuiHost: () => guiHost
   })

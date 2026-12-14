@@ -580,6 +580,14 @@ pinDomain = createPinDomain({
   getCreateCaptureWindow: () => (...args) => captureDomain.createCaptureWindow(...args),
   recognizePin: ocrController.recognizePin,
   log,
+  // Native pin window: the pin domain owns state, the Rust `--window pin`
+  // process draws the picture. Without the native host enabled the WebView
+  // path is unchanged.
+  getNativePinSession: () => require('./main/services/pin-native-session').getPinNativeSession(),
+  canOpenNativePin: () => guiHost?.enabled?.() === true,
+  openNativePin: (payload, hooks) => guiHost?.enabled?.() === true &&
+    guiHost.openWindow('pin', payload, { key: payload?.pinId, onExit: hooks?.onExit })?.ok === true,
+  closeNativePin: (pinId) => guiHost?.closeWindow?.('pin', pinId),
   // A07/D05 (14/18): a pin layout or retained-pin change rebuilds the tray snapshot.
   ipcMain: secureIpcMain, onPinLayoutChange: () => createTrayIcon(), onRecoverableChange: () => createTrayIcon()
 })

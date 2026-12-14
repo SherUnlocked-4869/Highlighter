@@ -89,3 +89,25 @@ with a certificate and a real desktop session.
 - No real-device dual-monitor/DPI/installer-update verification from this host.
 - Bridge is authenticated loopback RPC, not an OS-level ACL boundary.
 - Signing blocked on a certificate (external).
+
+## Native pin window (2026-12-14 evening follow-up)
+
+On top of `d5886f07`: the static pin window now runs in `HighlighterGui.exe --window pin`
+while the Pin domain keeps owning state (see the handoff "2026-12-14 晚间续作" section).
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --manifest-path native/gui/Cargo.toml --check` | ok |
+| `cargo clippy --manifest-path native/gui/Cargo.toml --all-targets -- -D warnings` | ok |
+| `cargo test --manifest-path native/gui/Cargo.toml -j 1` (fresh target dir `.tmp-test/cargo-target`) | **250 passed / 0 failed / 2 ignored** (43 lib + 207 integration) |
+| `node --test test/pin-native-session.test.js` | **10 passed** (session + pin domain native path) |
+| `node --test test/gui-bridge.test.js test/gui-commands.test.js test/pin-native-session.test.js` | **26 passed** |
+| existing pin suites (`pin-domain`, `pin-display`, `pin-crash-recovery`, `pin-copy-once`, `pin-image-store-async`, `pin-geometry`, `pin-snap-geometry`, `live-window-pin`, `n05-pin-diff-view`) | **116 passed / 0 failed** |
+| `npm run check` | ok (JS syntax 728 files, architecture, i18n, review evidence) |
+| `npm test` (four AGENTS traps: `ELECTRON_RUN_AS_NODE` cleared, TMP/TEMP + data root under `.tmp-test`, local spawn hook) | **3881 passed / 0 failed** (run 2; run 1 had two load-sensitive runtime failures — capture-first-paint timing 1643 ms and clipboard-grid geometry at 380 DIP — both passed standalone and in the second full run) |
+| `npm run build:gui` | ok — `native/gui/bin/HighlighterGui.exe` 10,068,992 bytes |
+| `HighlighterGui.exe --window pin --payload .tmp-test/pin-smoke-payload.json --demo --smoke` | exit 0 |
+| `HighlighterGui.exe --demo --smoke` | exit 0 |
+| `cargo test` in the original `native/gui/target` | the debug `aux_recognition` kittest binary crashed in `d3d10warp.dll` (0xC0000005, environment WARP software rasteriser) after a preceding aux test binary; the dead process kept the exe locked, so the full suite above was run in a fresh `CARGO_TARGET_DIR=.tmp-test/cargo-target`, where every target passed. `aux_recognition` also passed 17/17 standalone (3 runs) in the original target. Re-check on CI. |
+
+New kittest cases in `native/gui/tests/aux_pin.rs` (+4, 19 → 23): annotate entry gated by the`annotate` capability, opacity dims the picture mesh, drag-at-fit emits `ViewportCommand::StartDrag` instead of panning, drag while zoomed pans. The refreshed `pin-light.png` / `pin-dark.png` in `docs/gui-rewrite/screenshots/` are those from the passing run.

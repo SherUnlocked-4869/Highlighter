@@ -2,7 +2,7 @@
 
 本文档记录把 Electron 主设置窗口（`config/config.html`）迁移到 Rust + eframe/egui 原生 GUI 的目标、架构、逐页状态与验收方式。工作分支为 `rust/gui-main-window`，crate 位于 `native/gui`。
 
-> 当前状态（2026-12-14）：主窗口 15 个路由全部由原生 egui 渲染；设置、历史、用量、剪贴板、模型、更新、数据目录等写操作经本地认证桥回到 Electron 主进程（唯一写入者）；打包版默认由 Rust 主窗接管入口，可用设置/环境变量回滚。剪贴板面板、本地搜索、识别结果的表格/二维码窗口、文档识别窗口、图片拆分编辑器、段落审阅、划词 AI 结果窗口已迁为原生；录制工作台与编辑器/贴图/长截图/截图标注工具栏仍由 WebView 渲染，属于本分支剩余工作。PDF/打印导出已由原生页面触发，复用主进程 `printToPDF` 的不可见辅助页，不存在用户可见的打印 WebView 窗口。
+> 当前状态（2026-12-14）：主窗口 15 个路由全部由原生 egui 渲染；设置、历史、用量、剪贴板、模型、更新、数据目录等写操作经本地认证桥回到 Electron 主进程（唯一写入者）；打包版默认由 Rust 主窗接管入口，可用设置/环境变量回滚。剪贴板面板、本地搜索、识别结果的表格/二维码窗口、文档识别窗口、图片拆分编辑器、段落审阅、划词 AI 结果窗口已迁为原生；贴图窗口的静态贴图主路径已改由原生 `--window pin` 渲染（Pin 域仍在主进程；标注/OCR 文本层/实时窗口贴图/长截图贴图仍回退 WebView）；录制工作台与编辑器、长截图覆盖层、截图标注工具栏仍由 WebView 渲染，属于本分支剩余工作。PDF/打印导出已由原生页面触发，复用主进程 `printToPDF` 的不可见辅助页，不存在用户可见的打印 WebView 窗口。
 
 > 新会话交接：`docs/gui-rewrite/handoff-2026-12-14.md`（含分支/提交、验证基线、剩余 5 项的文件地图与建议路径）。
 
@@ -151,6 +151,7 @@ clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 | 文档识别结果 | 采集“文档识别” | 原生 `--window document-recognition --payload <json>`：源图/区域、块编辑、公式、重试、上移下移、Markdown 复制/导出、图表导出/复制、源图拖拽框选图表 |
 | 段落审阅 | OCR 译文“段落对照” | 原生 `--window paragraph-review --payload <json>`：段落卡片、原文/译文复制、行内编辑、重试/恢复、全部复制；状态轮询 `paragraph.state`，动作走 `paragraph.action` |
 | 图片拆分编辑器 | 截图/贴图/历史“拆分图片” | 原生 `--window image-split --payload <json>`：智能空白带（OCR 框保护）/等分/精确/网格切线、撤销重做、缩放、导出；文本框叠加绘制仍待补 |
+| 贴图窗口（静态贴图主路径） | 截图/剪贴板/文件/录制“贴图” | 原生 `--window pin --payload <json>`：显示/缩放平移/旋转/不透明度/点击穿透/复制/保存/关闭/拖动吸附；托盘显隐与置顶、工作区快照仍走 Pin 域。标注/OCR 文本层/实时窗口贴图/长截图贴图保留 WebView 回退（创建时自动选择） |
 
 ### 4.2 仍由 WebView 渲染的窗口
 
@@ -158,7 +159,7 @@ clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 
 - 划词 action/结果窗：工具栏 AI 动作已切到原生 `--window action`，通过 `action.poll` 回放流式事件、`action.ask/stop` 跟进；置顶、打开设置与重试按钮尚未接宿主，SelectionWindowManager 仍负责回收/托盘；
 - 录屏工作台控制条、录制编辑器；
-- 贴图窗口：`--window pin` 的原生渲染模块已实现并通过 kittest，但 Pin 域仍由 WebView 管理窗口生命周期、标注与托盘状态，产品入口尚未切换；
+- 贴图窗口的高级路径：静态贴图已走原生 `--window pin`（见 §4.1）。标注/文本层、OCR/翻译结果、实时窗口贴图、长截图贴图、崩溃恢复保留以及“导出当前视图/PDF”仍由 WebView pin 负责；这些入口在创建时自动保留 WebView 窗口，不会进入原生贴图；
 - 长截图覆盖层；
 - 截图选择/标注工具栏；
 - PDF/打印：没有用户可见窗口；原生历史页的 PDF 按钮已调用主进程 `history.export-pdf`，主进程用不可见的 `capture/print.html` + `printToPDF` 生成文件。该页面不参与用户界面，保留为打印后端。
@@ -184,25 +185,26 @@ npm run check
 最近一次本分支结果：
 
 ```text
-cargo test         246 passed / 2 ignored（43 lib + 203 集成）
+cargo test         250 passed / 2 ignored（43 lib + 207 集成）
 cargo clippy       ok
 cargo fmt --check  ok
-npm run build:gui  ok（HighlighterGui.exe 10,075,136 bytes）
+npm run build:gui  ok（HighlighterGui.exe 10,068,992 bytes）
 native\gui\bin\HighlighterGui.exe --demo --smoke                exit 0
 native\gui\bin\HighlighterGui.exe --window clipboard --demo --smoke exit 0
 native\gui\bin\HighlighterGui.exe --window search --demo --smoke    exit 0
-node --test gui-*  11 passed
+native\gui\bin\HighlighterGui.exe --window pin --payload .tmp-test/pin-smoke-payload.json --demo --smoke  exit 0
+node --test gui-*  26 passed（gui-bridge + gui-commands + pin-native-session）
 npm run verify:gui ok（bin 与 packaged 哈希一致；--require-signature 在无证书时按预期失败）
 electron-builder --win dir / nsis portable --x64  ok
   dist/Highlighter-Setup-5.2.1.exe      165,608,426 bytes
   dist/Highlighter-5.2.1-portable.exe   151,919,290 bytes
   resources/native/gui/HighlighterGui.exe 10,075,136 bytes；packaged --demo --smoke exit 0
-仓库 npm test      3869 passed / 0 failed
+仓库 npm test      3881 passed / 0 failed
 npm run check      ok
 真实数据 --smoke   exit 0；config/history/usage/clipboard size+mtime 不变
 ```
 
-（具体数字以最终门禁日志为准；两个 ignored 是真实用户库只读探针和文档画廊生成器。）
+（具体数字以最终门禁日志为准；两个 ignored 是真实用户库只读探针和文档画廊生成器。`electron-builder` / `verify:gui` / 打包产物行是 pin 原生入口之前的结果；pin 改动后重跑了上表其余门禁与 `npm run build:gui`，见 validation 的 “Native pin window” 节。）
 
 可复现的证据记录（命令、真实数据前后 size/mtime、安装包大小、签名状态）见
 [`gui-rewrite/validation-2026-12-14.md`](gui-rewrite/validation-2026-12-14.md)。
@@ -257,7 +259,8 @@ $env:HIGHLIGHTER_GUI_MAIN="0"; npm start
 
 ## 6. 已知限制与风险
 
-- **辅助窗口未全部迁移**：识别/段落审阅/录制控制条与编辑器/贴图/长截图/图片拆分/截图标注工具栏仍是 WebView；本轮只完成主窗 15 页、剪贴板面板、本地搜索和入口/桥/打包。
+- **辅助窗口未全部迁移**：录制控制条、录制编辑器、长截图覆盖层、截图标注工具栏仍是 WebView；贴图静态主路径已原生，标注/OCR 文本层/实时窗口贴图/长截图贴图仍回退 WebView。
+- **原生贴图的已知差异**：不透明度作用于图片本体（工具栏不随之变淡）；缩放/平移在固定窗口内进行，不重建窗口 bounds；无右键菜单（标注、OCR、工作区保存等仍只在 WebView pin 内）。
 - **音频预检未等价**：录制页没有 WebView 的麦克风电平预检；录制参数、开始/聚焦、项目操作可用。
 - **未在真实安装包/双显示器实机验收**：本机只有单显示器，未打开可见测试窗口；打包构建、NSIS/portable、签名、托盘与更新路径需要真实桌面会话验证。
 - **截图不是像素基线**：kittest 仅断言尺寸、颜色种类、标题/关键控件与交互；hosted GPU/DPI/字体差异会改变像素。

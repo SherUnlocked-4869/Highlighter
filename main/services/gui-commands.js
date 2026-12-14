@@ -96,6 +96,7 @@ function createGuiCommands({
   selectionDomain = null,
   getNativeActionSession = null,
   getParagraphNativeSession = null,
+  getNativePinSession = null,
   log = () => {},
   getGuiHost = () => null
 } = {}) {
@@ -665,10 +666,36 @@ function createGuiCommands({
       return { ok: true, filePath: saved.filePath }
     },
 
-    'pin.set-click-through': (params) => ({
-      ok: true,
-      clickThrough: params.clickThrough === true
-    }),
+    'pin.poll': (params) => {
+      const session = typeof getNativePinSession === 'function' ? getNativePinSession() : null
+      if (!session) return { cursor: 0, commands: [], closed: true }
+      return session.poll(
+        text(params.pinId, 'pinId', 128),
+        integer(params.since, 'since', 0, 1e12, 0)
+      )
+    },
+
+    'pin.action': async (params) => {
+      const session = typeof getNativePinSession === 'function' ? getNativePinSession() : null
+      if (!session) return null
+      return session.act(
+        text(params.pinId, 'pinId', 128),
+        text(params.action, 'action', 40),
+        optionalObject(params)
+      )
+    },
+
+    'pin.set-click-through': (params) => {
+      const session = typeof getNativePinSession === 'function' ? getNativePinSession() : null
+      const pinId = typeof params.pinId === 'string' ? params.pinId.trim() : ''
+      if (session && pinId && session.has(pinId)) {
+        return session.act(pinId, 'click-through', { enabled: params.clickThrough === true })
+      }
+      return {
+        ok: true,
+        clickThrough: params.clickThrough === true
+      }
+    },
 
     'action.poll': (params) => {
       const session = typeof getNativeActionSession === 'function' ? getNativeActionSession() : null

@@ -567,7 +567,11 @@ function createPinDomain(deps) {
     getCreateCaptureWindow,
     recognizePin,
     log,
-    ipcMain
+    ipcMain,
+    getNativePinSession = null,
+    canOpenNativePin = null,
+    openNativePin = null,
+    closeNativePin = null
   } = deps
 
   if (!ipcMain) throw new Error('Pin domain requires ipcMain')
@@ -1708,10 +1712,190 @@ function createPinDomain(deps) {
   }
 
   function sendToRenderer(win, channel, payload) {
+    // The native pin has no WebView to receive the message; its state is pushed
+    // through the pin native session instead (see startNativePinWindow).
+    if (win?._nativePin) return false
     const contents = win?.webContents
     if (!contents || (typeof contents.isDestroyed === 'function' && contents.isDestroyed())) return false
     contents.send(channel, payload)
     return true
+  }
+
+  // --- Native pin window ----------------------------------------------------
+  // A plain pinned bitmap can be drawn by `HighlighterGui.exe --window pin`
+  // while this BrowserWindow stays hidden and keeps owning the pin: bounds,
+  // opacity, click-through, tray entries and workspace snapshots all keep
+  // reading and writing `_pinData` exactly as before. Only the OS-facing window
+  // methods are redirected to the native session. Renderer-only features
+  // (annotation, OCR text overlay, live window pins, long captures) keep the
+  // WebView window through createPinWindow's eligibility checks below.
+  const nativePinSession = typeof getNativePinSession === 'function' ? getNativePinSession() : null
+
+  function nativePinAvailable() {
+    return !!(nativePinSession &&
+      typeof canOpenNativePin === 'function' && canOpenNativePin() === true &&
+      typeof openNativePin === 'function' && typeof closeNativePin === 'function')
+  }
+
+  function nativePinCommand(win, command) {
+    if (!win?._nativePinId || !nativePinSession) return false
+    return nativePinSession.enqueue(win._nativePinId, command)
+  }
+
+  function attachNativePinWindow(win, pinId) {
+    const originalSetBounds = win.setBounds.bind(win)
+    let visible = false
+    win._nativePin = true
+    win._nativePinId = pinId
+    win._nativeSetBounds = originalSetBounds
+    win.setBounds = (bounds, animate) => {
+      const result = originalSetBounds(bounds, animate)
+      if (bounds) {
+        nativePinCommand(win, {
+          type: 'bounds',
+          x: Math.round(bounds.x),
+          y: Math.round(bounds.y),
+          width: Math.round(bounds.width),
+          height: Math.round(bounds.height)
+        })
+      }
+      return result
+    }
+    win.show = () => { visible = true; nativePinCommand(win, { type: 'show' }) }
+    win.showInactive = win.show
+    win.hide = () => { visible = false; nativePinCommand(win, { type: 'hide' }) }
+    win.isVisible = () => visible
+    win.setIgnoreMouseEvents = (ignore) => {
+      nativePinCommand(win, { type: 'click-through', enabled: !!ignore })
+    }
+    win.setOpacity = (value) => {
+      nativePinCommand(win, { type: 'opacity', value: clampPinOpacity(value) })
+    }
+    win.setAlwaysOnTop = (flag) => {
+      nativePinCommand(win, { type: 'always-on-top', enabled: !!flag })
+    }
+    win.focus = () => { nativePinCommand(win, { type: 'focus' }) }
+    win.moveTop = () => { nativePinCommand(win, { type: 'focus' }) }
+  }
+
+  function pushNativePinState(win) {
+    if (!win?._nativePin || !win._pinData) return false
+    const data = win._pinData
+    nativePinCommand(win, { type: 'rotation', degrees: normalizePinRotation(data.rotation) })
+    nativePinCommand(win, { type: 'zoom', value: data.zoom })
+    nativePinCommand(win, { type: 'opacity', value: data.opacity })
+    nativePinCommand(win, { type: 'always-on-top', enabled: data.alwaysOnTop !== false })
+    nativePinCommand(win, { type: 'click-through', enabled: data.clickThrough === true })
+    const bounds = readPinBounds(win)
+    if (bounds) nativePinCommand(win, { type: 'bounds', ...bounds })
+    return true
+  }
+
+  function startNativePinWindow(win, image) {
+    if (!nativePinAvailable() || !win || !win._pinData) return false
+    const pinId = String(win._pinId || '')
+    if (!pinId || win._nativePin) return false
+    const data = win._pinData
+    const bounds = readPinBounds(win)
+    if (!bounds) return false
+    const payload = {
+      pinId,
+      imageBase64: image.bytes.toString('base64'),
+      width: data.pixelWidth,
+      height: data.pixelHeight,
+      scale: data.zoom,
+      rotation: data.rotation,
+      opacity: data.opacity,
+      alwaysOnTop: data.alwaysOnTop !== false,
+      clickThrough: data.clickThrough === true,
+      source: data.meta?.source || '',
+      windowX: bounds.x,
+      windowY: bounds.y,
+      windowWidth: bounds.width,
+      windowHeight: bounds.height,
+      annotate: false
+    }
+    let registered = false
+    try {
+      registered = nativePinSession.register(pinId, {
+        act: (action, params) => handleNativePinAction(win, action, params),
+        exited: () => {
+          if (win && typeof win.isDestroyed === 'function' && !win.isDestroyed()) win.close()
+        }
+      })
+      if (!registered) return false
+      const opened = openNativePin(payload, {
+        onExit: () => { nativePinSession.handleExit(pinId) }
+      }) === true
+      if (!opened) {
+        nativePinSession.unregister(pinId)
+        return false
+      }
+    } catch (error) {
+      if (registered) nativePinSession.unregister(pinId)
+      log('Native pin window failed:', error.message)
+      return false
+    }
+    attachNativePinWindow(win, pinId)
+    return true
+  }
+
+  function handleNativePinAction(win, action, params = {}) {
+    if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed()) || !win._pinData) return null
+    switch (action) {
+      case 'ready':
+        // The native window becomes visible after its first frame, mirroring the
+        // WebView `pin:render-ready` gate (no flash of an unscaled window).
+        revealPinWindow(win)
+        return { ok: true }
+      case 'close':
+        win.close()
+        return { ok: true }
+      case 'copy':
+        void copyPin(win)
+        return { ok: true }
+      case 'save':
+        void Promise.resolve(savePin(win)).catch((error) => log('Pin save failed:', error.message))
+        return { ok: true }
+      case 'click-through':
+        setPinClickThrough(win, params.enabled === true)
+        return { ok: true, clickThrough: win._pinData.clickThrough === true }
+      case 'opacity':
+        if (Number.isFinite(Number(params.value))) setPinOpacity(win, Number(params.value))
+        return { ok: true, opacity: win._pinData.opacity }
+      case 'zoom': {
+        const zoom = Number(params.value)
+        if (Number.isFinite(zoom)) win._pinData.zoom = clampPinZoom(zoom)
+        return { ok: true, zoom: win._pinData.zoom }
+      }
+      case 'rotate': {
+        const target = normalizePinRotation(Number(params.value) || 0)
+        const delta = (target - normalizePinRotation(win._pinData.rotation) + 360) % 360
+        if (delta) rotatePin(win, delta)
+        return { ok: true, rotation: win._pinData.rotation }
+      }
+      case 'always-on-top':
+        return { ok: true, alwaysOnTop: applyPinAlwaysOnTop(win, params.enabled !== false) }
+      case 'moved': {
+        const bounds = {
+          x: Number(params.x),
+          y: Number(params.y),
+          width: Number(params.width),
+          height: Number(params.height)
+        }
+        if (!Object.values(bounds).every((value) => Number.isFinite(value))) return null
+        if (typeof win._nativeSetBounds === 'function') win._nativeSetBounds(bounds, false)
+        // A native drag is a real user move, so run the same end-of-drag snap and
+        // display-scale pass the WebView `pin:move-end` handler uses.
+        win._pinMove = { point: null, bounds }
+        const result = applyPinMoveEnd(win, params.altKey === true)
+        win._pinMove = null
+        if (result?.resized) nativePinCommand(win, { type: 'zoom', value: win._pinData.zoom })
+        return result
+      }
+      default:
+        return null
+    }
   }
 
   // The window box is derived, never stored: the unrotated display size comes from
@@ -2134,6 +2318,7 @@ function createPinDomain(deps) {
     data.baseHeight = plan.aligned.height
     data.zoom = plan.sized.zoom
     data.rotation = plan.sized.rotation
+    if (win._nativePin) nativePinCommand(win, { type: 'zoom', value: data.zoom })
     sendToRenderer(win, 'pin:zoom-changed', Math.round(data.zoom * 100))
     return true
   }
@@ -2707,6 +2892,7 @@ function createPinDomain(deps) {
             textAnnotations: item.pin.textAnnotations || null
           })
           applyWorkspacePlacement(win, item.pin)
+          if (win._nativePin) pushNativePinState(win)
         } catch (error) {
           log('Pin workspace snapshot pin restore failed:', error.message)
           failed.push({ index: item.index + 1, code: error.code || 'CREATE_FAILED' })
@@ -3176,6 +3362,12 @@ function createPinDomain(deps) {
     win.on('close', () => { win._pinClosing = true })
     win.on('closed', () => {
       live.dispose(win)
+      if (win._nativePin) {
+        const nativePinId = win._nativePinId
+        win._nativePin = false
+        try { nativePinSession?.unregister(nativePinId) } catch {}
+        try { if (typeof closeNativePin === 'function') closeNativePin(nativePinId) } catch {}
+      }
       win._pinClosed = true
       // DEV-02: a compose in flight must settle (and release its timer) even when the
       // window disappears before answering; the deferred's only observer is exportPinView.
@@ -3269,6 +3461,13 @@ function createPinDomain(deps) {
       win._pinOrdinal = ++pinOrdinalSequence
       attachPinDisplayWatchers()
       notifyPinLayoutChanged({ kind: 'added', id: windowKey })
+      // A plain bitmap pin can live in its own native process. Every renderer-only
+      // feature (recognition actions, editable snapshots, live pins, long captures)
+      // is excluded here and keeps the WebView window, so nothing is half-wired.
+      const useNativePin = !options.disableNative && !options.editableSnapshot &&
+        options.reuseImageId == null && !meta?.longCapture &&
+        nativePinAvailable() && startNativePinWindow(win, image)
+      if (useNativePin) return win
       win.loadFile(pagePath)?.catch((error) => {
         if (win.isDestroyed()) return
         log('Pin window failed to load:', error.message)
@@ -3617,9 +3816,15 @@ function createPinDomain(deps) {
     const captureWindow = BrowserWindow.fromWebContents(event.sender)
     const editingPinWindow = captureWindow?._editingPinWindow
     ensureCanPin(!!editingPinWindow)
+    // Recognition actions and editable snapshots are WebView renderer features:
+    // request the WebView window for those instead of a native pin that cannot
+    // show their result yet.
+    const createOptions = (recognitionAction || options.editableSnapshot)
+      ? { ...options, disableNative: true }
+      : options
     const pinWindow = editingPinWindow
       ? updatePinWindow(editingPinWindow, imageData, meta, options)
-      : createPinWindow(imageData, meta, options)
+      : createPinWindow(imageData, meta, createOptions)
     if (!editingPinWindow && ['ocr', 'translate', 'annotate'].includes(recognitionAction)) {
       pinWindow._pendingRecognition = recognitionAction
     } else if (editingPinWindow && recognitionAction === 'annotate' && pinWindow) {

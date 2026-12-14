@@ -211,3 +211,50 @@ test('disabled native entry reports disabled instead of spawning', async () => {
   assert.deepEqual(await host.open('home'), { ok: false, code: 'disabled' })
   bridge.stop()
 })
+
+
+test('keyed auxiliaries keep several pin windows alive and report their exits', () => {
+  const directory = scratch('host-keys')
+  const fakeExe = path.join(directory, 'HighlighterGui.exe')
+  fs.writeFileSync(fakeExe, '')
+  const spawned = []
+  const exits = []
+  const host = createGuiHost({
+    app: { isPackaged: false, getPath: () => directory },
+    rootDirectory: directory,
+    bridge: { locatorPath: path.join(directory, 'locator.json'), broadcast: () => {} },
+    exePath: fakeExe,
+    getSettings: () => ({}),
+    env: { HIGHLIGHTER_GUI_MAIN: '1' },
+    spawnProcess: (_command, args) => {
+      const child = new (require('node:events').EventEmitter)()
+      child.pid = 5000 + spawned.length
+      child.exitCode = null
+      child.killed = false
+      child.unref = () => {}
+      child.kill = () => { child.exitCode = 0; child.emit('exit', 0, null) }
+      spawned.push({ args, child })
+      return child
+    },
+    log: () => {}
+  })
+  const first = host.openWindow('pin', { pinId: 'pin-1' }, { key: 'pin-1', onExit: () => exits.push('pin-1') })
+  assert.equal(first.ok, true)
+  const second = host.openWindow('pin', { pinId: 'pin-2' }, { key: 'pin-2', onExit: () => exits.push('pin-2') })
+  assert.equal(second.ok, true)
+  assert.equal(spawned.length, 2)
+  assert.equal(host.openWindow('pin', { pinId: 'pin-1' }, { key: 'pin-1' }).ok, true)
+  assert.equal(spawned.length, 2, 'a live keyed window is reused')
+  assert.equal(host.isWindowRunning('pin', 'pin-1'), true)
+  assert.equal(host.isWindowRunning('pin', 'pin-2'), true)
+  assert.equal(host.isWindowRunning('pin'), false, 'an unkeyed lookup does not guess between pins')
+  host.closeWindow('pin', 'pin-1')
+  assert.equal(host.isWindowRunning('pin', 'pin-1'), false)
+  assert.equal(host.isWindowRunning('pin', 'pin-2'), true)
+  assert.deepEqual(exits, ['pin-1'])
+  spawned[1].child.emit('exit', 0, null)
+  assert.deepEqual(exits, ['pin-1', 'pin-2'])
+  assert.equal(host.isWindowRunning('pin', 'pin-2'), false)
+  host.destroy()
+})
+

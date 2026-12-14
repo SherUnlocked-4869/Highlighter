@@ -164,11 +164,21 @@ function createGuiHost({
     return { ok: true, pid: child?.pid || null }
   }
 
-  function openWindow(kind, payload = null) {
+  // `key` gives a kind more than one live window (pins are up to 20 separate
+  // processes). Without it the kind itself is the key, which is what every
+  // single-window auxiliary has always used.
+  function windowKey(kind, key) {
+    const targetKind = String(kind || '').trim()
+    if (key === undefined || key === null || key === '') return targetKind
+    return `${targetKind}:${String(key)}`
+  }
+
+  function openWindow(kind, payload = null, options = {}) {
     if (!enabled()) return { ok: false, code: 'disabled' }
     const targetKind = String(kind || '').trim()
     if (!targetKind) return { ok: false, code: 'invalid-kind' }
-    const existing = auxiliaries.get(targetKind)
+    const key = windowKey(targetKind, options?.key)
+    const existing = auxiliaries.get(key)
     if (existing && existing.exitCode === null) return { ok: true, reused: true }
     const target = executable()
     if (!target) return { ok: false, code: 'spawn-failed' }
@@ -200,30 +210,39 @@ function createGuiHost({
       log('GUI host: auxiliary spawn failed:', error?.message || String(error))
       return { ok: false, code: 'spawn-failed' }
     }
-    auxiliaries.set(targetKind, aux)
+    auxiliaries.set(key, aux)
     aux.once('exit', () => {
-      if (auxiliaries.get(targetKind) === aux) auxiliaries.delete(targetKind)
+      if (auxiliaries.get(key) === aux) auxiliaries.delete(key)
       if (payloadPath) {
         try { fs.rmSync(payloadPath, { force: true }) } catch (_error) {}
+      }
+      if (typeof options?.onExit === 'function') {
+        try { options.onExit({ code: null, signal: null }) } catch (error) { log('GUI host: onExit failed:', error?.message || String(error)) }
       }
     })
     aux.once('error', (error) => {
       log('GUI host: auxiliary process error:', error?.message || String(error))
     })
     aux.unref?.()
-    return { ok: true, pid: aux.pid || null }
+    return { ok: true, pid: aux.pid || null, key }
   }
 
-  function closeWindow(kind) {
-    const aux = auxiliaries.get(String(kind || ''))
+  function closeWindow(kind, key = null) {
+    const resolved = key === null || key === undefined || key === ''
+      ? String(kind || '')
+      : windowKey(kind, key)
+    const aux = auxiliaries.get(resolved)
     if (!aux) return { ok: false, code: 'not-running' }
     try { aux.kill() } catch (_error) {}
-    auxiliaries.delete(String(kind || ''))
+    auxiliaries.delete(resolved)
     return { ok: true }
   }
 
-  function isWindowRunning(kind) {
-    const aux = auxiliaries.get(String(kind || ''))
+  function isWindowRunning(kind, key = null) {
+    const resolved = key === null || key === undefined || key === ''
+      ? String(kind || '')
+      : windowKey(kind, key)
+    const aux = auxiliaries.get(resolved)
     return Boolean(aux && aux.exitCode === null && !aux.killed)
   }
 

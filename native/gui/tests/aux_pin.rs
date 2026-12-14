@@ -227,6 +227,7 @@ fn base_payload() -> PinPayload {
         rotation: 0,
         scale: 1.0,
         source: "capture".to_owned(),
+        annotate: true,
     }
 }
 
@@ -764,5 +765,122 @@ fn invalid_base64_leaves_the_image_empty() {
     assert_eq!(
         PinPayload::from_json_text("{}").expect("empty object"),
         PinPayload::default()
+    );
+}
+
+#[test]
+fn a_host_without_annotation_hides_the_annotate_entry() {
+    let mut payload = base_payload();
+    payload.annotate = false;
+    let harness = build_harness(payload, Mode::Light, Language::ZhCn);
+    assert_eq!(harness.query_all_by_label("标注").count(), 0);
+    assert!(harness.get_all_by_label("复制").count() >= 1);
+    assert!(harness.get_all_by_label("关闭").count() >= 1);
+
+    let parsed = PinPayload::parse(&serde_json::json!({ "annotate": false }));
+    assert!(!parsed.annotate);
+    assert!(PinPayload::parse(&serde_json::json!({})).annotate);
+}
+
+#[test]
+fn the_window_opacity_dims_the_picture() {
+    let mut full = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    let opaque_image = render_image(&mut full);
+
+    let mut faded_payload = base_payload();
+    faded_payload.opacity = 0.4;
+    let mut faded = build_harness(faded_payload, Mode::Light, Language::ZhCn);
+    let faded_image = render_image(&mut faded);
+
+    let changed = opaque_image
+        .pixels()
+        .zip(faded_image.pixels())
+        .filter(|(left, right)| left != right)
+        .count();
+    assert!(
+        changed > 1000,
+        "opacity 0.4 should change the rendered picture, changed {changed}"
+    );
+    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+    assert_ne!(
+        rgb_at(&opaque_image, cx, cy),
+        rgb_at(&faded_image, cx, cy),
+        "the centre of the picture should blend towards the backdrop"
+    );
+}
+
+#[test]
+fn dragging_at_fit_asks_the_host_to_move_the_window_instead_of_panning() {
+    let mut harness = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    let centre = egui::pos2(WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(centre));
+    harness.step();
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: centre,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.step();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(centre + egui::vec2(24.0, 0.0)));
+    harness.step();
+    let start_drag = harness
+        .output()
+        .viewport_output
+        .values()
+        .flat_map(|output| output.commands.iter())
+        .any(|command| matches!(command, egui::ViewportCommand::StartDrag));
+    assert!(
+        start_drag,
+        "a drag at fit scale should ask the host to move the window"
+    );
+    assert_eq!(
+        harness.state().pin.pan(),
+        egui::Vec2::ZERO,
+        "the picture must not pan at fit scale"
+    );
+}
+
+#[test]
+fn dragging_while_zoomed_in_pans_the_picture() {
+    let mut harness = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    for _ in 0..6 {
+        click_label(&mut harness, "放大");
+    }
+    assert!(
+        harness.state().pin.zoom()
+            > harness
+                .state()
+                .pin
+                .fit_zoom(egui::vec2(WIDTH as f32, HEIGHT as f32))
+    );
+    let centre = egui::pos2(WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(centre));
+    harness.step();
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: centre,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.step();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(centre + egui::vec2(16.0, 0.0)));
+    harness.step();
+    assert_ne!(
+        harness.state().pin.pan(),
+        egui::Vec2::ZERO,
+        "a zoomed-in drag should pan the picture"
     );
 }

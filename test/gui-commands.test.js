@@ -291,3 +291,27 @@ test('native action bridge polls events and routes follow-ups', async () => {
   assert.deepEqual(asked, [[streamId, 'why?']])
   assert.equal((await base.invoke('action.poll', { streamId, since: 0 })).closed, true)
 })
+
+
+test('pin.poll, pin.action and pin.set-click-through drive the registered native pin session', async () => {
+  const { createPinNativeSession } = require('../main/services/pin-native-session')
+  const session = createPinNativeSession()
+  const calls = []
+  session.register('pin-1', {
+    act: async (action, params) => { calls.push([action, params]); return { ok: true, action } }
+  })
+  const { commands } = create({ overrides: { getNativePinSession: () => session } })
+  session.enqueue('pin-1', { type: 'show' })
+  const polled = await commands.invoke('pin.poll', { pinId: 'pin-1', since: 0 })
+  assert.deepEqual(polled.commands.map((command) => command.type), ['show'])
+  assert.equal(polled.cursor, 1)
+  assert.deepEqual(await commands.invoke('pin.action', { pinId: 'pin-1', action: 'ready' }), { ok: true, action: 'ready' })
+  assert.equal(calls[0][0], 'ready')
+  const clicked = await commands.invoke('pin.set-click-through', { pinId: 'pin-1', clickThrough: true })
+  assert.equal(calls[1][0], 'click-through')
+  assert.equal(calls[1][1].enabled, true)
+  assert.deepEqual(clicked, { ok: true, action: 'click-through' })
+  const legacy = await commands.invoke('pin.set-click-through', { clickThrough: true })
+  assert.deepEqual(legacy, { ok: true, clickThrough: true }, 'a session-less call keeps the old echo shape')
+})
+

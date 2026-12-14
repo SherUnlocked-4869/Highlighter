@@ -106,6 +106,9 @@ pub struct PinPayload {
     pub scale: f32,
     /// `capture`, `file`, `clipboard` (normalised to lowercase) or empty.
     pub source: String,
+    /// Whether the host offers the annotation entry. The native product entry
+    /// passes `false`: annotation still runs in the WebView capture editor.
+    pub annotate: bool,
 }
 
 impl Default for PinPayload {
@@ -120,6 +123,7 @@ impl Default for PinPayload {
             rotation: 0,
             scale: 1.0,
             source: String::new(),
+            annotate: true,
         }
     }
 }
@@ -173,6 +177,10 @@ impl PinPayload {
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
+        let annotate = json
+            .get("annotate")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
         Self {
             image,
             width,
@@ -183,6 +191,7 @@ impl PinPayload {
             rotation,
             scale,
             source,
+            annotate,
         }
     }
 
@@ -819,8 +828,17 @@ fn canvas(
     });
 
     if !state.click_through {
+        // At fit scale the picture fills the window, so a drag moves the window
+        // (the WebView pin's drag behaviour). Zoomed in, a drag pans the picture.
+        let fit = state.fit_zoom(viewport.size());
+        let window_drag = state.zoom <= fit + 0.001;
+        if response.drag_started() && window_drag {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
         if response.dragged() {
-            state.pan += response.drag_delta();
+            if !window_drag {
+                state.pan += response.drag_delta();
+            }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
@@ -858,7 +876,8 @@ fn canvas(
     let base_rect = Rect::from_center_size(center, base_size);
     let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
     let mut mesh = egui::Mesh::with_texture(texture.id());
-    mesh.add_rect_with_uv(base_rect, uv, Color32::WHITE);
+    let alpha = (state.opacity.clamp(MIN_OPACITY, MAX_OPACITY) * 255.0).round() as u8;
+    mesh.add_rect_with_uv(base_rect, uv, Color32::from_white_alpha(alpha));
     if state.rotation != 0 {
         mesh.rotate(
             egui::emath::Rot2::from_angle((state.rotation as f32).to_radians()),
@@ -1210,15 +1229,16 @@ fn toolbar(
     {
         set_action(action, PinAction::Save);
     }
-    if tool_button_enabled(
-        &mut row2,
-        palette,
-        pick(lang, "标注", "Annotate"),
-        ButtonKind::Default,
-        payload.has_image(),
-    )
-    .on_hover_text(pick(lang, "开始标注", "Start annotating"))
-    .clicked()
+    if payload.annotate
+        && tool_button_enabled(
+            &mut row2,
+            palette,
+            pick(lang, "标注", "Annotate"),
+            ButtonKind::Default,
+            payload.has_image(),
+        )
+        .on_hover_text(pick(lang, "开始标注", "Start annotating"))
+        .clicked()
     {
         set_action(action, PinAction::StartAnnotation);
     }
