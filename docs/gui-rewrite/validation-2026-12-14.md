@@ -202,3 +202,19 @@ delta so no pointer movement is lost.
 - tests: `cargo test --test aux_long_capture` → 8 passed; `cargo fmt --check` and clippy ok.
 - next step: `--window long-capture-overlay` host + `long-capture.overlay-state` / overlay-bounds
   bridge commands, then swap the WebView overlay window for the native one (hidden state host).
+## Long-capture overlay host and bridge wiring (2026-12-14 late 5)
+
+- `auxiliary.rs`: `--window long-capture-overlay` sizes/positions the transparent always-on-top
+  window from `displayBounds`, polls `long-capture.overlay-state` every 80 ms, applies the snapshot
+  (`apply_snapshot`; a drag's own bounds win while dragging), toggles `MousePassthrough` + `Focus`
+  with editing, and sends `BoundsChanged` as `long-capture.overlay-bounds`.
+- `main/domains/long-capture/index.js`: tracks `overlayActive` / `overlayLockedAxis`; new
+  `overlaySnapshot()` and shared `applyOverlayBounds()` (same clamp as the WebView path, writes
+  selectionBounds and notifies the controller); exported for the bridge.
+- `gui-commands.js`: `long-capture.overlay-state` / `long-capture.overlay-bounds`; ipc index injects
+  `getLongCaptureDomain`. New gui-commands test.
+- tests: `cargo test --test aux_long_capture` → 9 passed; `node --test test/gui-commands.test.js`
+  → 12 passed; long-capture domain tests 15 passed; fmt/clippy ok;
+  `--window long-capture-overlay --payload .tmp-test/long-overlay-smoke.json --demo --smoke` → exit 0.
+- still not in the product entry: the long-capture domain keeps creating the WebView overlay
+  window; the controller is untouched.

@@ -160,7 +160,7 @@ clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 - 划词 action/结果窗：工具栏 AI 动作已切到原生 `--window action`，通过 `action.poll` 回放流式事件、`action.ask/stop` 跟进；置顶、打开设置与重试按钮尚未接宿主，SelectionWindowManager 仍负责回收/托盘；
 - 录制控制条：原生 `--window record-control` 渲染器（`aux_record_control.rs`）与接管已落地。native GUI host 启用时（打包默认；`guiHost.enabled()`），状态进入 recording/paused 会隐藏 WebView 控制窗（保留采集引擎与 `getDisplayMedia` 手势）、打开原生条（计时/暂停继续/完成/麦克风静音/更多）；finalizing 时关闭原生条并恢复 WebView；用户关闭原生条或点“更多”则该 take 余下时间交回 WebView（标注工具/音量/放弃本次/关闭等仍在 WebView 更多面板）。错误/保存进度、倒计时、音频预检、模式标签等仍只在 WebView 界面。录制编辑器仍是 WebView；
 - 贴图窗口的高级路径：静态贴图已走原生 `--window pin`（见 §4.1）。标注/文本层、OCR/翻译结果、实时窗口贴图、长截图贴图、崩溃恢复保留以及“导出当前视图/PDF”仍由 WebView pin 负责；这些入口在创建时自动保留 WebView 窗口，不会进入原生贴图；
-- 长截图覆盖层：原生选区覆盖层渲染器已落地（`aux_long_capture.rs`：选区边框/状态标签/8 个缩放手柄、拖动移动与缩放、拼接方向锁定、80px 下限与显示器范围 clamp、active 变绿），8 项 kittest + 亮暗截图；**尚未接入产品入口**（长截图仍使用 WebView overlay/controller）。
+- 长截图覆盖层：原生选区覆盖层渲染器（`aux_long_capture.rs`）与 `--window long-capture-overlay` 宿主已接：payload=displayBounds/selectionBounds，每 80ms 轮询 `long-capture.overlay-state`（selectionBounds/editing/lockedAxis/active），拖完发 `long-capture.overlay-bounds`，editing 切换同步 `MousePassthrough`/`Focus`；9 项 kittest + 亮暗截图 + smoke exit 0。**尚未接入产品入口**（long-capture 域仍用 WebView overlay/controller）。
 - 截图选择/标注工具栏；
 - PDF/打印：没有用户可见窗口；原生历史页的 PDF 按钮已调用主进程 `history.export-pdf`，主进程用不可见的 `capture/print.html` + `printToPDF` 生成文件。该页面不参与用户界面，保留为打印后端。
 

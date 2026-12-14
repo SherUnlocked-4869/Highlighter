@@ -18,6 +18,10 @@ use crate::aux_document::{self, DocumentAction, DocumentCtx, DocumentPayload, Do
 use crate::aux_image_split::{
     self, ImageSplitAction, ImageSplitCtx, ImageSplitPayload, ImageSplitState, OcrBox,
 };
+use crate::aux_long_capture::{
+    self, LongCaptureOverlayAction, LongCaptureOverlayCtx, LongCaptureOverlayPayload,
+    LongCaptureOverlayState,
+};
 use crate::aux_paragraph::{self, ParagraphAction, ParagraphCtx, ParagraphPayload, ParagraphState};
 use crate::aux_pin::{self, PinAction, PinCtx, PinPayload, PinState};
 use crate::aux_recognition::{
@@ -62,6 +66,19 @@ pub fn run(options: Options) -> eframe::Result<()> {
             value.get("windowHeight")?.as_f64()?,
         ))
     });
+    let long_overlay_json: Option<serde_json::Value> = if kind == "long-capture-overlay" {
+        options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    } else {
+        None
+    };
+    let long_overlay_payload = long_overlay_json.as_ref().map_or_else(
+        LongCaptureOverlayPayload::default,
+        LongCaptureOverlayPayload::parse,
+    );
     let (size, min, title, app_id) = match kind.as_str() {
         "search" => (
             [840.0, 620.0],
@@ -81,6 +98,16 @@ pub fn run(options: Options) -> eframe::Result<()> {
             "Highlighter 录制",
             "highlighter-record-control",
         ),
+        "long-capture-overlay" => {
+            let width = long_overlay_payload.display_bounds.width.max(80.0);
+            let height = long_overlay_payload.display_bounds.height.max(80.0);
+            (
+                [width, height],
+                [width, height],
+                "Highlighter",
+                "highlighter-long-capture-overlay",
+            )
+        }
         "image-split" => (
             [1200.0, 800.0],
             [900.0, 600.0],
@@ -137,9 +164,18 @@ pub fn run(options: Options) -> eframe::Result<()> {
         .with_min_inner_size(min)
         .with_decorations(false)
         .with_resizable(true)
-        .with_transparent(kind == "pin");
+        .with_transparent(kind == "pin" || kind == "long-capture-overlay");
     if let Some((x, y, _, _)) = pin_window_bounds {
         viewport = viewport.with_position([x as f32, y as f32]);
+    }
+    if kind == "long-capture-overlay" {
+        let display = long_overlay_payload.display_bounds;
+        viewport = viewport
+            .with_position([display.x, display.y])
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_window_level(egui::WindowLevel::AlwaysOnTop)
+            .with_mouse_passthrough(true);
     }
     if let Some(pin) = pin_json.as_ref() {
         let always_on_top = pin
@@ -219,6 +255,10 @@ struct AuxApp {
     record_payload: RecordControlPayload,
     record_state: RecordControlState,
     record_poll_pending: Option<u64>,
+    long_overlay_payload: LongCaptureOverlayPayload,
+    long_overlay_state: LongCaptureOverlayState,
+    long_overlay_poll_pending: Option<u64>,
+    long_overlay_editing_applied: bool,
     action_payload: ActionPayload,
     action_state: ActionState,
     action_cursor: u64,
@@ -324,6 +364,13 @@ impl AuxApp {
             .and_then(|text| RecordControlPayload::from_json_text(&text).ok())
             .unwrap_or_default();
         let record_state = RecordControlState::default();
+        let long_overlay_payload = options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| LongCaptureOverlayPayload::from_json_text(&text).ok())
+            .unwrap_or_default();
+        let long_overlay_state = LongCaptureOverlayState::new(&long_overlay_payload);
         let action_payload = options
             .payload
             .as_deref()
@@ -377,6 +424,10 @@ impl AuxApp {
             record_payload,
             record_state,
             record_poll_pending: None,
+            long_overlay_payload,
+            long_overlay_state,
+            long_overlay_poll_pending: None,
+            long_overlay_editing_applied: false,
             action_payload,
             action_state,
             action_cursor,
@@ -772,6 +823,35 @@ impl eframe::App for AuxApp {
                     .call("record.control-state", serde_json::json!({}));
                 self.record_poll_pending = Some(id);
                 ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        }
+        if self.kind == "long-capture-overlay" && self.bridge.online() {
+            if let Some(id) = self.long_overlay_poll_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.long_overlay_poll_pending = None;
+                    if let Reply::Ok(value) = reply {
+                        if value.is_object() {
+                            self.long_overlay_state.apply_snapshot(&value);
+                            let editing = self.long_overlay_state.editing;
+                            if editing != self.long_overlay_editing_applied {
+                                self.long_overlay_editing_applied = editing;
+                                ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(
+                                    !editing,
+                                ));
+                                if editing {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                                }
+                            }
+                        }
+                    }
+                }
+                ctx.request_repaint_after(Duration::from_millis(80));
+            } else {
+                let id = self
+                    .bridge
+                    .call("long-capture.overlay-state", serde_json::json!({}));
+                self.long_overlay_poll_pending = Some(id);
+                ctx.request_repaint_after(Duration::from_millis(80));
             }
         }
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -1253,6 +1333,36 @@ impl eframe::App for AuxApp {
                             }
                             ParagraphAction::Restore { id } => {
                                 call("restore", &id, serde_json::Value::Null)
+                            }
+                        }
+                    });
+            }
+            "long-capture-overlay" => {
+                let payload = self.long_overlay_payload.clone();
+                let overlay_ctx = LongCaptureOverlayCtx {
+                    palette: &palette,
+                    lang: self.lang,
+                };
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(Color32::TRANSPARENT))
+                    .show(ctx, |ui| {
+                        match aux_long_capture::render(
+                            ui,
+                            &payload,
+                            &mut self.long_overlay_state,
+                            &overlay_ctx,
+                        ) {
+                            LongCaptureOverlayAction::None => {}
+                            LongCaptureOverlayAction::BoundsChanged(bounds) => {
+                                self.bridge.call(
+                                    "long-capture.overlay-bounds",
+                                    serde_json::json!({
+                                        "x": bounds.x,
+                                        "y": bounds.y,
+                                        "width": bounds.width,
+                                        "height": bounds.height
+                                    }),
+                                );
                             }
                         }
                     });

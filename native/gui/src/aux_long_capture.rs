@@ -178,6 +178,33 @@ impl LongCaptureOverlayState {
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
     }
+
+    /// Apply a `long-capture.overlay-state` snapshot from the main process.
+    /// A selection move while the user is dragging is ignored so polling cannot
+    /// fight the pointer; the drag's own BoundsChanged is the next authority.
+    pub fn apply_snapshot(&mut self, json: &serde_json::Value) {
+        if self.drag.is_none() {
+            if let Some(selection) = json
+                .get("selectionBounds")
+                .filter(|value| value.is_object())
+            {
+                self.selection = ScreenRect::from_json(Some(selection));
+            }
+        }
+        self.editing = json
+            .get("editing")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        self.locked_axis = OverlayAxis::parse(
+            json.get("lockedAxis")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default(),
+        );
+        self.active = json
+            .get("active")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+    }
 }
 
 /// What the host should forward to the long-capture domain.

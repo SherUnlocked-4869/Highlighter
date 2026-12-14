@@ -97,6 +97,7 @@ function createGuiCommands({
   getNativeActionSession = null,
   getParagraphNativeSession = null,
   getNativePinSession = null,
+  getLongCaptureDomain = null,
   log = () => {},
   getGuiHost = () => null
 } = {}) {
@@ -927,6 +928,18 @@ function createGuiCommands({
     'record.workbench-windows': () => invokeRecord('workbenchWindows', {}),
     'record.workbench-start': (params) => invokeRecord('workbenchStart', optionalObject(params)),
     'record.workbench-focus': () => invokeRecord('workbenchFocus', {}),
+    'long-capture.overlay-state': () => {
+      const domain = typeof getLongCaptureDomain === 'function' ? getLongCaptureDomain() : null
+      if (!domain || typeof domain.overlaySnapshot !== 'function') return null
+      return domain.overlaySnapshot()
+    },
+
+    'long-capture.overlay-bounds': (params) => {
+      const domain = typeof getLongCaptureDomain === 'function' ? getLongCaptureDomain() : null
+      if (!domain || typeof domain.applyOverlayBounds !== 'function') return null
+      return domain.applyOverlayBounds(optionalObject(params))
+    },
+
     'record.control-state': () => invokeRecord('controlState', {}),
     'record.control-action': (params) => invokeRecord('controlAction', optionalObject(params)),
     'record.project-list': (params) => invokeRecord('projectList', optionalObject(params)),

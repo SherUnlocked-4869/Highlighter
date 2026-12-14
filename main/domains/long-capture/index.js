@@ -103,9 +103,48 @@ function createLongCaptureDomain(deps) {
     state.session.cleanup()
   }
 
+  function overlaySnapshot() {
+    const state = currentLongCapture
+    if (!state) return null
+    return {
+      displayBounds: state.init.displayBounds,
+      selectionBounds: state.init.selectionBounds,
+      editing: state.selectionEditing === true,
+      lockedAxis: state.overlayLockedAxis || '',
+      active: state.overlayActive === true
+    }
+  }
+
+  // Long-capture selection bounds (screen DIP): the same clamp the WebView overlay
+  // message path uses, shared by the native overlay bridge command.
+  function applyOverlayBounds(proposed = {}) {
+    const state = currentLongCapture
+    if (!state || !state.selectionEditing || state.finishing) return null
+    const display = state.init.displayBounds
+    const previous = state.init.selectionBounds
+    let next = {
+      x: Math.round(Number(proposed.x) || display.x),
+      y: Math.round(Number(proposed.y) || display.y),
+      width: Math.max(80, Math.round(Number(proposed.width) || previous.width)),
+      height: Math.max(80, Math.round(Number(proposed.height) || previous.height))
+    }
+    if (state.session.strips.length) {
+      if (state.session.axis === 'vertical') next = { ...previous, y: next.y }
+      else next = { ...previous, x: next.x }
+    }
+    next.width = Math.min(display.width, next.width)
+    next.height = Math.min(display.height, next.height)
+    next.x = Math.max(display.x, Math.min(display.x + display.width - next.width, next.x))
+    next.y = Math.max(display.y, Math.min(display.y + display.height - next.height, next.y))
+    state.init.selectionBounds = next
+    if (!state.controllerWindow.isDestroyed()) state.controllerWindow.webContents.send('long-capture:selection-updated', next)
+    return next
+  }
+
   function setLongOverlayEditing(state, enabled, axis, hasContent) {
     if (!state || state.overlayWindow.isDestroyed() || state.controllerWindow.isDestroyed()) return false
     state.selectionEditing = !!enabled
+    state.overlayLockedAxis = state.selectionEditing && hasContent ? (axis === 'horizontal' ? 'horizontal' : 'vertical') : ''
     state.overlayWindow.setFocusable(state.selectionEditing)
     state.overlayWindow.setIgnoreMouseEvents(!state.selectionEditing, { forward: true })
     state.overlayWindow.webContents.send('long-overlay:editing', {
@@ -191,7 +230,7 @@ function createLongCaptureDomain(deps) {
       scaleFactor: display.scaleFactor || 1,
       settings
     }
-    currentLongCapture = { session, overlayWindow, controllerWindow, init, closing: false, finishing: false, selectionEditing: false }
+    currentLongCapture = { session, overlayWindow, controllerWindow, init, closing: false, finishing: false, selectionEditing: false, overlayActive: false, overlayLockedAxis: '' }
     overlayWindow._longCaptureRole = 'overlay'
     controllerWindow._longCaptureRole = 'controller'
     overlayWindow.setIgnoreMouseEvents(true, { forward: true })
@@ -527,6 +566,7 @@ function createLongCaptureDomain(deps) {
       longOverlayActive: (event, active) => {
         const state = currentLongCapture
         if (!state || event.sender !== state.controllerWindow.webContents || state.overlayWindow.isDestroyed()) return
+        state.overlayActive = !!active
         state.overlayWindow.webContents.send('long-overlay:active', !!active)
       },
       longAddStrip: (event, { arrayBuffer, metadata } = {}) => {
@@ -552,24 +592,7 @@ function createLongCaptureDomain(deps) {
       longOverlayBoundsChanged: (event, proposed = {}) => {
         const state = currentLongCapture
         if (!state || event.sender !== state.overlayWindow.webContents || !state.selectionEditing || state.finishing) return
-        const display = state.init.displayBounds
-        const previous = state.init.selectionBounds
-        let next = {
-          x: Math.round(Number(proposed.x) || display.x),
-          y: Math.round(Number(proposed.y) || display.y),
-          width: Math.max(80, Math.round(Number(proposed.width) || previous.width)),
-          height: Math.max(80, Math.round(Number(proposed.height) || previous.height))
-        }
-        if (state.session.strips.length) {
-          if (state.session.axis === 'vertical') next = { ...previous, y: next.y }
-          else next = { ...previous, x: next.x }
-        }
-        next.width = Math.min(display.width, next.width)
-        next.height = Math.min(display.height, next.height)
-        next.x = Math.max(display.x, Math.min(display.x + display.width - next.width, next.x))
-        next.y = Math.max(display.y, Math.min(display.y + display.height - next.height, next.y))
-        state.init.selectionBounds = next
-        if (!state.controllerWindow.isDestroyed()) state.controllerWindow.webContents.send('long-capture:selection-updated', next)
+        applyOverlayBounds(proposed)
       },
       longFinish: (event, { action, fast } = {}) => {
         if (isMigrationInProgress?.()) throw new Error('数据目录正在迁移，请稍候')
@@ -613,7 +636,9 @@ function createLongCaptureDomain(deps) {
     finishLongCapture,
     createLongCaptureController,
     shutdown,
-    setLongOverlayEditing
+    setLongOverlayEditing,
+    overlaySnapshot,
+    applyOverlayBounds
   }
 }
 

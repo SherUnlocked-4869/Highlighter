@@ -308,3 +308,23 @@ fn payload_parsing_accepts_the_domain_shape_and_rejects_non_objects() {
     );
     assert_eq!(OverlayAxis::parse(""), None);
 }
+
+#[test]
+fn an_overlay_state_snapshot_updates_editing_locked_axis_active_and_selection() {
+    let mut state = LongCaptureOverlayState::new(&payload());
+    state.apply_snapshot(&serde_json::json!({
+        "selectionBounds": { "x": 120, "y": 140, "width": 320, "height": 220 },
+        "editing": true,
+        "lockedAxis": "vertical",
+        "active": true
+    }));
+    assert_eq!(state.selection, ScreenRect::new(120.0, 140.0, 320.0, 220.0));
+    assert!(state.editing);
+    assert_eq!(state.locked_axis, Some(OverlayAxis::Vertical));
+    assert!(state.active);
+    state.apply_snapshot(&serde_json::json!({ "editing": false }));
+    assert!(!state.editing);
+    assert_eq!(state.locked_axis, None);
+    assert!(!state.active);
+    assert_eq!(state.selection, ScreenRect::new(120.0, 140.0, 320.0, 220.0), "missing bounds keep the current selection");
+}

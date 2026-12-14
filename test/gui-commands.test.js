@@ -335,3 +335,22 @@ test('record.control-state and record.control-action route to the recording cont
   assert.deepEqual(await commands.invoke('record.control-action', { action: 'set-microphone-muted', value: true }), { ok: true })
   assert.deepEqual(actions, [{ action: 'pause' }, { action: 'set-microphone-muted', value: true }])
 })
+
+test('long-capture overlay bridge commands read the domain snapshot and apply bounds', async () => {
+  const calls = []
+  const snapshot = { displayBounds: { x: 0, y: 0, width: 1920, height: 1080 }, selectionBounds: { x: 10, y: 10, width: 300, height: 200 }, editing: true, lockedAxis: '', active: false }
+  const { commands } = create({
+    overrides: {
+      getLongCaptureDomain: () => ({
+        overlaySnapshot: () => snapshot,
+        applyOverlayBounds: (bounds) => { calls.push(bounds); return { ...snapshot.selectionBounds, ...bounds } }
+      })
+    }
+  })
+  assert.deepEqual(await commands.invoke('long-capture.overlay-state', {}), snapshot)
+  assert.deepEqual(await commands.invoke('long-capture.overlay-bounds', { x: 20, y: 30, width: 400, height: 250 }), { x: 20, y: 30, width: 400, height: 250 })
+  assert.deepEqual(calls, [{ x: 20, y: 30, width: 400, height: 250 }])
+  const none = create({ overrides: { getLongCaptureDomain: () => null } })
+  assert.equal(await none.commands.invoke('long-capture.overlay-state', {}), null)
+  assert.equal(await none.commands.invoke('long-capture.overlay-bounds', {}), null)
+})
