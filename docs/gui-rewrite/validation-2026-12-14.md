@@ -8,14 +8,14 @@ Branch: `rust/gui-main-window` (base `58e6dd77`).
 | --- | --- |
 | `cargo fmt --manifest-path native/gui/Cargo.toml --check` | ok |
 | `cargo clippy --manifest-path native/gui/Cargo.toml --all-targets -- -D warnings` | ok |
-| `cargo test --manifest-path native/gui/Cargo.toml` | **226 passed / 0 failed / 2 ignored** (43 lib + 183 integration) |
+| `cargo test --manifest-path native/gui/Cargo.toml` | **246 passed / 0 failed / 2 ignored** (43 lib + 203 integration) |
 | `npm run test:gui` | same cargo test target |
-| `npm run build:gui` | `native/gui/bin/HighlighterGui.exe` **10,018,304 bytes** |
+| `npm run build:gui` | `native/gui/bin/HighlighterGui.exe` **10,075,136 bytes** |
 | `HighlighterGui.exe --demo --smoke --route home` | exit 0 |
 | `HighlighterGui.exe --window clipboard --demo --smoke` | exit 0 |
 | `HighlighterGui.exe --window search --demo --smoke` | exit 0 |
 | `node --test test/gui-bridge.test.js test/gui-commands.test.js` | **11 passed** |
-| repo `npm test` (with the AGENTS.md spawn hook / TMP / E2E root) | **3868 passed / 0 failed** |
+| repo `npm test` (with the AGENTS.md spawn hook / TMP / E2E root) | **3869 passed / 0 failed** |
 | `npm run check` | ok (JS syntax 720 files, architecture, i18n, review evidence) |
 | `npx electron-builder --win dir --x64` | ok |
 | `npx electron-builder --win nsis portable --x64` | ok |
@@ -48,9 +48,9 @@ Size + mtime before/after, unchanged:
 
 | Artifact | Bytes |
 | --- | ---: |
-| `dist/Highlighter-Setup-5.2.1.exe` | 165,591,399 |
-| `dist/Highlighter-5.2.1-portable.exe` | 151,901,445 |
-| `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 10,018,304 |
+| `dist/Highlighter-Setup-5.2.1.exe` | 165,608,426 |
+| `dist/Highlighter-5.2.1-portable.exe` | 151,919,290 |
+| `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 10,075,136 |
 
 `app.asar` contains `main/services/gui-bridge.js`, `gui-commands.js` and
 `gui-host.js`; `extraResources` contains the native executable at
@@ -78,8 +78,7 @@ with a certificate and a real desktop session.
 
 ## Known gaps at this record
 
-- WebView windows not migrated: paragraph review,
-  recording control bar/editor, pin, long capture,
+- WebView windows not migrated: recording control bar/editor, pin, long capture,
   capture/annotation toolbar. The main window, clipboard panel, local search
   and the table/QR recognition window are native. The image split editor is native
   (smart blank-gap profiles with OCR-box protection, equal/precise/grid cuts and

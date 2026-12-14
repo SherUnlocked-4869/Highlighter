@@ -18,6 +18,7 @@ use crate::aux_document::{self, DocumentAction, DocumentCtx, DocumentPayload, Do
 use crate::aux_image_split::{
     self, ImageSplitAction, ImageSplitCtx, ImageSplitPayload, ImageSplitState, OcrBox,
 };
+use crate::aux_paragraph::{self, ParagraphAction, ParagraphCtx, ParagraphPayload, ParagraphState};
 use crate::aux_pin::{self, PinAction, PinCtx, PinPayload, PinState};
 use crate::aux_recognition::{
     self, RecognitionAction, RecognitionCtx, RecognitionPayload, RecognitionState,
@@ -50,12 +51,6 @@ pub fn run(options: Options) -> eframe::Result<()> {
             [480.0, 400.0],
             "Highlighter 识别结果",
             "highlighter-recognition",
-        ),
-        "paragraph-review" => (
-            [760.0, 680.0],
-            [520.0, 480.0],
-            "Highlighter 段落审阅",
-            "highlighter-paragraph-review",
         ),
         "record-control" => (
             [420.0, 120.0],
@@ -99,6 +94,12 @@ pub fn run(options: Options) -> eframe::Result<()> {
             [480.0, 480.0],
             "Highlighter",
             "highlighter-action",
+        ),
+        "paragraph-review" => (
+            [380.0, 660.0],
+            [320.0, 480.0],
+            "Highlighter 段落对照",
+            "highlighter-paragraph-review",
         ),
         _ => (
             [480.0, 640.0],
@@ -172,6 +173,9 @@ struct AuxApp {
     action_state: ActionState,
     action_cursor: u64,
     action_poll_pending: Option<u64>,
+    paragraph_payload: ParagraphPayload,
+    paragraph_state: ParagraphState,
+    paragraph_poll_pending: Option<u64>,
     quit_on_blur: bool,
     was_focused: bool,
 }
@@ -261,6 +265,13 @@ impl AuxApp {
         action_state.load(&action_payload);
         let action_cursor = 0;
         let action_poll_pending = None;
+        let paragraph_payload = options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| ParagraphPayload::from_json_text(&text).ok())
+            .unwrap_or_default();
+        let paragraph_state = ParagraphState::default();
         Self {
             kind,
             quit_on_blur: !options.demo && !pin_window,
@@ -292,6 +303,9 @@ impl AuxApp {
             action_state,
             action_cursor,
             action_poll_pending,
+            paragraph_payload,
+            paragraph_state,
+            paragraph_poll_pending: None,
             was_focused: false,
         }
     }
@@ -478,6 +492,29 @@ impl eframe::App for AuxApp {
                 );
                 self.action_poll_pending = Some(id);
                 ctx.request_repaint_after(Duration::from_millis(80));
+            }
+        }
+        if self.kind == "paragraph-review" && !self.paragraph_payload.review_id.is_empty() {
+            if let Some(id) = self.paragraph_poll_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.paragraph_poll_pending = None;
+                    if let Reply::Ok(value) = reply {
+                        if !value.is_null() {
+                            let mut next = value;
+                            next["reviewId"] =
+                                serde_json::Value::String(self.paragraph_payload.review_id.clone());
+                            self.paragraph_payload = ParagraphPayload::parse(&next);
+                        }
+                    }
+                }
+                ctx.request_repaint_after(Duration::from_millis(200));
+            } else {
+                let id = self.bridge.call(
+                    "paragraph.state",
+                    serde_json::json!({ "reviewId": self.paragraph_payload.review_id }),
+                );
+                self.paragraph_poll_pending = Some(id);
+                ctx.request_repaint_after(Duration::from_millis(200));
             }
         }
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
@@ -832,6 +869,70 @@ impl eframe::App for AuxApp {
                                     .call("action.open-settings", serde_json::json!({}));
                             }
                             _ => {}
+                        }
+                    });
+            }
+            "paragraph-review" => {
+                let payload = self.paragraph_payload.clone();
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(palette.bg))
+                    .show(ctx, |ui| {
+                        let mut pctx = ParagraphCtx {
+                            palette: &palette,
+                            lang: self.lang,
+                            icons: &mut self.icons,
+                            images: &mut self.images,
+                        };
+                        let action = aux_paragraph::render(
+                            ui,
+                            &payload,
+                            &mut self.paragraph_state,
+                            &mut pctx,
+                        );
+                        let call = |action: &str, id: &str, value: serde_json::Value| {
+                            self.bridge.call(
+                                "paragraph.action",
+                                serde_json::json!({
+                                    "reviewId": payload.review_id,
+                                    "action": action,
+                                    "id": id,
+                                    "value": value
+                                }),
+                            );
+                        };
+                        match action {
+                            ParagraphAction::None => {}
+                            ParagraphAction::Close => {
+                                call("close", "", serde_json::Value::Null);
+                                close = true;
+                            }
+                            ParagraphAction::CopyAll { kind } => {
+                                ui.ctx().copy_text(payload.copy_text(kind, self.lang));
+                            }
+                            ParagraphAction::Focus { id } => {
+                                call("focus", &id, serde_json::Value::Null)
+                            }
+                            ParagraphAction::CopySource { id } => {
+                                if let Some(paragraph) = payload.paragraph(&id) {
+                                    ui.ctx().copy_text(paragraph.source_text.clone());
+                                }
+                            }
+                            ParagraphAction::CopyTranslation { id } => {
+                                if let Some(paragraph) = payload.paragraph(&id) {
+                                    if !paragraph.translation.is_empty() {
+                                        ui.ctx().copy_text(paragraph.translation.clone());
+                                    }
+                                }
+                            }
+                            ParagraphAction::Edit { id, value } => {
+                                call("edit", &id, serde_json::json!(value))
+                            }
+                            ParagraphAction::Retry { id } => {
+                                call("retry", &id, serde_json::Value::Null)
+                            }
+                            ParagraphAction::Restore { id } => {
+                                call("restore", &id, serde_json::Value::Null)
+                            }
                         }
                     });
             }

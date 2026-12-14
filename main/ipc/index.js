@@ -474,6 +474,7 @@ function registerAllIpc({
     documentService: documentRecognitionService,
     selectionDomain,
     getNativeActionSession: () => selectionDomain?.getNativeActionSession?.() || null,
+    getParagraphNativeSession: () => require('../services/paragraph-native-session').getParagraphNativeSession(),
     log,
     getGuiHost: () => guiHost
   })

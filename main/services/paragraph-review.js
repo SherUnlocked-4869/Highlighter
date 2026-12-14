@@ -19,7 +19,14 @@ function comparisonBounds(owner, work) {
   return { x, y: clamp(owner.y, work.y, work.y + work.height - height), width, height }
 }
 
-function createParagraphReview({ getSettings, makeService }) {
+function createParagraphReview({
+  getSettings,
+  makeService,
+  nativeSession = null,
+  openNativeParagraph = null,
+  canOpenNativeParagraph = null,
+  closeNativeParagraph = null
+}) {
   const sessions = new WeakMap()
 
   function clear(owner) {
@@ -35,11 +42,15 @@ function createParagraphReview({ getSettings, makeService }) {
     clear(owner)
     const session = {
       result: { ...result, reviewId: randomUUID() }, target, isCurrent,
-      controller: new AbortController(), edited: new Map(), busy: new Set(), child: null
+      controller: new AbortController(), edited: new Map(), busy: new Set(), child: null,
+      reviewId: null, native: false
     }
+    session.reviewId = session.result.reviewId
     session.release = () => {
       session.controller.abort()
       if (session.child && !session.child.isDestroyed()) session.child.close()
+      if (session.native && nativeSession) nativeSession.unregister(session.reviewId)
+      if (session.native && typeof closeNativeParagraph === 'function') closeNativeParagraph(session.reviewId)
     }
     owner.once('destroyed', session.release)
     sessions.set(owner, session)
@@ -76,6 +87,89 @@ function createParagraphReview({ getSettings, makeService }) {
         text: paragraphs.map((item) => item.translation || item.sourceText).join('\n\n')
       }
       owner.send('ocr:paragraph-revised', session.result)
+      if (session.native && nativeSession) nativeSession.setState(reviewId, state())
+    }
+    const nativeAction = async (action, id, value) => {
+      if (!valid()) return null
+      const paragraph = session.result.paragraphs.find((item) => item.id === id)
+      if (action === 'close') {
+        session.native = false
+        if (nativeSession) nativeSession.unregister(reviewId)
+        if (typeof closeNativeParagraph === 'function') closeNativeParagraph(reviewId)
+        return null
+      }
+      if (action === 'copy-all') {
+        if (!['source', 'translation', 'both'].includes(value)) return null
+        const { t } = require('./i18n-bootstrap')
+        clipboard.writeText(session.result.paragraphs.map((item) => {
+          if (value === 'source') return item.sourceText
+          if (value === 'translation') return item.translation || ''
+          return item.sourceText + '\n' + (item.translation || t('recognition.paragraph.pending'))
+        }).filter(Boolean).join('\n\n'))
+        return { copied: true }
+      }
+      if (!paragraph) return null
+      if (action === 'focus') {
+        session.active = id
+        notify()
+        if (nativeSession) nativeSession.setState(reviewId, state())
+        return state()
+      }
+      if (action === 'copy-source' || action === 'copy-translation') {
+        const text = action === 'copy-source' ? paragraph.sourceText : paragraph.translation
+        if (!text) return null
+        clipboard.writeText(text)
+        return { copied: true }
+      }
+      if (session.busy.has(id)) return null
+      if (action === 'edit' && typeof value === 'string' && value.trim() && value.length <= MAX_TRANSLATION_LENGTH) {
+        session.edited.set(id, value.trim())
+        update({ ...paragraph, translation: value.trim(), status: 'edited', error: null })
+      } else if (action === 'restore' && session.edited.has(id)) {
+        update({ ...paragraph, translation: session.edited.get(id), status: 'edited', error: null })
+      } else if (action === 'retry' && ['failed', 'edited'].includes(paragraph.status)) {
+        session.busy.add(id)
+        if (nativeSession) nativeSession.setState(reviewId, state())
+        try {
+          const { paragraphs } = await makeService(getSettings()).retry(
+            [{ ...paragraph, status: 'failed' }], [id], { signal: session.controller.signal })
+          if (!valid()) return null
+          const next = paragraphs[0]
+          if (next.status === 'done' || paragraph.status !== 'edited') update(next)
+        } finally {
+          session.busy.delete(id)
+          if (nativeSession) nativeSession.setState(reviewId, state())
+        }
+      }
+      return state()
+    }
+    if (nativeSession && typeof canOpenNativeParagraph === 'function' &&
+        canOpenNativeParagraph() && typeof openNativeParagraph === 'function') {
+      if (session.native) {
+        nativeSession.setState(reviewId, state())
+        notify()
+        return true
+      }
+      session.native = true
+      nativeSession.register(reviewId, {
+        action: nativeAction,
+        close: () => {
+          if (typeof closeNativeParagraph === 'function') closeNativeParagraph(reviewId)
+        }
+      })
+      nativeSession.setState(reviewId, state())
+      let opened = false
+      try {
+        opened = openNativeParagraph({ reviewId, ...state(), error: null }) === true
+      } catch {
+        opened = false
+      }
+      if (opened) {
+        notify()
+        return true
+      }
+      session.native = false
+      nativeSession.unregister(reviewId)
     }
     if (session.child && !session.child.isDestroyed()) {
       if (!session.child.webContents.isLoading()) session.child.webContents.send('paragraph-review:state', state())

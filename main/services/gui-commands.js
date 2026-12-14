@@ -95,6 +95,7 @@ function createGuiCommands({
   documentService = null,
   selectionDomain = null,
   getNativeActionSession = null,
+  getParagraphNativeSession = null,
   log = () => {},
   getGuiHost = () => null
 } = {}) {
@@ -715,6 +716,25 @@ function createGuiCommands({
       }
       selectionDomain.closeNativeAction(text(params.streamId, 'streamId', 96))
       return { ok: true }
+    },
+
+    'paragraph.state': (params) => {
+      const session = typeof getParagraphNativeSession === 'function'
+        ? getParagraphNativeSession() : null
+      if (!session) return null
+      return session.getState(text(params.reviewId, 'reviewId', 96))
+    },
+
+    'paragraph.action': async (params) => {
+      const session = typeof getParagraphNativeSession === 'function'
+        ? getParagraphNativeSession() : null
+      if (!session) return null
+      return session.act(
+        text(params.reviewId, 'reviewId', 96),
+        text(params.action, 'action', 40),
+        params.id === undefined ? '' : text(params.id, 'id', 96),
+        typeof params.value === 'string' ? params.value.slice(0, 24000) : params.value
+      )
     },
 
     'image-split.choose-file': async () => {

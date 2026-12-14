@@ -14,7 +14,11 @@ function createOcrIpcController({
   imageDataToBuffer,
   recognizeWithPerformance,
   aiClient,
-  resolveAiAssignment
+  resolveAiAssignment,
+  nativeSession = null,
+  openNativeParagraph = null,
+  canOpenNativeParagraph = null,
+  closeNativeParagraph = null
 }) {
   function readImage(payload) {
     const imageData = typeof payload === 'string' ? payload : payload?.imageBuffer ?? payload?.dataUrl
@@ -37,7 +41,14 @@ function createOcrIpcController({
       )
     })
   }
-  const review = createParagraphReview({ getSettings, makeService })
+  const review = createParagraphReview({
+    getSettings,
+    makeService,
+    nativeSession,
+    openNativeParagraph,
+    canOpenNativeParagraph,
+    closeNativeParagraph
+  })
 
   async function translateResult(ocrResult, settings, signal, onProgress) {
     const text = ocrResult.text.trim()

@@ -62,6 +62,7 @@ const {
 const { registerAllIpc } = require('./main/ipc')
 const { createTrayController } = require('./main/domains/tray')
 const { createOcrIpcController } = require('./main/ipc/ocr-ipc')
+const { getParagraphNativeSession } = require('./main/services/paragraph-native-session')
 // R2/R3 (docs/plans/2026-11-03-recording-r1-r3-contracts.md §8/§9): the workbench/records channels
 // (main role) and the standalone editor channels (record-editor role).
 const { createUpdateDomain } = require('./main/domains/update')
@@ -557,7 +558,11 @@ const ocrController = createOcrIpcController({
   imageDataToBuffer,
   recognizeWithPerformance,
   aiClient,
-  resolveAiAssignment
+  resolveAiAssignment,
+  nativeSession: getParagraphNativeSession(),
+  openNativeParagraph: (payload) => guiHost?.enabled?.() === true && guiHost.openWindow('paragraph-review', payload).ok === true,
+  canOpenNativeParagraph: () => guiHost?.enabled?.() === true,
+  closeNativeParagraph: () => guiHost?.closeWindow?.('paragraph-review')
 })
 
 pinDomain = createPinDomain({
