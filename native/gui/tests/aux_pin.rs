@@ -910,6 +910,16 @@ fn context_menu_offers_the_pin_actions_and_toggles_always_on_top() {
         .contains(&PinAction::SetAlwaysOnTop(false)));
     assert!(!top.state().pin.always_on_top());
 
+    let mut fade = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    fade.get_by_label("贴图画面").click_secondary();
+    fade.run();
+    fade.get_by_label("更透明 (-10%)").click();
+    fade.run();
+    assert!(matches!(
+        fade.state().actions.last(),
+        Some(PinAction::SetOpacity(value)) if (*value - 0.9).abs() < 0.001
+    ));
+
     let mut closer = build_harness(base_payload(), Mode::Light, Language::ZhCn);
     closer.get_by_label("贴图画面").click_secondary();
     closer.run();

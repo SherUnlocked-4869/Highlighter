@@ -341,3 +341,9 @@ delta so no pointer movement is lost.
   Copy action, always-on-top state flips, Close) → `aux_pin` 24 passed; clippy ok.
 - the menu close item is labelled 关闭贴图 / Close pin to avoid colliding with the toolbar's 关闭.
 - still WebView-only: annotation, OCR/翻译, workspace snapshots, export view/PDF.
+## Pin context menu: opacity quick items (2026-12-14 late 15)
+
+- `aux_pin.rs` context menu now also has 更透明 (-10%) / 更不透明 (+10%) items, calling
+  `state.set_opacity(clamped)` and emitting the existing `PinAction::SetOpacity(value)`.
+- ktest: the context-menu test now also opens the menu, clicks 更透明 (-10%) and asserts
+  SetOpacity(0.9); `aux_pin` 24 passed; clippy ok. Docs/handoff updated.

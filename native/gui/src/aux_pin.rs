@@ -862,6 +862,26 @@ fn canvas(
                 set_action(action, PinAction::ToggleClickThrough(true));
                 ui.close();
             }
+            if ui
+                .button(pick(lang, "更透明 (-10%)", "Less opaque (-10%)"))
+                .clicked()
+            {
+                let next = (state.opacity() - 0.1).clamp(MIN_OPACITY, MAX_OPACITY);
+                if state.set_opacity(next) {
+                    set_action(action, PinAction::SetOpacity(state.opacity()));
+                }
+                ui.close();
+            }
+            if ui
+                .button(pick(lang, "更不透明 (+10%)", "More opaque (+10%)"))
+                .clicked()
+            {
+                let next = (state.opacity() + 0.1).clamp(MIN_OPACITY, MAX_OPACITY);
+                if state.set_opacity(next) {
+                    set_action(action, PinAction::SetOpacity(state.opacity()));
+                }
+                ui.close();
+            }
             ui.separator();
             if ui.button(pick(lang, "关闭贴图", "Close pin")).clicked() {
                 set_action(action, PinAction::Close);
