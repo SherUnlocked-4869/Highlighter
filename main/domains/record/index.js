@@ -647,7 +647,12 @@ function createRecordDomain(deps) {
     // the native `--window record-control` bar is shown until the take finalizes.
     canOpenNativeRecordControl = null,
     openNativeRecordControl = null,
-    closeNativeRecordControl = null
+    closeNativeRecordControl = null,
+    // Native recording editor (opt-in): openEditor() opens the native record-editor window
+    // instead of the WebView editor when the injected predicate allows it.
+    canOpenNativeEditor = null,
+    openNativeEditor = null,
+    closeNativeEditor = null
   } = deps
 
   let recordWindow = null
@@ -657,6 +662,8 @@ function createRecordDomain(deps) {
   // projectId -> editor BrowserWindow. The editor owns a project LEASE: while an editor window is
   // open the project cannot be deleted (contract §4.4: an editing reference blocks immediate delete).
   const editorWindows = new Map()
+  // projectIds currently owned by a native `--window record-editor` window.
+  const nativeEditorProjects = new Set()
   // Capture configuration chosen by the workbench for the region flow, plus the mode that selection
   // implies. The capture overlay returns only a rectangle, so the workbench's just-picked parameters
   // travel through this one-shot slot that createRecordWindow() consumes.
@@ -1163,7 +1170,7 @@ function createRecordDomain(deps) {
     const id = text(projectId)
     if (!id) return false
     // Another window for the same project still holds the lease.
-    if (editorWindowForProject(id)) return false
+    if (editorWindowForProject(id) || nativeEditorOpen(id)) return false
     const service = typeof peekRecordingService === 'function' ? peekRecordingService() : null
     if (!service) return false
     const session = findSessionForProject(id)
@@ -1470,8 +1477,41 @@ function createRecordDomain(deps) {
     return win && !win.isDestroyed() ? win : null
   }
 
+  function nativeEditorOpen(projectId) {
+    return nativeEditorProjects.has(String(projectId || ''))
+  }
+
+  // Native record-editor takeover (opt-in): open the `--window record-editor` window for the
+  // project and track its lease. Returns true when the native window owns the editor lease.
+  function tryOpenNativeEditor(project, initPayload) {
+    const id = String(project?.id || '')
+    if (!id) return false
+    if (nativeEditorOpen(id)) return true
+    if (typeof canOpenNativeEditor !== 'function' || canOpenNativeEditor() !== true) return false
+    if (typeof openNativeEditor !== 'function') return false
+    let opened = false
+    try {
+      opened = openNativeEditor(initPayload, {
+        onExit: () => {
+          if (!nativeEditorProjects.delete(id)) return
+          releaseProjectSession(id)
+        }
+      }) === true
+    } catch (error) {
+      log('Native recording editor open failed:', error?.message || error)
+      opened = false
+    }
+    if (opened) nativeEditorProjects.add(id)
+    return opened
+  }
+
   function closeEditorWindow(projectId) {
     const id = String(projectId || '')
+    if (nativeEditorProjects.delete(id)) {
+      try { if (typeof closeNativeEditor === 'function') closeNativeEditor(id) } catch {}
+      releaseProjectSession(id)
+      return true
+    }
     const win = editorWindows.get(id)
     editorWindows.delete(id)
     if (win && !win.isDestroyed()) win.close()
@@ -3191,6 +3231,7 @@ function createRecordDomain(deps) {
     if (!initPayload) return { ok: false, code: 'source-unavailable' }
     // Attach the source so an export submitted from this window can acquire it immediately.
     await ensureProjectSession(project).catch((error) => log('Recording project attach failed:', id, error?.message || error))
+    if (tryOpenNativeEditor(project, initPayload)) return { ok: true }
     return createEditorWindow(project, initPayload)
   }
 
@@ -4058,7 +4099,7 @@ function createRecordDomain(deps) {
         if (project.state === 'capturing') return { ok: false, code: 'busy' }
         // Contract §4.4: an open editor is an editing lease and a running export still reads the
         // source, so neither may be pulled out from under the user.
-        if (editorWindowForProject(project.id)) return { ok: false, code: 'busy' }
+        if (editorWindowForProject(project.id) || nativeEditorOpen(project.id)) return { ok: false, code: 'busy' }
         if (projectExportInFlight(project.id)) return { ok: false, code: 'busy' }
         const session = findSessionForProject(project.id)
         if (session) {
@@ -4526,6 +4567,7 @@ function createRecordDomain(deps) {
       : null
     await closeRecordFlow(activeService, true, 'shutdown')
     for (const projectId of [...editorWindows.keys()]) closeEditorWindow(projectId)
+    for (const projectId of [...nativeEditorProjects]) closeEditorWindow(projectId)
     // Flush every throttled project checkpoint BEFORE the sessions are released: a manifest
     // write after `dispose()` would point at a source the session no longer tracks.
     const projectService = projectServiceOrNull()

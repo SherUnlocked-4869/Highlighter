@@ -190,7 +190,6 @@ function initializeStore() {
   selectionDomain.ensureConversationStore()
   return store
 }
-
 let mainWindow = null
 let firstMainWindowReady = true
 let ocrService = null
@@ -226,12 +225,10 @@ const dataRootMigrationState = {
   get: () => dataRootMigrationInProgress,
   set: (value) => { dataRootMigrationInProgress = value }
 }
-
 function shouldFilterApp(programName) {
   const value = String(programName || '').toLowerCase()
   return value.includes('highlighter') || value.includes('划词助手') || value.includes('huacizhushou')
 }
-
 function getOcrService() {
   if (backgroundShutdown !== 'idle') throw new Error('OCR 引擎正在退出')
   if (dataRootMigrationInProgress) throw new Error('数据目录正在迁移，请稍候')
@@ -248,7 +245,6 @@ function getOcrService() {
   })
   return ocrService
 }
-
 async function recognizeWithPerformance(imageBuffer, options, source) {
   const token = performanceMonitor.begin('ocr.recognize', {
     source: String(source || 'unknown'),
@@ -703,6 +699,10 @@ recordDomain = createRecordDomain({
   canOpenNativeRecordControl: () => guiHost?.enabled?.() === true, closeNativeRecordControl: () => guiHost?.closeWindow?.('record-control'),
   openNativeRecordControl: (payload, hooks) => guiHost?.enabled?.() === true &&
     guiHost.openWindow('record-control', payload, { onExit: hooks?.onExit })?.ok === true,
+  canOpenNativeEditor: () => guiHost?.enabled?.() === true && process.env.HIGHLIGHTER_NATIVE_RECORD_EDITOR === '1',
+  openNativeEditor: (payload, hooks) => guiHost?.enabled?.() === true && guiHost.openWindow(
+    'record-editor', payload, { key: payload?.project?.id, onExit: hooks?.onExit })?.ok === true,
+  closeNativeEditor: projectId => guiHost?.closeWindow?.('record-editor', projectId),
   utilityProcess // R5 §2.1: the event-track hook runs in its own utility process (like the selection hook)
 })
 

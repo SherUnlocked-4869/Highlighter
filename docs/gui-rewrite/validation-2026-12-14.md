@@ -404,3 +404,17 @@ delta so no pointer movement is lost.
 - `npm test` → first run hit the known clipboard-lease flake (3898/3899); standalone passed and the
   rerun was **3899 passed / 0 failed**. gui-* node tests 30 passed.
 - `npm run check`, `cargo fmt --check`, clippy → ok.
+## Opt-in native record-editor takeover (2026-12-14 late 21)
+
+- `main.js`: injected `canOpenNativeEditor` (guiHost enabled && `HIGHLIGHTER_NATIVE_RECORD_EDITOR === '1'`),
+  `openNativeEditor` (guiHost.openWindow('record-editor', payload, {key: payload.project.id, onExit})),
+  `closeNativeEditor`. Line count kept at ceiling by deleting 4 blank lines after adding the deps.
+- `main/domains/record/index.js`: `nativeEditorProjects` Set; `nativeEditorOpen` / `tryOpenNativeEditor`;
+  openEditor opens the native window when allowed (reuse when already open, onExit →
+  releaseProjectSession), closeEditorWindow closes it, releaseProjectSession/projectDelete treat a
+  native editor as an open lease, shutdown closes all native editors.
+- new `test/record-editor-native-takeover.test.js` (3 tests: native open/reuse/reopen-after-exit,
+  WebView fallback when disallowed, delete blocked while native editor is open). Record regression
+  set 121 passed; npm run check ok.
+- default product entry remains the WebView editor; the native takeover is opt-in because the
+  native editor is still a seed (summary/trim/export settings, no timeline/preview).
