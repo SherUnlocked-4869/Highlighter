@@ -455,3 +455,8 @@ delta so no pointer movement is lost.
   with `timeMs = trim_start_ms` (no refresh while dragging). Reload resets the time to 0.
 - ktests: aux_record_editor 9 passed (new is_dragging test; ran --test-threads=1 after killing a
   stale crashed test process that held the exe lock). clippy ok; smoke exit 0.
+## Full gates after preview + trim follow (2026-12-14, late 25)
+
+- `cargo test` (target2, RUST_TEST_THREADS=1) → **288 passed / 0 failed / 2 ignored**, 29 targets.
+- `npm test` → **3906 passed / 0 failed** (first run). gui-* node tests 32.
+- `npm run check`, `cargo fmt --check`, clippy → ok.
