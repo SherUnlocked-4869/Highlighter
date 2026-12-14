@@ -74,7 +74,8 @@ function createHarness({ nativeAllowed = true, edit = { revision: 2 } } = {}) {
       nativeExit = hooks?.onExit || null
       return true
     },
-    closeNativeEditor: (id) => { calls.close.push(id); return true }
+    closeNativeEditor: (id) => { calls.close.push(id); return true },
+    nativeEditorEnv: {}
   })
   return { domain, calls, controller: domain.createRecordingController(), exitNative: () => nativeExit && nativeExit(), sessions }
 }

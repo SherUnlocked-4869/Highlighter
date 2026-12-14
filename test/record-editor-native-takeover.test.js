@@ -74,7 +74,8 @@ function createHarness({ nativeAllowed = true } = {}) {
       nativeExit = hooks?.onExit || null
       return true
     },
-    closeNativeEditor: (id) => { calls.close.push(id); return true }
+    closeNativeEditor: (id) => { calls.close.push(id); return true },
+    nativeEditorEnv: {}
   })
   return { domain, calls, exitNative: () => nativeExit && nativeExit() }
 }

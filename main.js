@@ -700,7 +700,7 @@ recordDomain = createRecordDomain({
   canOpenNativeRecordControl: () => guiHost?.enabled?.() === true, closeNativeRecordControl: () => guiHost?.closeWindow?.('record-control'),
   openNativeRecordControl: (payload, hooks) => guiHost?.enabled?.() === true &&
     guiHost.openWindow('record-control', payload, { onExit: hooks?.onExit })?.ok === true,
-  canOpenNativeEditor: () => guiHost?.enabled?.() === true && process.env.HIGHLIGHTER_NATIVE_RECORD_EDITOR === '1',
+  canOpenNativeEditor: () => guiHost?.enabled?.() === true,
   openNativeEditor: (payload, hooks) => guiHost?.enabled?.() === true && guiHost.openWindow(
     'record-editor', payload, { key: payload?.project?.id, onExit: hooks?.onExit })?.ok === true,
   closeNativeEditor: projectId => guiHost?.closeWindow?.('record-editor', projectId),

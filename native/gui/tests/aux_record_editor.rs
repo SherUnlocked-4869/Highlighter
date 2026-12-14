@@ -531,3 +531,25 @@ fn webview_handoff_error_is_rendered_in_the_editor() {
             >= 1
     );
 }
+
+#[test]
+fn the_web_editor_escape_hatch_hint_points_at_advanced_edits() {
+    for (lang, hint) in [
+        (
+            Language::ZhCn,
+            "多段剪切、缩放、演示样式、音频增益等高级编辑：请点「在网页编辑器中打开」。",
+        ),
+        (
+            Language::EnUs,
+            "Multi-range cuts, zoom, demo style or audio gain: use “Open in web editor”.",
+        ),
+    ] {
+        let p = payload();
+        let state = RecordEditorState::new(&p);
+        let harness = build_harness(p, state, Mode::Light, lang);
+        assert!(
+            harness.get_all_by_label(hint).count() >= 1,
+            "the escape-hatch hint is rendered"
+        );
+    }
+}

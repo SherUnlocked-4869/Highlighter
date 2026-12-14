@@ -490,7 +490,7 @@ pub fn render(
                 ui,
                 palette,
                 pick(lang, "在网页编辑器中打开", "Open in web editor"),
-                ButtonKind::Subtle,
+                ButtonKind::Default,
             )
             .clicked()
             {
@@ -716,6 +716,20 @@ pub fn render(
             RichText::new(t(lang, "recording.editor.hint"))
                 .size(11.0)
                 .color(palette.muted),
+        )
+        .wrap_mode(egui::TextWrapMode::Wrap),
+    );
+    // The native editor is the default for simple recordings; point at the full WebView
+    // editor explicitly so the advanced features it does not render stay one click away.
+    body.add(
+        Label::new(
+            RichText::new(pick(
+                lang,
+                "多段剪切、缩放、演示样式、音频增益等高级编辑：请点「在网页编辑器中打开」。",
+                "Multi-range cuts, zoom, demo style or audio gain: use “Open in web editor”.",
+            ))
+            .size(11.0)
+            .color(palette.muted),
         )
         .wrap_mode(egui::TextWrapMode::Wrap),
     );

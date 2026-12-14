@@ -589,7 +589,7 @@ function runSilenceDetect({
 // A project's stored draft edit is only representable by the native editor while it is the
 // untouched default. The native editor has no multi-range timeline, zoom, presentation
 // style, audio gain or GIF options yet, so those projects stay on the WebView editor even
-// when the native record editor is opted in - opening it must never hide stored edits.
+// when the native record editor is enabled - opening it must never hide stored edits.
 function nativeEditorEditCompatible(edit) {
   if (!edit || typeof edit !== 'object') return true
   if (Array.isArray(edit.keepRanges) && edit.keepRanges.length > 0) return false
@@ -608,6 +608,19 @@ function nativeEditorEditCompatible(edit) {
     if (style.ripples === true) return false
   }
   return true
+}
+
+// Rollout switch for the native record editor (HIGHLIGHTER_NATIVE_RECORD_EDITOR):
+//   unset / anything else -> 'auto': native by default for compatible edits
+//   '0'                   -> 'webview': force the WebView editor
+//   '1'                   -> 'native': force the native editor even for advanced edits
+// An explicit '1' is a developer override: the stored edit stays on disk untouched and
+// the native editor only shows the source range it can represent.
+function nativeRecordEditorPreference(env = process.env) {
+  const value = String(env?.HIGHLIGHTER_NATIVE_RECORD_EDITOR ?? '').trim()
+  if (value === '0') return 'webview'
+  if (value === '1') return 'native'
+  return 'auto'
 }
 
 function createRecordDomain(deps) {
@@ -672,11 +685,13 @@ function createRecordDomain(deps) {
     canOpenNativeRecordControl = null,
     openNativeRecordControl = null,
     closeNativeRecordControl = null,
-    // Native recording editor (opt-in): openEditor() opens the native record-editor window
-    // instead of the WebView editor when the injected predicate allows it.
+    // Native recording editor: openEditor() opens the native record-editor window instead
+    // of the WebView editor when the host predicate allows it and the edit is compatible.
     canOpenNativeEditor = null,
     openNativeEditor = null,
-    closeNativeEditor = null
+    closeNativeEditor = null,
+    // Tri-state rollout switch source (see nativeRecordEditorPreference).
+    nativeEditorEnv = process.env
   } = deps
 
   let recordWindow = null
@@ -1505,15 +1520,17 @@ function createRecordDomain(deps) {
     return nativeEditorProjects.has(String(projectId || ''))
   }
 
-  // Native record-editor takeover (opt-in): open the `--window record-editor` window for the
-  // project and track its lease. Returns true when the native window owns the editor lease.
+  // Native record-editor takeover: default-on for compatible edits when the host allows it
+  // (env overrides via nativeRecordEditorPreference). Tracks the window's project lease.
   function tryOpenNativeEditor(project, initPayload) {
     const id = String(project?.id || '')
     if (!id) return false
     if (nativeEditorOpen(id)) return true
     if (typeof canOpenNativeEditor !== 'function' || canOpenNativeEditor() !== true) return false
     if (typeof openNativeEditor !== 'function') return false
-    if (!nativeEditorEditCompatible(project?.edit)) return false
+    const preference = nativeRecordEditorPreference(nativeEditorEnv)
+    if (preference === 'webview') return false
+    if (preference !== 'native' && !nativeEditorEditCompatible(project?.edit)) return false
     let opened = false
     try {
       opened = openNativeEditor(initPayload, {
@@ -4731,6 +4748,7 @@ module.exports = {
   createRecordingProjectRef,
   // Capability gate for the native record editor: true only for an untouched default edit.
   nativeEditorEditCompatible,
+  nativeRecordEditorPreference,
   // B08 pure payload validation + budget forwarding (frame pin), shared with
   // test/recording-pin-frame.test.js.
   sanitizeRecordFramePin,
