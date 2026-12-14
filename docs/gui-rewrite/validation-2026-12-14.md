@@ -460,3 +460,51 @@ delta so no pointer movement is lost.
 - `cargo test` (target2, RUST_TEST_THREADS=1) → **288 passed / 0 failed / 2 ignored**, 29 targets.
 - `npm test` → **3906 passed / 0 failed** (first run). gui-* node tests 32.
 - `npm run check`, `cargo fmt --check`, clippy → ok.
+
+## 第 26 轮（2026-12-14 深夜）：四条并行支线的桥接 / 播放 / 恢复
+
+四个 worktree 分支从 a7ceb85 并行出发，依次 cherry-pick 回 rust/gui-main-window：
+9e63cdf pin 崩溃恢复 → fa8ea83 capture toolbar 桥 → 7ed7dc3 long-capture controller 桥 →
+7261d63 record editor 播放/逐帧 + WebView 交接。
+
+### pin 崩溃恢复走原生（9e63cdf）
+- `main/domains/pin/index.js`：createPinWindow 原生资格去掉 reuseImageId 排除；recoverPin 在
+  applyRecoveredPlacement 后 pushNativePinState（rotation/zoom/opacity/always-on-top/click-through/
+  bounds 进 native 命令队列）；按 digest 解析到 OCR 文本层的贴图仍走 WebView（hasTextLayer）。
+- 新测试 test/pin-native-recovery.test.js 8 passed。
+
+### capture toolbar 状态桥（fa8ea83）
+- gui-commands `capture.toolbar-state` / `capture.toolbar-action`；capture 域 toolbarSnapshot /
+  applyToolbarAction / 控制器 toolbarState（capture:toolbar-state 监听 + IPC allowlist）；
+  preload reportToolbarState/onToolbarCommand；capture.js 上报与命令处理（同一套 setTool/
+  undoAnnotations/redoAnnotations/performAction/closeCaptureWindow）；宿主 160ms 轮询，
+  CaptureToolbarState::adopt_polled + 1.5s pending tool TTL，null state 关窗。
+- 新测试 test/capture-toolbar-bridge.test.js 9 passed；aux_capture_toolbar 7 kittest。
+- 尚未接产品入口（原生工具栏不会随截图自动打开、未隐藏 WebView #toolbar）；选区/标注画布仍在 WebView。
+
+### long-capture controller 桥（7ed7dc3）
+- gui-commands `long-capture.controller-state` / `long-capture.controller-action`；long-capture 域
+  controllerSnapshot / controllerAction（toggle/set-axis/adjust-selection/trim/pin/save/fast-save/
+  copy/close）；`long-capture:state` 上报（状态/置信度）与 `long-capture:controller-command` 转发；
+  宿主 200ms 轮询 adopt（pointer/keyboard active 或 400ms grace 内跳过）；HIGHLIGHTER_NATIVE_LONG_CONTROLLER=1
+  时隐藏 WebView 控制窗 → 原生 controller（WebView 仍加载作采集引擎，失败回退）；main.js 仍 1245 行。
+- 新测试 test/long-capture-controller-bridge.test.js 11 passed；aux_long_capture_controller 5 kittest。
+- 默认仍是 WebView controller；帧采集/matcher/拼接在 WebView，原生预览仍占位。
+
+### record editor 播放/逐帧 + WebView 交接（7261d63）
+- aux_record_editor：cursor_ms 播放头、逐帧（fps，30fps 回退）、播放/暂停（egui 时钟，trim_end 停，
+  预览跟随 cursor、播放 100ms 节流、拖动 trim 期间不刷新、拖完 cursor 回 trim_start）；
+  RecordEditorAction::OpenWebView + `record.editor-open-webview` 桥（先释放 native lease 再开 WebView
+  editor）与 nativeEditorEditCompatible 门（非默认 edit 字段回退 WebView）。
+- aux_record_editor 15 kittest（+6）；新测试 test/record-editor-webview-handoff.test.js 5 passed；
+  刷新 record-editor-{light,dark}.png。默认仍 opt-in（HIGHLIGHTER_NATIVE_RECORD_EDITOR=1）。
+
+### 合并后全量门禁（2026-12-14 深夜）
+- `cargo test`（target2，RUST_TEST_THREADS=1）→ **296 passed / 0 failed / 2 ignored**（43 lib + 253 集成，29 targets）。
+- `npm test` 第一次 3939 tests / 3938 pass / 1 fail（test/clipboard-coordination.test.js Lease round 1，
+  已知 flake：单跑两次 4/4 后全量复跑 → **3939 passed / 0 failed**）。
+- `cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`npm run check` → ok。
+- `npm run build:gui` → HighlighterGui.exe 10,193,408 bytes；main / capture-toolbar / long-capture-controller /
+  record-editor / pin / long-capture-overlay 的 --demo --smoke 均 exit 0。
+- node --test gui-bridge gui-commands pin-native-session → 32 passed。
+

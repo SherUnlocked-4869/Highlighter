@@ -151,7 +151,7 @@ clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 | 文档识别结果 | 采集“文档识别” | 原生 `--window document-recognition --payload <json>`：源图/区域、块编辑、公式、重试、上移下移、Markdown 复制/导出、图表导出/复制、源图拖拽框选图表 |
 | 段落审阅 | OCR 译文“段落对照” | 原生 `--window paragraph-review --payload <json>`：段落卡片、原文/译文复制、行内编辑、重试/恢复、全部复制；状态轮询 `paragraph.state`，动作走 `paragraph.action` |
 | 图片拆分编辑器 | 截图/贴图/历史“拆分图片” | 原生 `--window image-split --payload <json>`：智能空白带（OCR 框保护）/等分/精确/网格切线、撤销重做、缩放、导出；文本框叠加绘制仍待补 |
-| 贴图窗口（静态贴图主路径） | 截图/剪贴板/文件/录制“贴图” | 原生 `--window pin --payload <json>`：显示/缩放平移/旋转/不透明度/点击穿透/复制/保存/关闭/拖动吸附/右键菜单（复制/保存/旋转/置顶开关/穿透/关闭）；托盘显隐与置顶、工作区快照仍走 Pin 域。标注/OCR 文本层/实时窗口贴图/长截图贴图保留 WebView 回退（创建时自动选择） |
+| 贴图窗口（静态贴图主路径） | 截图/剪贴板/文件/录制“贴图” | 原生 `--window pin --payload <json>`：显示/缩放平移/旋转/不透明度/点击穿透/复制/保存/关闭/拖动吸附/右键菜单（复制/保存/旋转/置顶开关/穿透/关闭）；托盘显隐与置顶、工作区快照走 Pin 域。崩溃恢复的 `reuseImageId` 重建也走原生 pin（恢复后推送 placement）；标注/可编辑快照、OCR 文本层、实时窗口贴图、长截图贴图保留 WebView 回退（创建时自动选择，解析到 OCR 文本层的贴图也回退） |
 
 ### 4.2 仍由 WebView 渲染的窗口
 
@@ -159,11 +159,11 @@ clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 
 - 划词 action/结果窗：工具栏 AI 动作已切到原生 `--window action`，通过 `action.poll` 回放流式事件、`action.ask/stop` 跟进；置顶、打开设置与重试按钮尚未接宿主，SelectionWindowManager 仍负责回收/托盘；
 - 录制控制条：原生 `--window record-control` 渲染器（`aux_record_control.rs`）与接管已落地。native GUI host 启用时（打包默认；`guiHost.enabled()`），状态进入 recording/paused 会隐藏 WebView 控制窗（保留采集引擎与 `getDisplayMedia` 手势）、打开原生条（计时/暂停继续/完成/麦克风静音/更多）；finalizing 时关闭原生条并恢复 WebView；用户关闭原生条或点“更多”则该 take 余下时间交回 WebView（标注工具/音量/放弃本次/关闭等仍在 WebView 更多面板）。原生条现在显示捕获模式（全屏/区域/窗口）、系统音徽标（payload.mode/systemAudio），并从 state 里显示 error/saveProgress 文本（record.js reportState 附带、reportError 会 reportState；normalizeRecordState 保留两个字段）；倒计时、音频预检仍只在 WebView 界面。录制编辑器仍是 WebView；
-- 贴图窗口的高级路径：静态贴图已走原生 `--window pin`（见 §4.1）。标注/文本层、OCR/翻译结果、实时窗口贴图、长截图贴图、崩溃恢复保留以及“导出当前视图/PDF”仍由 WebView pin 负责；这些入口在创建时自动保留 WebView 窗口，不会进入原生贴图；
+- 贴图窗口的高级路径：静态贴图与**崩溃恢复重建窗口**已走原生 `--window pin`（见 §4.1）。标注/可编辑快照、OCR/翻译结果、实时窗口贴图、长截图贴图以及“导出当前视图/PDF”仍由 WebView pin 负责（解析到 OCR 文本层的贴图同样回退）；这些入口在创建时自动保留 WebView 窗口，不会进入原生贴图；
 - 长截图选区覆盖层：已切原生。`--window long-capture-overlay`（`aux_long_capture.rs`）按 payload displayBounds/selectionBounds 覆盖显示器，轮询 `long-capture.overlay-state`（selectionBounds/editing/lockedAxis/active），editing 切换 MousePassthrough/Focus，拖完发 `long-capture.overlay-bounds`；long-capture 域在 native host enabled 时不再 load WebView overlay 页，改为打开原生 overlay（失败/禁用自动回退 WebView），`overlaySnapshot()`/`applyOverlayBounds()` 提供状态与共用 clamp。**长截图 controller（滚动/预览/拼接）仍是 WebView**。
-- 长截图 controller（滚动/预览/拼接面板）：原生渲染器 seed 已落地（`aux_long_capture_controller.rs`：状态链、宽高/段数/置信度、拼接方向按钮、选区调整、裁前/裁后 DragValue、开始/暂停切换、贴图/保存/快存/复制并关闭 action；4 kittest + 亮暗截图）。已接 `--window long-capture-controller` 宿主（payload parse → render；actions → `long-capture.controller-action` 桥调用（主进程未实现）；Close 关窗）；**未接产品入口**；帧采集与 matcher/拼接仍在 WebView long-capture.js。
-- 录制编辑器：原生渲染器 seed 已落地（`aux_record_editor.rs`：项目摘要/时长/分辨率/fps/音轨、裁剪时间线双滑块拖动 + 100ms 最小范围、恢复完整范围、导出/关闭 action、recoverable 标记；4 kittest + 亮暗截图）。已接 `--window record-editor` 宿主（payload 渲染、Close 关闭、Export → `record.editor-export` 桥命令）；`record.editor-export` 已在主进程实现（controller.editorExportFromBridge → bridgeEditorExport：把 startMs/endMs/format/resolution/quality 翻译为导出服务 request，默认保存目录输出，ownerId='bridge:native-editor'，返回 {status:'accepted', task, targetPath}）；**产品入口默认仍是 WebView**；新增 opt-in 接管：`HIGHLIGHTER_NATIVE_RECORD_EDITOR=1` 且 guiHost enabled 时 `openEditor()` 走 `openNativeEditor`（key=project.id，nativeEditorProjects 跟踪 lease，窗口退出→releaseProjectSession，close/shutdown 也会关原生窗），时间线/预览/字幕/缩放等仍在 WebView `record/editor.html`； 另：导出设置（格式 MP4/GIF/WebM、分辨率 source/1080p/720p/480p、质量 standard/high/ultra）已可点选，Export action 带 format/resolution/quality 并由宿主传入 `record.editor-export` payload。 导出状态回显：`record.editor-export` 返回 `requestId`，host 每 300ms 轮询 `record.editor-export-status`（`editorExportStatusFromBridge` → exportService.status，ownerId 'bridge:native-editor'）并在窗口里显示 排队中/导出中/导出完成(路径)/导出失败(code)/已取消。 另：`record.editor-reload` 桥（editorReloadFromBridge → bridgeEditorReload → editorInitPayload；recoverable 先 attemptProjectRecovery）与标题栏「重新载入」按钮：host 收到 reply 后用新 payload 重建 RecordEditorPayload/State。 另：`record.editor-thumbnail` 桥（ffmpeg 抽 480 宽首帧 → base64 PNG）+ 宿主启动时请求 timeMs=0 的静帧，base64 解码 + image crate 解码为 egui TextureHandle 画到 stage（保持宽高比居中）；reload 后重新请求。 拖动 trim 手柄结束（`RecordEditorState::is_dragging()` 为 false）且 trim_start 变化后，宿主以 trim_start_ms 作为 timeMs 重新取静帧（拖动中不刷新）。
-- 截图选择/标注工具栏：原生工具栏壳渲染器 seed 已落地（`aux_capture_toolbar.rs`：12 个工具按钮 选择/矩形/椭圆/箭头/直线/画笔/高亮/马赛克/文字/序号/水印/放大镜 + 撤销/重做/复制/固定到屏幕/保存/取消 action；按 state 高亮当前工具、can_undo/can_redo 的禁用语义、has_selection 门控复制/固定/保存）；5 kittest + 亮暗截图。已接 `--window capture-toolbar` 宿主（payload 初始 state → CaptureToolbarState，action → `capture.toolbar-action` 桥调用，主进程尚未实现；Close 同时关闭窗口）；**未接产品入口**，选区框、标注画布与合成仍在 WebView `capture/capture.js`；
+- 长截图 controller（滚动/预览/拼接面板）：原生渲染器（`aux_long_capture_controller.rs`）+ `--window long-capture-controller` 宿主 + `long-capture.controller-state` / `long-capture.controller-action` 桥（`controllerSnapshot`/`controllerAction`：status/axis/width/height/strips/confidence/hasContent/selectionEditing/trimStart/trimEnd；toggle/set-axis/adjust-selection/trim/pin/save/fast-save/copy/close）；宿主每 200ms 轮询并 adopt（拖动/DragValue 输入/400ms grace 时不覆盖本地值）；`long-capture:state` 上报状态与置信度，`long-capture:controller-command` 把主进程动作转给仍作采集引擎的 WebView controller。`HIGHLIGHTER_NATIVE_LONG_CONTROLLER=1` 且 guiHost enabled 时隐藏 WebView 控制窗并打开原生 controller（失败回退 WebView）。**默认仍是 WebView controller**；帧采集与 matcher/拼接仍在 WebView long-capture.js，原生预览仍是占位。
+- 录制编辑器：原生渲染器 seed 已落地（`aux_record_editor.rs`：项目摘要/时长/分辨率/fps/音轨、裁剪时间线双滑块拖动 + 100ms 最小范围、恢复完整范围、导出/关闭 action、recoverable 标记；4 kittest + 亮暗截图）。已接 `--window record-editor` 宿主（payload 渲染、Close 关闭、Export → `record.editor-export` 桥命令）；`record.editor-export` 已在主进程实现（controller.editorExportFromBridge → bridgeEditorExport：把 startMs/endMs/format/resolution/quality 翻译为导出服务 request，默认保存目录输出，ownerId='bridge:native-editor'，返回 {status:'accepted', task, targetPath}）；**产品入口默认仍是 WebView**；新增 opt-in 接管：`HIGHLIGHTER_NATIVE_RECORD_EDITOR=1` 且 guiHost enabled 时 `openEditor()` 走 `openNativeEditor`（key=project.id，nativeEditorProjects 跟踪 lease，窗口退出→releaseProjectSession，close/shutdown 也会关原生窗），时间线/预览/字幕/缩放等仍在 WebView `record/editor.html`； 另：导出设置（格式 MP4/GIF/WebM、分辨率 source/1080p/720p/480p、质量 standard/high/ultra）已可点选，Export action 带 format/resolution/quality 并由宿主传入 `record.editor-export` payload。 导出状态回显：`record.editor-export` 返回 `requestId`，host 每 300ms 轮询 `record.editor-export-status`（`editorExportStatusFromBridge` → exportService.status，ownerId 'bridge:native-editor'）并在窗口里显示 排队中/导出中/导出完成(路径)/导出失败(code)/已取消。 另：`record.editor-reload` 桥（editorReloadFromBridge → bridgeEditorReload → editorInitPayload；recoverable 先 attemptProjectRecovery）与标题栏「重新载入」按钮：host 收到 reply 后用新 payload 重建 RecordEditorPayload/State。 另：`record.editor-thumbnail` 桥（ffmpeg 抽 480 宽首帧 → base64 PNG）+ 宿主启动时请求 timeMs=0 的静帧，base64 解码 + image crate 解码为 egui TextureHandle 画到 stage（保持宽高比居中）；reload 后重新请求。 拖动 trim 手柄结束（`RecordEditorState::is_dragging()` 为 false）且 trim_start 变化后，宿主以 trim_start_ms 作为 timeMs 重新取静帧（拖动中不刷新）。 新增（第 26 轮）：原生 `cursor_ms` 播放头（独立于 trim_start）、逐帧（±round(1000/fps)，缺省 30fps）、播放/暂停（egui 时钟，到 trim_end 停；预览跟随 cursor，播放中 100ms 节流，拖动 trim 手柄期间不刷新，拖完 cursor 回 trim_start）；`record.editor-open-webview` 桥 + 标题栏「在网页编辑器中打开」（先释放 native lease 再开 WebView editor）与 `nativeEditorEditCompatible` 门（非默认 keepRanges/zoomSegments/audioGainSegments/format/gif/style 时即使 opt-in 也回退 WebView）。15 kittest；默认仍是 WebView（opt-in env 不变）。
+- 截图选择/标注工具栏：原生工具栏（`aux_capture_toolbar.rs`：12 个工具按钮 选择/矩形/椭圆/箭头/直线/画笔/高亮/马赛克/文字/序号/水印/放大镜 + 撤销/重做/复制/固定到屏幕/保存/取消；按 state 高亮当前工具、can_undo/can_redo 的禁用语义、has_selection 门控复制/固定/保存；7 kittest + 亮暗截图）+ `--window capture-toolbar` 宿主；`capture.toolbar-state` / `capture.toolbar-action` 桥（`toolbarSnapshot`/`applyToolbarAction`）；capture 页面 `reportToolbarState` 去重上报（render/setTool）、`onToolbarCommand` 收到命令走同一处理路径（setTool/undoAnnotations/redoAnnotations/performAction/closeCaptureWindow）；宿主每 160ms 轮询 `adopt_polled`（1.5s pending tool TTL；state 为 null 关窗）。**未接产品入口**（原生工具栏窗口还不会随截图自动打开，也未隐藏 WebView #toolbar）；选区框、标注画布、文字/马赛克合成仍在 WebView `capture/capture.js`；
 - PDF/打印：没有用户可见窗口；原生历史页的 PDF 按钮已调用主进程 `history.export-pdf`，主进程用不可见的 `capture/print.html` + `printToPDF` 生成文件。该页面不参与用户界面，保留为打印后端。
 
 这些是后续批次的工作；本轮不把主窗页面当成全部，但也不会在文档里把未迁移项写成已完成。
@@ -187,21 +187,21 @@ npm run check
 最近一次本分支结果：
 
 ```text
-cargo test         288 passed / 2 ignored（43 lib + 245 集成；RUST_TEST_THREADS=1）
+cargo test         296 passed / 2 ignored（43 lib + 253 集成；RUST_TEST_THREADS=1）
 cargo clippy       ok
 cargo fmt --check  ok
-npm run build:gui  ok（HighlighterGui.exe 10,068,992 bytes）
+npm run build:gui  ok（HighlighterGui.exe 10,193,408 bytes）
 native\gui\bin\HighlighterGui.exe --demo --smoke                exit 0
 native\gui\bin\HighlighterGui.exe --window clipboard --demo --smoke exit 0
 native\gui\bin\HighlighterGui.exe --window search --demo --smoke    exit 0
 native\gui\bin\HighlighterGui.exe --window pin --payload .tmp-test/pin-smoke-payload.json --demo --smoke  exit 0
-node --test gui-*  32 passed（gui-bridge + gui-commands + pin-native-session）
+node --test gui-*  32 passed（gui-bridge + gui-commands + pin-native-session；第 26 轮新增桥测试各自独立文件）
 npm run verify:gui ok（bin 与 packaged 哈希一致；--require-signature 在无证书时按预期失败）
 electron-builder --win dir / nsis portable --x64  ok
   dist/Highlighter-Setup-5.2.1.exe      165,608,426 bytes
   dist/Highlighter-5.2.1-portable.exe   151,919,290 bytes
   resources/native/gui/HighlighterGui.exe 10,075,136 bytes；packaged --demo --smoke exit 0
-仓库 npm test      3906 passed / 0 failed
+仓库 npm test      3939 passed / 0 failed（首次 3938/3939，clipboard lease 已知 flake，单跑 4/4 ×2 后全量复跑 3939/3939）
 npm run check      ok
 真实数据 --smoke   exit 0；config/history/usage/clipboard size+mtime 不变
 ```
