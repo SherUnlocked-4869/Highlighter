@@ -13,6 +13,9 @@ use egui::{
     Ui, Vec2,
 };
 
+use crate::aux_image_split::{
+    self, ImageSplitAction, ImageSplitCtx, ImageSplitPayload, ImageSplitState,
+};
 use crate::aux_recognition::{
     self, RecognitionAction, RecognitionCtx, RecognitionPayload, RecognitionState,
 };
@@ -56,6 +59,12 @@ pub fn run(options: Options) -> eframe::Result<()> {
             [420.0, 120.0],
             "Highlighter 录制",
             "highlighter-record-control",
+        ),
+        "image-split" => (
+            [1200.0, 800.0],
+            [900.0, 600.0],
+            "Highlighter 拆分图片",
+            "highlighter-image-split",
         ),
         _ => (
             [480.0, 640.0],
@@ -112,6 +121,10 @@ struct AuxApp {
     search: SearchPanel,
     recognition_payload: RecognitionPayload,
     recognition_state: RecognitionState,
+    image_split_payload: ImageSplitPayload,
+    image_split_state: ImageSplitState,
+    image_split_file_path: String,
+    image_split_pending: Option<u64>,
     quit_on_blur: bool,
     was_focused: bool,
 }
@@ -145,6 +158,25 @@ impl AuxApp {
             .and_then(|path| std::fs::read_to_string(path).ok())
             .and_then(|text| RecognitionPayload::from_json_text(&text).ok())
             .unwrap_or_default();
+        let image_split_payload = options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| ImageSplitPayload::from_json_text(&text).ok())
+            .unwrap_or_default();
+        let image_split_file_path = options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| {
+                value
+                    .get("filePath")
+                    .and_then(|item| item.as_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        let image_split_state = ImageSplitState::new(&image_split_payload);
         Self {
             kind,
             quit_on_blur: !options.demo,
@@ -160,6 +192,10 @@ impl AuxApp {
             search: SearchPanel::default(),
             recognition_payload,
             recognition_state: RecognitionState::default(),
+            image_split_payload,
+            image_split_state,
+            image_split_file_path,
+            image_split_pending: None,
             was_focused: false,
         }
     }
@@ -173,6 +209,27 @@ impl eframe::App for AuxApp {
         }
         self.theme.apply(ctx);
         let palette = self.theme.palette.clone();
+        if let Some(id) = self.image_split_pending {
+            match self.bridge.take(id) {
+                Some(Reply::Ok(value)) => {
+                    if value.get("canceled").and_then(serde_json::Value::as_bool) != Some(true) {
+                        let payload = ImageSplitPayload::parse(&value);
+                        if payload.image.is_some() {
+                            self.image_split_file_path = value
+                                .get("filePath")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned();
+                            self.image_split_state = ImageSplitState::new(&payload);
+                            self.image_split_payload = payload;
+                        }
+                    }
+                    self.image_split_pending = None;
+                }
+                Some(Reply::Err(_)) => self.image_split_pending = None,
+                None => ctx.request_repaint_after(Duration::from_millis(50)),
+            }
+        }
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
         let mut close = false;
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -259,6 +316,50 @@ impl eframe::App for AuxApp {
                 if self.recognition_state.loading && payload.kind.is_empty() {
                     ctx.request_repaint_after(Duration::from_millis(200));
                 }
+            }
+            "image-split" => {
+                let payload = self.image_split_payload.clone();
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(palette.surface))
+                    .show(ctx, |ui| {
+                        let mut ictx = ImageSplitCtx {
+                            palette: &palette,
+                            lang: self.lang,
+                            icons: &mut self.icons,
+                            images: &mut self.images,
+                        };
+                        match aux_image_split::render(
+                            ui,
+                            &payload,
+                            &mut self.image_split_state,
+                            &mut ictx,
+                        ) {
+                            ImageSplitAction::Close => close = true,
+                            ImageSplitAction::Export(lines) => {
+                                if !self.image_split_file_path.is_empty() {
+                                    self.bridge.call(
+                                        "image-split.export",
+                                        serde_json::json!({
+                                            "filePath": self.image_split_file_path,
+                                            "width": payload.width,
+                                            "height": payload.height,
+                                            "lines": lines.iter().map(|line| serde_json::json!({
+                                                "axis": line.axis,
+                                                "at": line.at
+                                            })).collect::<Vec<_>>()
+                                        }),
+                                    );
+                                }
+                            }
+                            ImageSplitAction::OpenFile => {
+                                let id = self
+                                    .bridge
+                                    .call("image-split.choose-file", serde_json::json!({}));
+                                self.image_split_pending = Some(id);
+                            }
+                            _ => {}
+                        }
+                    });
             }
             other => {
                 egui::CentralPanel::default().show(ctx, |ui| {

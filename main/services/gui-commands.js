@@ -167,6 +167,19 @@ function createGuiCommands({
     }
   }
 
+  let imageSplitService = null
+  function splitService() {
+    if (!imageSplitService) {
+      const { createImageSplitService } = require('./image-split-service')
+      imageSplitService = createImageSplitService({
+        sharp: (...args) => require('sharp')(...args),
+        fs,
+        path
+      })
+    }
+    return imageSplitService
+  }
+
   function historyFolder() {
     const paths = dataRootPaths()
     return paths?.history || path.join(app.getPath('userData'), 'history')
@@ -520,6 +533,87 @@ function createGuiCommands({
       const { buildXlsxBuffer } = require('./table-workbook')
       fs.writeFileSync(result.filePath, buildXlsxBuffer(rows))
       return { ok: true, filePath: result.filePath }
+    },
+
+    'image-split.choose-file': async () => {
+      const activeDialog = resolveDialog()
+      if (!activeDialog) throw commandError('DIALOG_UNAVAILABLE', 'open dialog is unavailable')
+      const result = await activeDialog.showOpenDialog({
+        title: t('image-split.action.open'),
+        properties: ['openFile'],
+        filters: [{ name: t('main.dialog.image-filter'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] }]
+      })
+      if (!result || result.canceled || !result.filePaths?.[0]) return { canceled: true }
+      const filePath = result.filePaths[0]
+      const sharp = require('sharp')
+      const metadata = await sharp(filePath, { limitInputPixels: false }).metadata()
+      const width = Number(metadata.width) || 0
+      const height = Number(metadata.height) || 0
+      if (!width || !height) throw commandError('INVALID_IMAGE', 'the image has no dimensions')
+      const preview = await sharp(filePath, { limitInputPixels: false })
+        .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
+        .png({ compressionLevel: 3 })
+        .toBuffer()
+      return {
+        filePath,
+        width,
+        height,
+        imageBase64: preview.toString('base64')
+      }
+    },
+
+    'image-split.export': async (params) => {
+      const filePath = text(params.filePath, 'filePath', 4096)
+      if (!fs.existsSync(filePath)) throw commandError('INVALID_IMAGE', 'the image is missing')
+      const width = Number(params.width) || 0
+      const height = Number(params.height) || 0
+      if (width < 1 || height < 1) throw commandError('INVALID_ARGUMENT', 'invalid image dimensions')
+      if (!Array.isArray(params.lines)) throw commandError('INVALID_ARGUMENT', 'lines are required')
+      const vertical = []
+      const horizontal = []
+      for (const line of params.lines) {
+        if (!line || typeof line !== 'object') throw commandError('INVALID_ARGUMENT', 'invalid split line')
+        const at = Math.trunc(Number(line.at) || 0)
+        const axis = line.axis === 'horizontal' ? 'horizontal' : 'vertical'
+        const limit = axis === 'vertical' ? width : height
+        if (at <= 0 || at >= limit) throw commandError('INVALID_ARGUMENT', 'split line is outside the image')
+        const target = axis === 'vertical' ? vertical : horizontal
+        if (!target.includes(at)) target.push(at)
+      }
+      vertical.sort((a, b) => a - b)
+      horizontal.sort((a, b) => a - b)
+      if ((vertical.length + 1) * (horizontal.length + 1) > 100) {
+        throw commandError('INVALID_ARGUMENT', 'too many blocks')
+      }
+      const xs = [0, ...vertical, width]
+      const ys = [0, ...horizontal, height]
+      const plan = []
+      for (let row = 0; row + 1 < ys.length; row += 1) {
+        for (let column = 0; column + 1 < xs.length; column += 1) {
+          plan.push({
+            index: plan.length,
+            x0: xs[column],
+            y0: ys[row],
+            width: xs[column + 1] - xs[column],
+            height: ys[row + 1] - ys[row]
+          })
+        }
+      }
+      const activeDialog = resolveDialog()
+      if (!activeDialog) throw commandError('DIALOG_UNAVAILABLE', 'directory dialog is unavailable')
+      const choice = await activeDialog.showOpenDialog({
+        title: t('image-split.action.choose-output'),
+        properties: ['openDirectory', 'createDirectory']
+      })
+      if (!choice || choice.canceled || !choice.filePaths?.[0]) return { canceled: true }
+      const directory = choice.filePaths[0]
+      const result = await splitService().exportBlocks({ filePath, plan, directory })
+      return {
+        ok: true,
+        directory,
+        written: Array.isArray(result?.written) ? result.written.length : 0,
+        result
+      }
     },
 
     'record.workbench-state': () => invokeRecord('workbenchState', {}),

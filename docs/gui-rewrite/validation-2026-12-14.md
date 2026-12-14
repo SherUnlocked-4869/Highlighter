@@ -8,9 +8,9 @@ Branch: `rust/gui-main-window` (base `58e6dd77`).
 | --- | --- |
 | `cargo fmt --manifest-path native/gui/Cargo.toml --check` | ok |
 | `cargo clippy --manifest-path native/gui/Cargo.toml --all-targets -- -D warnings` | ok |
-| `cargo test --manifest-path native/gui/Cargo.toml` | **132 passed / 0 failed / 2 ignored** (40 lib + 92 integration) |
+| `cargo test --manifest-path native/gui/Cargo.toml` | **157 passed / 0 failed / 2 ignored** (43 lib + 114 integration) |
 | `npm run test:gui` | same cargo test target |
-| `npm run build:gui` | `native/gui/bin/HighlighterGui.exe` **9,661,952 bytes** |
+| `npm run build:gui` | `native/gui/bin/HighlighterGui.exe` **9,747,968 bytes** |
 | `HighlighterGui.exe --demo --smoke --route home` | exit 0 |
 | `HighlighterGui.exe --window clipboard --demo --smoke` | exit 0 |
 | `HighlighterGui.exe --window search --demo --smoke` | exit 0 |
@@ -48,9 +48,9 @@ Size + mtime before/after, unchanged:
 
 | Artifact | Bytes |
 | --- | ---: |
-| `dist/Highlighter-Setup-5.2.1.exe` | 165,499,188 |
-| `dist/Highlighter-5.2.1-portable.exe` | 151,797,125 |
-| `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 9,661,952 |
+| `dist/Highlighter-Setup-5.2.1.exe` | 165,517,234 |
+| `dist/Highlighter-5.2.1-portable.exe` | 151,817,074 |
+| `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 9,747,968 |
 
 `app.asar` contains `main/services/gui-bridge.js`, `gui-commands.js` and
 `gui-host.js`; `extraResources` contains the native executable at
@@ -79,7 +79,7 @@ with a certificate and a real desktop session.
 ## Known gaps at this record
 
 - WebView windows not migrated: document recognition, paragraph review,
-  recording control bar/editor, pin, long capture, image split,
+  recording control bar/editor, pin, long capture,
   capture/annotation toolbar. The main window, clipboard panel, local search
   and the table/QR recognition window are native. PDF export is triggered from the native history page and
   uses the main process's offscreen `printToPDF` helper; there is no visible

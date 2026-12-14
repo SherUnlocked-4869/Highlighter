@@ -641,6 +641,8 @@ longCaptureDomain = createLongCaptureDomain({
   isMigrationInProgress: () => dataRootMigrationInProgress,
   LongCaptureSession,
   getLongCaptureTempRoot: () => activePaths?.longCaptureCache || app.getPath('temp'),
+  openNativeImageSplit: (payload) => guiHost?.enabled?.() === true && guiHost.openWindow('image-split', payload).ok === true,
+  canOpenNativeImageSplit: () => guiHost?.enabled?.() === true,
   captureDomain,
   pinDomain,
   persistHistoryFile: (...args) => persistHistoryFile(...args),

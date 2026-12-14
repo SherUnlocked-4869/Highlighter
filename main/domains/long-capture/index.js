@@ -23,6 +23,8 @@ function createLongCaptureDomain(deps) {
     isMigrationInProgress,
     LongCaptureSession,
     getLongCaptureTempRoot,
+    openNativeImageSplit = null,
+    canOpenNativeImageSplit = null,
     captureDomain,
     pinDomain,
     persistHistoryFile,
@@ -236,11 +238,73 @@ function createLongCaptureDomain(deps) {
     return win != null && win === currentImageSplit?.window
   }
 
+  function prepareNativeImageSplit({ mode, imageData, filePath, meta } = {}) {
+    let sourcePath = ''
+    let width = 0
+    let height = 0
+    let image = null
+    if (typeof filePath === 'string' && filePath) {
+      sourcePath = path.resolve(filePath)
+      if (!fs.existsSync(sourcePath)) throw new Error('The split-image source file was not found')
+      image = nativeImage.createFromPath(sourcePath)
+    } else {
+      const buffer = imageDataToBuffer(imageData)
+      if (!buffer.length) throw new Error('The split-image source is empty')
+      const directory = path.join(getLongCaptureTempRoot(), 'image-split-native')
+      fs.mkdirSync(directory, { recursive: true })
+      sourcePath = path.join(directory, `split-${Date.now()}-${Math.random().toString(16).slice(2)}.png`)
+      fs.writeFileSync(sourcePath, buffer)
+      image = nativeImage.createFromBuffer(buffer)
+    }
+    if (!image || image.isEmpty()) throw new Error('The split-image source is not a readable image')
+    const size = image.getSize()
+    width = Number(size.width) || 0
+    height = Number(size.height) || 0
+    if (!width || !height) throw new Error('The split-image source has no dimensions')
+    const maxEdge = 1600
+    const scale = Math.min(1, maxEdge / Math.max(width, height))
+    const preview = scale < 1
+      ? image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) })
+      : image
+    return {
+      filePath: sourcePath,
+      width,
+      height,
+      imageBase64: preview.toPNG().toString('base64'),
+      mode: ['smart', 'equal', 'precise'].includes(mode) ? mode : 'smart',
+      axis: 'vertical',
+      count: 3,
+      step: 300,
+      positions: [],
+      meta: meta && typeof meta === 'object' ? { ...meta } : {}
+    }
+  }
+
   // Opens the split editor for one source image. A capture/pin passes the finished
   // pixels as a buffer/data URL; the "Open PNG" path (history, an oversized long
   // capture that could only be saved) passes a file path, which the service then
   // streams block by block instead of decoding the whole image.
   function openImageSplitEditor({ mode, imageData, filePath, meta } = {}) {
+    if (typeof canOpenNativeImageSplit === 'function' && canOpenNativeImageSplit() && typeof openNativeImageSplit === 'function') {
+      closeImageSplit()
+      const payload = prepareNativeImageSplit({ mode, imageData, filePath, meta })
+      if (openNativeImageSplit(payload)) {
+        currentImageSplit = {
+          window: null,
+          source: { kind: 'file', filePath: payload.filePath },
+          mode: payload.mode,
+          meta: payload.meta,
+          baseName: meta && typeof meta.baseName === 'string' && meta.baseName ? meta.baseName : 'Highlighter_split',
+          exportDirectory: '',
+          exportAbort: null,
+          exporting: false,
+          closing: false,
+          info: null,
+          native: true
+        }
+        return { ok: true, mode: payload.mode }
+      }
+    }
     let source
     if (typeof filePath === 'string' && filePath) {
       const resolved = path.resolve(filePath)
