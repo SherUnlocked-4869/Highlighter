@@ -5,6 +5,34 @@ const { copyExclusive } = require('../../services/long-capture-output')
 const { t } = require('../../services/i18n-bootstrap')
 const { imageDataToBuffer } = require('../../services/image-buffer')
 
+// Bounds for the scaled preview the hidden WebView controller reports for the
+// native controller's preview area (`long-capture:state` → controllerSnapshot).
+// The renderer throttles its PNG encode and caps its thumbnail edge at 360; the
+// domain still refuses oversized payloads because every 200ms poll copies the
+// snapshot to the control window.
+const CONTROLLER_PREVIEW_MAX_EDGE = 1024
+const CONTROLLER_PREVIEW_MAX_BASE64 = 512 * 1024
+
+function normalizeControllerPreview(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const base64 = typeof value.base64 === 'string' ? value.base64.trim() : ''
+  const width = Math.round(Number(value.width) || 0)
+  const height = Math.round(Number(value.height) || 0)
+  if (!base64 || width < 1 || height < 1) return null
+  if (width > CONTROLLER_PREVIEW_MAX_EDGE || height > CONTROLLER_PREVIEW_MAX_EDGE) return null
+  if (base64.length > CONTROLLER_PREVIEW_MAX_BASE64) return null
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return null
+  return { base64, width, height }
+}
+
+// Native long-capture controller takeover is the default whenever the native GUI
+// host is enabled (main.js adds that gate). HIGHLIGHTER_NATIVE_LONG_CONTROLLER=0
+// (or false/no/off) is the rollback switch back to the WebView controller.
+function nativeLongControllerTakeoverEnabled(env = process.env) {
+  const value = String(env?.HIGHLIGHTER_NATIVE_LONG_CONTROLLER ?? '').trim().toLowerCase()
+  return !['0', 'false', 'no', 'off'].includes(value)
+}
+
 function createLongCaptureDomain(deps) {
   const {
     app,
@@ -157,7 +185,7 @@ function createLongCaptureDomain(deps) {
 
   // Snapshot polled every ~200ms by the native long-capture controller window.
   // Width/height/strips/trim/axis come from the authoritative session; the renderer
-  // only contributes the live capture status and match confidence.
+  // only contributes the live capture status, match confidence and preview.
   function controllerSnapshot() {
     const state = currentLongCapture
     if (!state) return null
@@ -176,7 +204,10 @@ function createLongCaptureDomain(deps) {
       hasContent: strips > 0,
       selectionEditing: state.selectionEditing === true,
       trimStart: Math.max(0, Math.round(Number(size.trimStart) || 0)),
-      trimEnd: Math.max(0, Math.round(Number(size.trimEnd) || 0))
+      trimEnd: Math.max(0, Math.round(Number(size.trimEnd) || 0)),
+      previewBase64: state.controllerPreview?.base64 || '',
+      previewWidth: state.controllerPreview?.width || 0,
+      previewHeight: state.controllerPreview?.height || 0
     }
   }
 
@@ -244,6 +275,14 @@ function createLongCaptureDomain(deps) {
       }
     }
     if (action === 'pin' || action === 'save' || action === 'fast-save' || action === 'copy') {
+      if (!state.session.strips.length) return { ok: false, code: 'no-content' }
+      // Mirror the WebView finish(): leave selection editing first, then stop the
+      // engine so no frame lands while the session composes its output.
+      if (state.selectionEditing === true) {
+        setLongOverlayEditing(state, false, state.session.axis, true)
+        sendControllerCommand({ action: 'sync-selection', enabled: false })
+      }
+      sendControllerCommand({ action: 'set-capturing', active: false })
       const finishAction = action === 'fast-save' ? 'save' : action
       return finishLongCapture(finishAction, action === 'fast-save')
     }
@@ -354,7 +393,7 @@ function createLongCaptureDomain(deps) {
       scaleFactor: display.scaleFactor || 1,
       settings
     }
-    currentLongCapture = { session, overlayWindow, controllerWindow, init, closing: false, finishing: false, selectionEditing: false, overlayActive: false, overlayLockedAxis: '', controllerStatus: 'preparing', confidence: 0 }
+    currentLongCapture = { session, overlayWindow, controllerWindow, init, closing: false, finishing: false, selectionEditing: false, overlayActive: false, overlayLockedAxis: '', controllerStatus: 'preparing', confidence: 0, controllerPreview: null }
     overlayWindow._longCaptureRole = 'overlay'
     controllerWindow._longCaptureRole = 'controller'
     overlayWindow.setIgnoreMouseEvents(true, { forward: true })
@@ -730,6 +769,9 @@ function createLongCaptureDomain(deps) {
         if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return false
         if (CONTROLLER_STATUSES.includes(snapshot.status)) state.controllerStatus = snapshot.status
         state.confidence = Math.max(0, Math.min(100, Math.round(Number(snapshot.confidence) || 0)))
+        // The preview is optional: a state report without the key keeps the last
+        // thumbnail, an explicit null clears it (e.g. content went away).
+        if (Object.hasOwn(snapshot, 'preview')) state.controllerPreview = normalizeControllerPreview(snapshot.preview)
         return true
       },
       longAddStrip: (event, { arrayBuffer, metadata } = {}) => {
@@ -808,5 +850,7 @@ function createLongCaptureDomain(deps) {
 }
 
 module.exports = {
-  createLongCaptureDomain
+  createLongCaptureDomain,
+  normalizeControllerPreview,
+  nativeLongControllerTakeoverEnabled
 }

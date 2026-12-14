@@ -88,7 +88,7 @@ const { listNativeDisplays } = require('./main/services/native-display-list'); c
 const { buildTableFromOcr } = require('./capture/recognition-utils')
 const { createPinDomain } = require('./main/domains/pin')
 const { createCaptureDomain } = require('./main/domains/capture')
-const { createLongCaptureDomain } = require('./main/domains/long-capture')
+const { createLongCaptureDomain, nativeLongControllerTakeoverEnabled } = require('./main/domains/long-capture')
 const { createRecordDomain, createRecordingProjectRef } = require('./main/domains/record')
 const { createRecognitionDomain } = require('./main/domains/recognition')
 const { createSearchDomain } = require('./main/domains/search')
@@ -650,7 +650,7 @@ longCaptureDomain = createLongCaptureDomain({
   openNativeLongOverlay: (payload, hooks) => guiHost?.enabled?.() === true &&
     guiHost.openWindow('long-capture-overlay', payload, { onExit: hooks?.onExit })?.ok === true,
   closeNativeLongOverlay: () => guiHost?.closeWindow?.('long-capture-overlay'),
-  canOpenNativeLongController: () => guiHost?.enabled?.() === true && process.env.HIGHLIGHTER_NATIVE_LONG_CONTROLLER === '1',
+  canOpenNativeLongController: () => guiHost?.enabled?.() === true && nativeLongControllerTakeoverEnabled(),
   openNativeLongController: (p, h) => guiHost?.enabled?.() === true && guiHost.openWindow('long-capture-controller', p, { onExit: h?.onExit })?.ok === true,
   closeNativeLongController: () => guiHost?.closeWindow?.('long-capture-controller'),
   captureDomain,

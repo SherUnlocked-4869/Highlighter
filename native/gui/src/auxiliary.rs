@@ -364,6 +364,8 @@ struct AuxApp {
     long_controller_state: LongCaptureControllerState,
     long_controller_poll_pending: Option<u64>,
     long_controller_local_until: Option<Instant>,
+    long_controller_preview: Option<egui::TextureHandle>,
+    long_controller_preview_key: String,
     action_payload: ActionPayload,
     action_state: ActionState,
     action_cursor: u64,
@@ -514,9 +516,13 @@ impl AuxApp {
             .and_then(|text| ParagraphPayload::from_json_text(&text).ok())
             .unwrap_or_default();
         let paragraph_state = ParagraphState::default();
-        // The capture toolbar must not close on blur: clicking the capture canvas takes
-        // focus away from the strip constantly, and the strip is still the active toolbar.
-        let quit_on_blur = !options.demo && !pin_window && kind != "capture-toolbar";
+        // Neither the capture toolbar nor the long-capture controller may close on blur:
+        // clicking the capture canvas / overlay takes focus away while the window is
+        // still the active toolbar / control panel.
+        let quit_on_blur = !options.demo
+            && !pin_window
+            && kind != "capture-toolbar"
+            && kind != "long-capture-controller";
         Self {
             kind,
             quit_on_blur,
@@ -576,6 +582,8 @@ impl AuxApp {
             long_controller_state,
             long_controller_poll_pending: None,
             long_controller_local_until: None,
+            long_controller_preview: None,
+            long_controller_preview_key: String::new(),
             action_payload,
             action_state,
             action_cursor,
@@ -736,6 +744,39 @@ impl AuxApp {
         }
         self.long_controller_local_until = None;
         self.long_controller_state.adopt(next)
+    }
+
+    /// Decode the controller's reported preview PNG once per change and upload it
+    /// as an egui texture. The snapshot is polled every 200ms and repeats the same
+    /// base64 until the renderer reports a new (throttled) thumbnail, so compare the
+    /// encoded string before decoding rather than decoding on every poll.
+    fn sync_long_controller_preview(&mut self, ctx: &egui::Context) {
+        let encoded = self.long_controller_state.preview_base64.clone();
+        if encoded == self.long_controller_preview_key {
+            return;
+        }
+        self.long_controller_preview_key.clear();
+        self.long_controller_preview = None;
+        if encoded.is_empty() {
+            return;
+        }
+        let Some(bytes) = crate::aux_record_editor::decode_base64(&encoded) else {
+            return;
+        };
+        let Ok(image) = image::load_from_memory(&bytes) else {
+            return;
+        };
+        let rgba = image.to_rgba8();
+        let color = egui::ColorImage::from_rgba_unmultiplied(
+            [rgba.width() as usize, rgba.height() as usize],
+            rgba.as_raw(),
+        );
+        self.long_controller_preview = Some(ctx.load_texture(
+            "long-capture-controller-preview",
+            color,
+            egui::TextureOptions::LINEAR,
+        ));
+        self.long_controller_preview_key = encoded;
     }
 }
 
@@ -1265,7 +1306,9 @@ impl eframe::App for AuxApp {
                     if let Reply::Ok(value) = reply {
                         if value.is_object() {
                             let next = LongCaptureControllerState::parse(&value);
-                            self.adopt_long_controller_state(ctx, next);
+                            if self.adopt_long_controller_state(ctx, next) {
+                                self.sync_long_controller_preview(ctx);
+                            }
                         }
                     }
                 }
@@ -1787,9 +1830,11 @@ impl eframe::App for AuxApp {
             }
             "long-capture-controller" => {
                 let payload = self.long_controller_payload.clone();
+                let preview = self.long_controller_preview.clone();
                 let controller_ctx = LongCaptureControllerCtx {
                     palette: &palette,
                     lang: self.lang,
+                    preview: preview.as_ref(),
                 };
                 egui::CentralPanel::default()
                     .frame(Frame::new().fill(palette.bg))

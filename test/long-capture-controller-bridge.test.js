@@ -229,7 +229,10 @@ test('controller snapshot is null with no capture and starts in the preparing st
     hasContent: false,
     selectionEditing: false,
     trimStart: 0,
-    trimEnd: 0
+    trimEnd: 0,
+    previewBase64: '',
+    previewWidth: 0,
+    previewHeight: 0
   })
 })
 
@@ -269,7 +272,10 @@ test('snapshot derives geometry, trim and editing while the renderer report adds
     hasContent: true,
     selectionEditing: true,
     trimStart: 10,
-    trimEnd: 20
+    trimEnd: 20,
+    previewBase64: '',
+    previewWidth: 0,
+    previewHeight: 0
   })
 
   // Confidence is clamped and unknown statuses leave the previous phase alone.
@@ -430,7 +436,7 @@ test('finish actions route to finishLongCapture: copy, save cancel, too-large an
   assert.equal(third.created.overlay.destroyed, true)
 })
 
-test('opt-in native controller opens while the WebView controller stays loaded hidden as the engine', async () => {
+test('the native controller opens while the WebView controller stays loaded hidden as the engine', async () => {
   const h = createHarness({ nativeController: true })
   const state = await start(h)
   assert.equal(h.native.opened.length, 1)

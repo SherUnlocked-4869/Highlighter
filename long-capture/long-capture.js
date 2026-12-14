@@ -61,6 +61,17 @@ let previewSegments = []
 let previewScale = 0
 let previewCrossLength = 0
 
+// Native controller preview report: a scaled PNG of the trimmed extent, attached
+// to the next `long-capture:state` snapshot after it changes. The native window
+// polls every 200ms, so the encode is throttled and the thumbnail edge is capped.
+const PREVIEW_REPORT_MAX_EDGE = 360
+const PREVIEW_REPORT_MIN_INTERVAL_MS = 400
+const PREVIEW_REPORT_MAX_BASE64 = 320 * 1024
+let previewReportTimer = null
+let previewReportAt = 0
+let previewReport = null
+let previewReportSent = null
+
 function rejectWorkerRequests(error) {
   for (const request of workerRequests.values()) {
     clearTimeout(request.timeout)
@@ -161,10 +172,79 @@ function reportState() {
     trimStart: Number(total.trimStart) || 0,
     trimEnd: Number(total.trimEnd) || 0
   }
+  // Only the report that carries a fresh thumbnail needs the (large) base64;
+  // main keeps the last preview across the state-only reports in between.
+  if (previewReport !== previewReportSent) {
+    snapshot.preview = previewReport
+    previewReportSent = previewReport
+  }
   const serialized = JSON.stringify(snapshot)
   if (serialized === lastReportedState) return
   lastReportedState = serialized
   window.longCaptureAPI.reportState?.(snapshot)
+}
+
+// Geometry of the trimmed part of the preview canvas (the preview is the whole
+// untrimmed extent, scaled linearly — see appendPreview). Returns null until the
+// first strip has given the canvas a size.
+function previewReportGeometry() {
+  const vertical = axis === 'vertical'
+  const along = vertical ? preview.height : preview.width
+  const cross = vertical ? preview.width : preview.height
+  const rawLength = (vertical ? total.height : total.width) + (total.trimStart || 0) + (total.trimEnd || 0)
+  if (!along || !cross || !rawLength) return null
+  const start = Math.min(along - 1, Math.floor(along * (total.trimStart || 0) / rawLength))
+  const end = Math.min(along - 1, Math.floor(along * (total.trimEnd || 0) / rawLength))
+  const visible = Math.max(1, along - start - end)
+  const scale = Math.min(1, PREVIEW_REPORT_MAX_EDGE / Math.max(visible, cross))
+  return {
+    vertical,
+    start,
+    visible,
+    cross,
+    width: Math.max(1, Math.round(cross * scale)),
+    height: Math.max(1, Math.round(visible * scale))
+  }
+}
+
+function buildPreviewReport() {
+  const geometry = previewReportGeometry()
+  if (!geometry) return null
+  const { vertical, start, visible, cross } = geometry
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const shrink = attempt === 0 ? 1 : 0.6
+    const width = Math.max(1, Math.round(geometry.width * shrink))
+    const height = Math.max(1, Math.round(geometry.height * shrink))
+    const thumb = document.createElement('canvas')
+    if (vertical) { thumb.width = width; thumb.height = height }
+    else { thumb.width = height; thumb.height = width }
+    const context = thumb.getContext('2d')
+    if (!context) return null
+    if (vertical) context.drawImage(preview, 0, start, cross, visible, 0, 0, width, height)
+    else context.drawImage(preview, start, 0, visible, cross, 0, 0, height, width)
+    const data = typeof thumb.toDataURL === 'function' ? thumb.toDataURL('image/png') : ''
+    const base64 = typeof data === 'string' ? (data.split(',')[1] || '') : ''
+    if (!base64) return null
+    if (base64.length <= PREVIEW_REPORT_MAX_BASE64) return { base64, width: thumb.width, height: thumb.height }
+  }
+  return null
+}
+
+// Leading-edge throttle: the timeout coalesces every change in the interval and
+// always reports the latest preview once it fires.
+function schedulePreviewReport() {
+  if (previewReportTimer !== null) return
+  const elapsed = performance.now() - previewReportAt
+  previewReportTimer = setTimeout(() => {
+    previewReportTimer = null
+    previewReportAt = performance.now()
+    try {
+      previewReport = buildPreviewReport()
+    } catch {
+      previewReport = null
+    }
+    reportState()
+  }, Math.max(0, PREVIEW_REPORT_MIN_INTERVAL_MS - elapsed))
 }
 
 function updateTrimPreview() {
@@ -178,6 +258,7 @@ function updateTrimPreview() {
   preview.style.clipPath = axis === 'vertical'
     ? `inset(${start}% 0 ${end}% 0)`
     : `inset(0 ${end}% 0 ${start}%)`
+  schedulePreviewReport()
 }
 
 // Direction switch shared by the in-page buttons and the native controller's
@@ -397,6 +478,7 @@ function appendPreview(strip, position, firstStrip) {
   else previewSegments.push(segment)
   renderPreview()
   emptyPreview.hidden = true
+  schedulePreviewReport()
 }
 
 async function uploadStrip(strip, position, frameId) {
@@ -618,6 +700,8 @@ addEventListener('keydown', (event) => {
 addEventListener('beforeunload', () => {
   capturing = false
   clearTimeout(timer)
+  clearTimeout(previewReportTimer)
+  previewReportTimer = null
   rejectWorkerRequests(new Error(t('long-capture.error.window-closed')))
   stream?.getTracks().forEach((track) => track.stop())
   worker?.terminate()

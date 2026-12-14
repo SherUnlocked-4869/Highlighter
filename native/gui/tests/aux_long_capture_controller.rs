@@ -8,8 +8,9 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_long_capture::ScreenRect;
 use highlighter_gui::aux_long_capture_controller::{
-    render, should_adopt_polled, LongCaptureControllerAction, LongCaptureControllerCtx,
-    LongCaptureControllerPayload, LongCaptureControllerState, LongCaptureStatus, StitchAxis,
+    preview_target_rect, render, should_adopt_polled, LongCaptureControllerAction,
+    LongCaptureControllerCtx, LongCaptureControllerPayload, LongCaptureControllerState,
+    LongCaptureStatus, StitchAxis,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::theme::{Mode, Theme};
@@ -23,6 +24,7 @@ struct ControllerWindow {
     state: LongCaptureControllerState,
     theme: Theme,
     lang: Language,
+    preview: Option<egui::TextureHandle>,
     actions: Vec<LongCaptureControllerAction>,
 }
 
@@ -42,6 +44,7 @@ impl ControllerWindow {
             state,
             theme,
             lang,
+            preview: None,
             actions: Vec::new(),
         }
     }
@@ -56,6 +59,7 @@ impl eframe::App for ControllerWindow {
                     let controller_ctx = LongCaptureControllerCtx {
                         palette: &self.theme.palette,
                         lang: self.lang,
+                        preview: self.preview.as_ref(),
                     };
                     render(ui, &self.payload, &mut self.state, &controller_ctx)
                 };
@@ -253,7 +257,10 @@ fn payload_and_state_parse_the_long_capture_init_shape() {
         "confidence": 92,
         "hasContent": true,
         "trimStart": 10,
-        "trimEnd": 20
+        "trimEnd": 20,
+        "previewBase64": "aGVsbG8=",
+        "previewWidth": 96,
+        "previewHeight": 240
     }));
     assert_eq!(state.status, LongCaptureStatus::Capturing);
     assert_eq!(state.axis, StitchAxis::Horizontal);
@@ -262,6 +269,9 @@ fn payload_and_state_parse_the_long_capture_init_shape() {
     assert_eq!(state.confidence, 92);
     assert!(state.has_content);
     assert_eq!((state.trim_start, state.trim_end), (10, 20));
+    assert_eq!(state.preview_base64, "aGVsbG8=");
+    assert_eq!((state.preview_width, state.preview_height), (96, 240));
+    assert_eq!(LongCaptureControllerState::default().preview_base64, "");
     assert_eq!(
         LongCaptureStatus::parse("bogus"),
         LongCaptureStatus::Preparing
@@ -297,4 +307,51 @@ fn polled_snapshots_are_adopted_only_when_no_local_edit_is_in_flight() {
         !state.adopt(next.clone()),
         "an identical snapshot is a no-op"
     );
+}
+
+#[test]
+fn preview_texture_is_drawn_in_the_preview_area_and_fits_its_aspect_ratio() {
+    let mut harness = build_harness(
+        payload(),
+        LongCaptureControllerState::default(),
+        Mode::Light,
+        Language::ZhCn,
+    );
+    let pixels = [0u8, 255, 0, 255].repeat(16);
+    let image = egui::ColorImage::from_rgba_unmultiplied([4, 4], &pixels);
+    let texture = harness.ctx.load_texture(
+        "long-capture-controller-preview-test",
+        image,
+        egui::TextureOptions::LINEAR,
+    );
+    harness.state_mut().preview = Some(texture);
+    harness.run();
+    let rendered = harness
+        .render()
+        .expect("wgpu renderer should produce an image");
+    let green = rendered
+        .pixels()
+        .filter(|pixel| pixel[1] > 180 && pixel[0] < 120 && pixel[2] < 120)
+        .count();
+    assert!(
+        green > 200,
+        "preview texture did not reach the preview area: {green} green pixels"
+    );
+}
+
+#[test]
+fn preview_target_rect_contains_the_texture_without_distortion() {
+    let area = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(400.0, 110.0));
+    let wide = preview_target_rect(area, egui::vec2(400.0, 100.0));
+    assert_eq!(wide.center(), area.center());
+    assert!((wide.width() - 400.0).abs() < 1e-3);
+    assert!((wide.height() - 100.0).abs() < 1e-3);
+
+    let tall = preview_target_rect(area, egui::vec2(60.0, 360.0));
+    assert_eq!(tall.center(), area.center());
+    assert!((tall.height() - 110.0).abs() < 1e-3);
+    assert!((tall.width() - 60.0 * 110.0 / 360.0).abs() < 1e-3);
+    assert!(area.contains_rect(tall));
+
+    assert_eq!(preview_target_rect(area, egui::vec2(0.0, 0.0)), area);
 }

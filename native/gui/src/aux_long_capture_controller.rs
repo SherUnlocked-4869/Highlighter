@@ -6,8 +6,8 @@
 //! selection adjust, trim inputs, start/pause and the pin/save/copy actions.
 
 use egui::{
-    Align, CornerRadius, FontFamily, FontId, Label, Layout, RichText, Stroke, StrokeKind, Ui,
-    UiBuilder, Vec2,
+    Align, CornerRadius, FontFamily, FontId, Label, Layout, Rect, RichText, Stroke, StrokeKind,
+    TextureHandle, Ui, UiBuilder, Vec2,
 };
 
 use crate::aux_long_capture::ScreenRect;
@@ -115,6 +115,11 @@ pub struct LongCaptureControllerState {
     pub selection_editing: bool,
     pub trim_start: u32,
     pub trim_end: u32,
+    /// Scaled PNG of the trimmed preview reported by the WebView controller (bare
+    /// base64), plus the thumbnail's pixel size. Empty until the first report.
+    pub preview_base64: String,
+    pub preview_width: u32,
+    pub preview_height: u32,
 }
 
 impl Default for LongCaptureControllerState {
@@ -130,6 +135,9 @@ impl Default for LongCaptureControllerState {
             selection_editing: false,
             trim_start: 0,
             trim_end: 0,
+            preview_base64: String::new(),
+            preview_width: 0,
+            preview_height: 0,
         }
     }
 }
@@ -168,6 +176,13 @@ impl LongCaptureControllerState {
                 .unwrap_or(false),
             trim_start: number("trimStart"),
             trim_end: number("trimEnd"),
+            preview_base64: json
+                .get("previewBase64")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            preview_width: number("previewWidth"),
+            preview_height: number("previewHeight"),
         }
     }
 
@@ -213,6 +228,18 @@ pub enum LongCaptureControllerAction {
 pub struct LongCaptureControllerCtx<'a> {
     pub palette: &'a Palette,
     pub lang: Language,
+    /// Scaled preview of the trimmed capture, decoded from the host snapshot.
+    pub preview: Option<&'a TextureHandle>,
+}
+
+/// Fit the preview texture inside the preview area (CSS `object-fit: contain`):
+/// preserve its aspect ratio and centre it.
+pub fn preview_target_rect(area: Rect, size: Vec2) -> Rect {
+    if !(size.x > 0.0 && size.y > 0.0) {
+        return area;
+    }
+    let scale = (area.width() / size.x).min(area.height() / size.y);
+    Rect::from_center_size(area.center(), size * scale)
 }
 
 /// Draw one frame of the native long-capture controller seed.
@@ -269,25 +296,36 @@ pub fn render(
         });
     });
 
-    // Preview placeholder (the stitched canvas stays in the WebView controller).
-    let (preview, _) = body.allocate_exact_size(
+    // Preview: the trimmed capture as a scaled PNG reported by the WebView engine
+    // (`previewBase64` in the polled snapshot). Until the first thumbnail arrives
+    // the area keeps the dimension placeholder.
+    let (preview_rect, _) = body.allocate_exact_size(
         Vec2::new(body.available_width(), 110.0),
         egui::Sense::hover(),
     );
     body.painter().rect(
-        preview,
+        preview_rect,
         CornerRadius::same(palette.radius_sm),
         palette.surface_2,
         Stroke::new(1.0_f32, palette.line_2),
         StrokeKind::Inside,
     );
-    body.painter().text(
-        preview.center(),
-        egui::Align2::CENTER_CENTER,
-        format!("{} × {}", state.width.max(1), state.height.max(1)),
-        FontId::new(14.0, FontFamily::Monospace),
-        palette.ink,
-    );
+    if let Some(texture) = ctx.preview {
+        body.painter().with_clip_rect(preview_rect).image(
+            texture.id(),
+            preview_target_rect(preview_rect.shrink(1.0), texture.size_vec2()),
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+    } else {
+        body.painter().text(
+            preview_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("{} × {}", state.width.max(1), state.height.max(1)),
+            FontId::new(14.0, FontFamily::Monospace),
+            palette.ink,
+        );
+    }
 
     body.add(Label::new(
         RichText::new(t(lang, state.status.label_key()))
