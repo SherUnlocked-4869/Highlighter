@@ -17,6 +17,7 @@ use crate::aux_document::{self, DocumentAction, DocumentCtx, DocumentPayload, Do
 use crate::aux_image_split::{
     self, ImageSplitAction, ImageSplitCtx, ImageSplitPayload, ImageSplitState, OcrBox,
 };
+use crate::aux_pin::{self, PinAction, PinCtx, PinPayload, PinState};
 use crate::aux_recognition::{
     self, RecognitionAction, RecognitionCtx, RecognitionPayload, RecognitionState,
 };
@@ -73,6 +74,25 @@ pub fn run(options: Options) -> eframe::Result<()> {
             "Highlighter 文档识别",
             "highlighter-document-recognition",
         ),
+        "pin" => {
+            let (width, height) = options
+                .payload
+                .as_deref()
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|value| {
+                    let width = value.get("width")?.as_u64()?;
+                    let height = value.get("height")?.as_u64()?;
+                    Some((width as f32, height as f32))
+                })
+                .unwrap_or((480.0, 360.0));
+            (
+                [width.clamp(160.0, 1600.0), height.clamp(120.0, 1200.0)],
+                [160.0, 120.0],
+                "Highlighter",
+                "highlighter-pin",
+            )
+        }
         _ => (
             [480.0, 640.0],
             [380.0, 420.0],
@@ -86,7 +106,8 @@ pub fn run(options: Options) -> eframe::Result<()> {
         .with_inner_size(size)
         .with_min_inner_size(min)
         .with_decorations(false)
-        .with_resizable(true);
+        .with_resizable(true)
+        .with_transparent(kind == "pin");
     let viewport = if options.smoke {
         viewport
             .with_visible(false)
@@ -137,6 +158,9 @@ struct AuxApp {
     image_split_ocr_pending: Option<u64>,
     document_payload: DocumentPayload,
     document_state: DocumentState,
+    pin_payload: PinPayload,
+    pin_state: PinState,
+    pin_file_path: String,
     quit_on_blur: bool,
     was_focused: bool,
 }
@@ -196,9 +220,29 @@ impl AuxApp {
             .and_then(|text| DocumentPayload::from_json_text(&text).ok())
             .unwrap_or_default();
         let document_state = DocumentState::default();
+        let pin_payload = options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| PinPayload::from_json_text(&text).ok())
+            .unwrap_or_default();
+        let pin_state = PinState::new(&pin_payload);
+        let pin_file_path = options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| {
+                value
+                    .get("filePath")
+                    .and_then(|item| item.as_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        let pin_window = kind == "pin";
         Self {
             kind,
-            quit_on_blur: !options.demo,
+            quit_on_blur: !options.demo && !pin_window,
             options,
             bridge,
             lang,
@@ -220,6 +264,9 @@ impl AuxApp {
             image_split_ocr_pending: None,
             document_payload,
             document_state,
+            pin_payload,
+            pin_state,
+            pin_file_path,
             was_focused: false,
         }
     }
@@ -576,6 +623,48 @@ impl eframe::App for AuxApp {
                                     }),
                                 );
                             }
+                        }
+                    });
+            }
+            "pin" => {
+                let payload = self.pin_payload.clone();
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(Color32::TRANSPARENT))
+                    .show(ctx, |ui| {
+                        let mut pctx = PinCtx {
+                            palette: &palette,
+                            lang: self.lang,
+                            icons: &mut self.icons,
+                            images: &mut self.images,
+                        };
+                        match aux_pin::render(ui, &payload, &mut self.pin_state, &mut pctx) {
+                            PinAction::Close => close = true,
+                            PinAction::Copy => {
+                                if !self.pin_file_path.is_empty() {
+                                    self.bridge.call(
+                                        "pin.copy",
+                                        serde_json::json!({ "filePath": self.pin_file_path }),
+                                    );
+                                }
+                            }
+                            PinAction::Save => {
+                                if !self.pin_file_path.is_empty() {
+                                    self.bridge.call(
+                                        "pin.save",
+                                        serde_json::json!({ "filePath": self.pin_file_path }),
+                                    );
+                                }
+                            }
+                            PinAction::ToggleClickThrough(value) => {
+                                self.bridge.call(
+                                    "pin.set-click-through",
+                                    serde_json::json!({ "clickThrough": value }),
+                                );
+                                ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(
+                                    value,
+                                ));
+                            }
+                            _ => {}
                         }
                     });
             }

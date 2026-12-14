@@ -638,6 +638,35 @@ function createGuiCommands({
       return { ok: true, filePath: saved.filePath }
     },
 
+    'pin.copy': (params) => {
+      const filePath = text(params.filePath, 'filePath', 4096)
+      if (!fs.existsSync(filePath)) throw commandError('INVALID_IMAGE', 'the pin image is missing')
+      const image = nativeImage.createFromPath(filePath)
+      if (!image || image.isEmpty()) throw commandError('INVALID_IMAGE', 'the pin image cannot be read')
+      clipboard.writeImage(image)
+      return { ok: true }
+    },
+
+    'pin.save': async (params) => {
+      const filePath = text(params.filePath, 'filePath', 4096)
+      if (!fs.existsSync(filePath)) throw commandError('INVALID_IMAGE', 'the pin image is missing')
+      const activeDialog = resolveDialog()
+      if (!activeDialog) throw commandError('DIALOG_UNAVAILABLE', 'save dialog is unavailable')
+      const saved = await activeDialog.showSaveDialog({
+        title: t('pin.menu.save-original'),
+        defaultPath: path.join(documentsDirectory(), 'Highlighter_pin.png'),
+        filters: [{ name: 'PNG', extensions: ['png'] }]
+      })
+      if (!saved || saved.canceled || !saved.filePath) return { canceled: true }
+      fs.copyFileSync(filePath, saved.filePath)
+      return { ok: true, filePath: saved.filePath }
+    },
+
+    'pin.set-click-through': (params) => ({
+      ok: true,
+      clickThrough: params.clickThrough === true
+    }),
+
     'image-split.choose-file': async () => {
       const activeDialog = resolveDialog()
       if (!activeDialog) throw commandError('DIALOG_UNAVAILABLE', 'open dialog is unavailable')

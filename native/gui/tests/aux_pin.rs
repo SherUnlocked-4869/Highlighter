@@ -1,0 +1,768 @@
+//! Headless tests for the native pinned-image window.
+//!
+//! The tests drive `aux_pin::render` through `egui_kittest` without an
+//! `AppState`: the harness owns the payload, the caches and the action log,
+//! exactly like the auxiliary-window host will. The PNGs under
+//! `target/screenshots` are evidence that the picture, the floating toolbar and
+//! both theme materials draw real content, not golden images.
+
+use std::collections::BTreeSet;
+use std::io::Cursor;
+use std::path::Path;
+
+use egui::Color32;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
+use highlighter_gui::aux_pin::{
+    normalize_rotation, render, PinAction, PinCtx, PinPayload, PinState, MAX_ZOOM, MIN_OPACITY,
+    MIN_ZOOM, ZOOM_STEP,
+};
+use highlighter_gui::i18n::Language;
+use highlighter_gui::icons::IconCache;
+use highlighter_gui::theme::{Mode, Theme};
+use highlighter_gui::ui::images::ImageCache;
+
+const WIDTH: u32 = 720;
+const HEIGHT: u32 = 560;
+const ACCENT: Color32 = Color32::from_rgb(0xc2, 0x41, 0x0c);
+const PREVIEW_WIDTH: u32 = 480;
+const PREVIEW_HEIGHT: u32 = 300;
+
+/// A minimal host for one pin window. It mirrors what the auxiliary window does
+/// in production: install the system fonts and the theme before the first
+/// frame, then hand every frame to `aux_pin::render`.
+struct PinWindow {
+    payload: PinPayload,
+    pin: PinState,
+    icons: IconCache,
+    images: ImageCache,
+    theme: Theme,
+    lang: Language,
+    actions: Vec<PinAction>,
+}
+
+impl PinWindow {
+    fn new(
+        payload: PinPayload,
+        mode: Mode,
+        lang: Language,
+        cc: &eframe::CreationContext<'_>,
+    ) -> Self {
+        highlighter_gui::fonts::install(&cc.egui_ctx);
+        let theme = Theme::new(mode, ACCENT, 13.0);
+        theme.apply(&cc.egui_ctx);
+        let pin = PinState::new(&payload);
+        Self {
+            payload,
+            pin,
+            icons: IconCache::default(),
+            images: ImageCache::default(),
+            theme,
+            lang,
+            actions: Vec::new(),
+        }
+    }
+}
+
+impl eframe::App for PinWindow {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(self.theme.palette.bg))
+            .show(ctx, |ui| {
+                let action = {
+                    let mut pin_ctx = PinCtx {
+                        palette: &self.theme.palette,
+                        lang: self.lang,
+                        icons: &mut self.icons,
+                        images: &mut self.images,
+                    };
+                    render(ui, &self.payload, &mut self.pin, &mut pin_ctx)
+                };
+                if action != PinAction::None {
+                    self.actions.push(action);
+                }
+            });
+    }
+}
+
+fn build_harness(payload: PinPayload, mode: Mode, lang: Language) -> Harness<'static, PinWindow> {
+    build_harness_sized(payload, mode, lang, WIDTH, HEIGHT)
+}
+
+fn build_harness_sized(
+    payload: PinPayload,
+    mode: Mode,
+    lang: Language,
+    width: u32,
+    height: u32,
+) -> Harness<'static, PinWindow> {
+    Harness::builder()
+        .with_size(egui::vec2(width as f32, height as f32))
+        .with_pixels_per_point(1.0)
+        .with_theme(match mode {
+            Mode::Light => egui::Theme::Light,
+            Mode::Dark => egui::Theme::Dark,
+        })
+        .wgpu()
+        .build_eframe(move |cc| PinWindow::new(payload, mode, lang, cc))
+}
+
+fn render_image(harness: &mut Harness<'_, PinWindow>) -> image::RgbaImage {
+    let image = harness
+        .render()
+        .expect("wgpu renderer should produce an image");
+    assert_eq!(image.width(), WIDTH, "screenshot width");
+    assert_eq!(image.height(), HEIGHT, "screenshot height");
+    let distinct = image
+        .pixels()
+        .map(|pixel| (u32::from(pixel[0]) << 16) | (u32::from(pixel[1]) << 8) | u32::from(pixel[2]))
+        .collect::<BTreeSet<_>>();
+    assert!(
+        distinct.len() > 30,
+        "rendered only {} colours; the view is probably blank",
+        distinct.len()
+    );
+    image
+}
+
+fn save_screenshot(image: &image::RgbaImage, name: &str) {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("screenshots");
+    std::fs::create_dir_all(&directory).expect("create the screenshot directory");
+    image
+        .save(directory.join(format!("{name}.png")))
+        .expect("save the rendered screenshot");
+}
+
+fn rgb_at(image: &image::RgbaImage, x: u32, y: u32) -> [u8; 3] {
+    let pixel = image.get_pixel(x, y);
+    [pixel[0], pixel[1], pixel[2]]
+}
+
+fn click_label(harness: &mut Harness<'_, PinWindow>, label: &'static str) {
+    harness.get_by_label(label).click();
+    harness.run();
+}
+
+fn approx(left: f32, right: f32) -> bool {
+    (left - right).abs() < 0.01
+}
+
+fn has_zoom_to(harness: &Harness<'_, PinWindow>, expected: f32) -> bool {
+    harness.state().actions.iter().any(
+        |action| matches!(action, PinAction::ZoomTo(value) if (*value - expected).abs() < 0.01),
+    )
+}
+
+fn tiny_png() -> Vec<u8> {
+    let mut png = image::RgbaImage::new(8, 6);
+    let colours = [
+        [0xff, 0x5a, 0x36, 0xff],
+        [0x2e, 0xa0, 0xe0, 0xff],
+        [0x3f, 0xb9, 0x50, 0xff],
+        [0xf2, 0xc2, 0x4c, 0xff],
+    ];
+    for (x, y, pixel) in png.enumerate_pixels_mut() {
+        *pixel = image::Rgba(colours[((x + y) % 4) as usize]);
+    }
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(png)
+        .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .expect("encode the test PNG");
+    bytes
+}
+
+fn preview_png() -> Vec<u8> {
+    let mut png = image::RgbaImage::new(PREVIEW_WIDTH, PREVIEW_HEIGHT);
+    for (x, y, pixel) in png.enumerate_pixels_mut() {
+        let red = (x * 255 / (PREVIEW_WIDTH - 1)) as u8;
+        let green = (y * 255 / (PREVIEW_HEIGHT - 1)) as u8;
+        let blue = if (x / 32 + y / 32) % 2 == 0 {
+            0x2c
+        } else {
+            0xd8
+        };
+        *pixel = image::Rgba([red, green, blue, 0xff]);
+    }
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(png)
+        .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .expect("encode the preview PNG");
+    bytes
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut output = String::new();
+    for chunk in bytes.chunks(3) {
+        let first = u32::from(chunk[0]);
+        let second = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let third = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let triple = (first << 16) | (second << 8) | third;
+        output.push(char::from(ALPHABET[((triple >> 18) & 63) as usize]));
+        output.push(char::from(ALPHABET[((triple >> 12) & 63) as usize]));
+        if chunk.len() > 1 {
+            output.push(char::from(ALPHABET[((triple >> 6) & 63) as usize]));
+        } else {
+            output.push('=');
+        }
+        if chunk.len() > 2 {
+            output.push(char::from(ALPHABET[(triple & 63) as usize]));
+        } else {
+            output.push('=');
+        }
+    }
+    output
+}
+
+fn base_payload() -> PinPayload {
+    PinPayload {
+        image: Some(preview_png()),
+        width: PREVIEW_WIDTH,
+        height: PREVIEW_HEIGHT,
+        opacity: 1.0,
+        always_on_top: true,
+        click_through: false,
+        rotation: 0,
+        scale: 1.0,
+        source: "capture".to_owned(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+#[test]
+fn renders_in_light_and_dark_with_the_full_chrome() {
+    let mut light = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    assert!(light.get_all_by_label("贴图").count() >= 1);
+    assert!(light.get_all_by_label("贴图画面").count() >= 1);
+    assert!(light.get_all_by_label("缩小").count() >= 1);
+    assert!(light.get_all_by_label("放大").count() >= 1);
+    assert!(light.get_all_by_label("适应").count() >= 1);
+    assert!(light.get_all_by_label("100%").count() >= 1);
+    assert!(light.get_all_by_label("旋转").count() >= 1);
+    assert!(light.get_all_by_label("不透明度").count() >= 1);
+    assert!(light.get_all_by_label("点击穿透").count() >= 1);
+    assert!(light.get_all_by_label("复制").count() >= 1);
+    assert!(light.get_all_by_label("保存").count() >= 1);
+    assert!(light.get_all_by_label("标注").count() >= 1);
+    assert!(light.get_all_by_label("关闭").count() >= 1);
+    assert!(light.get_all_by_label("480 × 300").count() >= 1);
+    assert!(light.get_all_by_label("缩放 100%").count() >= 1);
+    assert!(light.get_all_by_label("不透明度 100%").count() >= 1);
+    assert!(light.state().pin.toolbar_visible());
+
+    let canvas = light.state().pin.canvas_size();
+    assert!(
+        canvas.x > 600.0 && canvas.y > 400.0,
+        "the picture should fill the window, got {canvas:?}"
+    );
+    let image_rect = light.state().pin.image_rect();
+    assert!(approx(image_rect.width(), PREVIEW_WIDTH as f32));
+    assert!(approx(image_rect.height(), PREVIEW_HEIGHT as f32));
+    assert!(approx(image_rect.center().x, WIDTH as f32 / 2.0));
+    assert!(approx(image_rect.center().y, HEIGHT as f32 / 2.0));
+
+    let light_image = render_image(&mut light);
+    let light_palette = light.state().theme.palette.clone();
+    // Outside the floating toolbar the canvas is the palette background.
+    assert_eq!(
+        rgb_at(&light_image, 2, 2),
+        [
+            light_palette.bg.r(),
+            light_palette.bg.g(),
+            light_palette.bg.b()
+        ]
+    );
+    // The toolbar material comes from the palette, so the two themes differ.
+    let light_toolbar = rgb_at(&light_image, WIDTH / 2, 12);
+    assert_eq!(
+        light_toolbar,
+        [
+            light_palette.titlebar.r(),
+            light_palette.titlebar.g(),
+            light_palette.titlebar.b()
+        ]
+    );
+    save_screenshot(&light_image, "pin-light");
+
+    let mut dark = build_harness(base_payload(), Mode::Dark, Language::ZhCn);
+    assert!(dark.get_all_by_label("贴图").count() >= 1);
+    assert!(dark.get_all_by_label("关闭").count() >= 1);
+    assert!(dark.get_all_by_label("缩放 100%").count() >= 1);
+    let dark_image = render_image(&mut dark);
+    let dark_palette = dark.state().theme.palette.clone();
+    let dark_toolbar = rgb_at(&dark_image, WIDTH / 2, 12);
+    assert_eq!(
+        dark_toolbar,
+        [
+            dark_palette.titlebar.r(),
+            dark_palette.titlebar.g(),
+            dark_palette.titlebar.b()
+        ]
+    );
+    assert_ne!(
+        light_toolbar, dark_toolbar,
+        "light and dark must use different toolbar materials"
+    );
+    save_screenshot(&dark_image, "pin-dark");
+}
+
+#[test]
+fn english_locale_uses_the_pin_strings() {
+    let harness = build_harness(base_payload(), Mode::Light, Language::EnUs);
+    assert!(harness.get_all_by_label("Pin").count() >= 1);
+    assert!(harness.get_all_by_label("Pinned picture").count() >= 1);
+    assert!(harness.get_all_by_label("Zoom out").count() >= 1);
+    assert!(harness.get_all_by_label("Zoom in").count() >= 1);
+    assert!(harness.get_all_by_label("Fit").count() >= 1);
+    assert!(harness.get_all_by_label("Rotate").count() >= 1);
+    assert!(harness.get_all_by_label("Opacity").count() >= 1);
+    assert!(harness.get_all_by_label("Click-through").count() >= 1);
+    assert!(harness.get_all_by_label("Copy").count() >= 1);
+    assert!(harness.get_all_by_label("Save").count() >= 1);
+    assert!(harness.get_all_by_label("Annotate").count() >= 1);
+    assert!(harness.get_all_by_label("Close").count() >= 1);
+    assert!(harness.get_all_by_label("Zoom 100%").count() >= 1);
+    assert!(harness.get_all_by_label("Opacity 100%").count() >= 1);
+}
+
+#[test]
+fn narrow_window_renders_without_panicking() {
+    let mut harness = build_harness_sized(base_payload(), Mode::Dark, Language::ZhCn, 260, 170);
+    harness.run();
+    assert!(harness.state().pin.canvas_size().x > 0.0);
+    assert!(harness.get_all_by_label("关闭").count() >= 1);
+}
+
+#[test]
+fn an_eight_by_six_png_keeps_its_size_and_aspect_ratio() {
+    let mut payload = base_payload();
+    payload.image = Some(tiny_png());
+    payload.width = 8;
+    payload.height = 6;
+    payload.scale = 4.0;
+    let harness = build_harness_sized(payload, Mode::Light, Language::ZhCn, 320, 240);
+    assert!(harness.get_all_by_label("8 × 6").count() >= 1);
+    assert!(harness.get_all_by_label("缩放 400%").count() >= 1);
+    let rect = harness.state().pin.image_rect();
+    assert!(approx(rect.width(), 8.0 * 4.0));
+    assert!(approx(rect.height(), 6.0 * 4.0));
+    assert!(approx(rect.center().x, 160.0));
+    assert!(approx(rect.center().y, 120.0));
+}
+
+// ---------------------------------------------------------------------------
+// Interaction
+// ---------------------------------------------------------------------------
+
+#[test]
+fn zoom_buttons_and_keys_change_the_zoom() {
+    let mut harness = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    assert!(approx(harness.state().pin.zoom(), 1.0));
+
+    click_label(&mut harness, "放大");
+    assert!(approx(harness.state().pin.zoom(), ZOOM_STEP));
+    assert!(has_zoom_to(&harness, ZOOM_STEP));
+
+    click_label(&mut harness, "缩小");
+    assert!(approx(harness.state().pin.zoom(), 1.0));
+
+    click_label(&mut harness, "适应");
+    let fit = (WIDTH as f32 / PREVIEW_WIDTH as f32)
+        .min(HEIGHT as f32 / PREVIEW_HEIGHT as f32)
+        .clamp(MIN_ZOOM, MAX_ZOOM);
+    assert!(
+        approx(harness.state().pin.zoom(), fit),
+        "fit zoom should be {fit}, got {}",
+        harness.state().pin.zoom()
+    );
+    assert!(has_zoom_to(&harness, fit));
+
+    click_label(&mut harness, "100%");
+    assert!(approx(harness.state().pin.zoom(), 1.0));
+
+    harness.key_press(egui::Key::Num0);
+    harness.run();
+    assert!(approx(harness.state().pin.zoom(), fit));
+
+    harness.key_press(egui::Key::Num1);
+    harness.run();
+    assert!(approx(harness.state().pin.zoom(), 1.0));
+
+    harness.key_press(egui::Key::Plus);
+    harness.run();
+    assert!(harness.state().pin.zoom() > 1.0);
+    assert!(has_zoom_to(&harness, harness.state().pin.zoom()));
+
+    harness.key_press(egui::Key::Minus);
+    harness.run();
+    assert!(approx(harness.state().pin.zoom(), 1.0));
+}
+
+#[test]
+fn wheel_scroll_zooms_around_the_pointer() {
+    let mut harness = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    let pointer = egui::pos2(WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(pointer));
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 40.0),
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.run();
+    assert!(
+        harness.state().pin.zoom() > 1.0,
+        "wheel up should zoom in, got {}",
+        harness.state().pin.zoom()
+    );
+    assert!(harness
+        .state()
+        .actions
+        .iter()
+        .any(|action| matches!(action, PinAction::ZoomTo(_))));
+
+    let zoomed = harness.state().pin.zoom();
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -40.0),
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.run();
+    assert!(harness.state().pin.zoom() < zoomed);
+}
+
+#[test]
+fn toolbar_actions_emit_the_host_commands() {
+    let mut copied = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    click_label(&mut copied, "复制");
+    assert!(copied.state().actions.contains(&PinAction::Copy));
+
+    let mut saved = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    click_label(&mut saved, "保存");
+    assert!(saved.state().actions.contains(&PinAction::Save));
+
+    let mut rotated = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    click_label(&mut rotated, "旋转");
+    assert!(rotated.state().actions.contains(&PinAction::Rotate(90)));
+    assert_eq!(rotated.state().pin.rotation(), 90);
+    let rect = rotated.state().pin.image_rect();
+    assert!(approx(rect.width(), PREVIEW_HEIGHT as f32));
+    assert!(approx(rect.height(), PREVIEW_WIDTH as f32));
+
+    let mut annotated = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    click_label(&mut annotated, "标注");
+    assert!(annotated
+        .state()
+        .actions
+        .contains(&PinAction::StartAnnotation));
+
+    let mut closed = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    click_label(&mut closed, "关闭");
+    assert!(closed.state().actions.contains(&PinAction::Close));
+}
+
+#[test]
+fn click_through_toggle_emits_the_passthrough_command() {
+    let mut harness = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    click_label(&mut harness, "点击穿透");
+    assert!(harness
+        .state()
+        .actions
+        .contains(&PinAction::ToggleClickThrough(true)));
+    assert!(harness.state().pin.click_through());
+    assert!(!harness.state().pin.toolbar_visible());
+    assert!(harness.get_all_by_label("点击穿透中").count() >= 1);
+    assert!(
+        harness.query_all_by_label("关闭").count() == 0,
+        "the toolbar must not stay interactive while click-through is on"
+    );
+}
+
+#[test]
+fn opacity_slider_emits_set_opacity() {
+    let mut harness = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    harness.get_by_role(egui::accesskit::Role::Slider).click();
+    harness.run();
+    assert!(
+        harness.state().actions.iter().any(
+            |action| matches!(action, PinAction::SetOpacity(value) if (*value - 0.55).abs() < 0.1)
+        ),
+        "actions: {:?}",
+        harness.state().actions
+    );
+    assert!(harness.state().pin.opacity() < 1.0);
+    assert!(harness.state().pin.opacity() >= MIN_OPACITY);
+    assert!(harness.get_all_by_label_contains("不透明度 55%").count() >= 1);
+}
+
+#[test]
+fn escape_and_keyboard_shortcuts_emit_actions() {
+    let mut escaped = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    escaped.key_press(egui::Key::Escape);
+    escaped.run();
+    assert!(escaped.state().actions.contains(&PinAction::Close));
+
+    let mut copied = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    copied.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::C);
+    copied.run();
+    assert!(copied.state().actions.contains(&PinAction::Copy));
+
+    let mut saved = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    saved.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::S);
+    saved.run();
+    assert!(saved.state().actions.contains(&PinAction::Save));
+
+    let mut rotated = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    rotated.key_press(egui::Key::R);
+    rotated.run();
+    assert!(rotated.state().actions.contains(&PinAction::Rotate(90)));
+    assert_eq!(rotated.state().pin.rotation(), 90);
+}
+
+#[test]
+fn double_click_resets_the_view() {
+    let mut harness = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    click_label(&mut harness, "放大");
+    assert!(harness.state().pin.zoom() > 1.0);
+    // Queue both primary clicks in one frame: the harness steps one frame per
+    // queued AccessKit event, which would otherwise split the double click.
+    let pointer = egui::pos2(WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
+    for _ in 0..2 {
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pointer));
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: pointer,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            });
+        }
+    }
+    harness.run();
+    let fit = (WIDTH as f32 / PREVIEW_WIDTH as f32)
+        .min(HEIGHT as f32 / PREVIEW_HEIGHT as f32)
+        .clamp(MIN_ZOOM, MAX_ZOOM);
+    assert!(
+        approx(harness.state().pin.zoom(), fit),
+        "double click should fit the view, got {}",
+        harness.state().pin.zoom()
+    );
+    assert_eq!(harness.state().pin.pan(), egui::Vec2::ZERO);
+}
+
+#[test]
+fn tab_focuses_the_toolbar_buttons() {
+    let mut harness = build_harness(base_payload(), Mode::Dark, Language::ZhCn);
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(
+        harness.ctx.memory(|memory| memory.focused().is_some()),
+        "Tab should focus an interactive widget"
+    );
+    assert!(
+        harness.get_by_label("缩小").is_focused(),
+        "the first zoom control is the first Tab stop"
+    );
+}
+
+#[test]
+fn the_toolbar_auto_hides_when_the_pointer_leaves() {
+    let mut harness = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    assert!(harness.state().pin.toolbar_visible());
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(egui::pos2(120.0, 120.0)));
+    harness.run();
+    assert!(harness.state().pin.toolbar_visible());
+    harness.input_mut().events.push(egui::Event::PointerGone);
+    harness.run();
+    assert!(!harness.state().pin.toolbar_visible());
+}
+
+#[test]
+fn missing_and_broken_images_render_placeholders() {
+    let mut missing = base_payload();
+    missing.image = None;
+    missing.width = 0;
+    missing.height = 0;
+    let mut missing_harness = build_harness(missing, Mode::Light, Language::ZhCn);
+    assert!(missing_harness.get_all_by_label("没有可显示的图片").count() >= 1);
+    missing_harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::C);
+    missing_harness.run();
+    assert!(
+        !missing_harness.state().actions.contains(&PinAction::Copy),
+        "an empty pin must not copy"
+    );
+    click_label(&mut missing_harness, "关闭");
+    assert!(missing_harness.state().actions.contains(&PinAction::Close));
+
+    let mut broken = base_payload();
+    broken.image = Some(vec![0x00, 0x01, 0x02, 0x03]);
+    let mut broken_harness = build_harness(broken, Mode::Dark, Language::ZhCn);
+    assert!(broken_harness.get_all_by_label("图片无法显示").count() >= 1);
+    broken_harness.run();
+    assert!(broken_harness.state().pin.decode_failed());
+}
+
+// ---------------------------------------------------------------------------
+// Payload
+// ---------------------------------------------------------------------------
+
+#[test]
+fn parses_a_complete_payload() {
+    let png = tiny_png();
+    let json = serde_json::json!({
+        "imageBase64": base64(&png),
+        "width": 640,
+        "height": 480,
+        "opacity": 0.55,
+        "alwaysOnTop": false,
+        "clickThrough": true,
+        "rotation": 270,
+        "scale": 2.0,
+        "source": "file"
+    });
+    let payload = PinPayload::parse(&json);
+    assert_eq!(payload.image.as_deref(), Some(png.as_slice()));
+    assert!(payload.has_image());
+    assert_eq!((payload.width, payload.height), (640, 480));
+    assert!((payload.opacity - 0.55).abs() < 0.001);
+    assert!(!payload.always_on_top);
+    assert!(payload.click_through);
+    assert_eq!(payload.rotation, 270);
+    assert!(approx(payload.scale, 2.0));
+    assert_eq!(payload.source, "file");
+
+    let round_trip = PinPayload::from_json_text(&json.to_string()).expect("valid JSON text");
+    assert_eq!(round_trip, payload);
+
+    let state = PinState::new(&payload);
+    assert_eq!((state.width(), state.height()), (640, 480));
+    assert!(approx(state.zoom(), 2.0));
+    assert_eq!(state.rotation(), 270);
+    assert!((state.opacity() - 0.55).abs() < 0.001);
+    assert!(state.click_through());
+    assert!(!state.always_on_top());
+    assert_eq!(state.source(), "file");
+}
+
+#[test]
+fn payload_defaults_and_invalid_fields_are_safe() {
+    let empty = PinPayload::parse(&serde_json::json!({}));
+    assert_eq!(empty, PinPayload::default());
+    assert!(empty.image.is_none());
+    assert_eq!((empty.width, empty.height), (0, 0));
+    assert_eq!(empty.opacity, 1.0);
+    assert!(empty.always_on_top);
+    assert!(!empty.click_through);
+    assert_eq!(empty.rotation, 0);
+    assert_eq!(empty.scale, 1.0);
+    assert!(empty.source.is_empty());
+
+    let wrong = PinPayload::parse(&serde_json::json!({
+        "imageBase64": 42,
+        "width": "wide",
+        "height": -1,
+        "opacity": "high",
+        "alwaysOnTop": "yes",
+        "clickThrough": 1,
+        "rotation": null,
+        "scale": "2",
+        "source": 7
+    }));
+    assert_eq!(wrong, PinPayload::default());
+
+    let missing_dimensions = PinPayload::parse(&serde_json::json!({
+        "imageBase64": base64(&tiny_png())
+    }));
+    assert_eq!(
+        (missing_dimensions.width, missing_dimensions.height),
+        (8, 6),
+        "the source size should be derived from the encoded picture"
+    );
+}
+
+#[test]
+fn opacities_and_scales_are_clamped() {
+    let low = PinPayload::parse(&serde_json::json!({
+        "opacity": 0.0,
+        "scale": 100.0
+    }));
+    assert_eq!(low.opacity, MIN_OPACITY);
+    assert_eq!(low.scale, MAX_ZOOM);
+
+    let high = PinPayload::parse(&serde_json::json!({
+        "opacity": 5.0,
+        "scale": 0.001
+    }));
+    assert_eq!(high.opacity, 1.0);
+    assert_eq!(high.scale, MIN_ZOOM);
+
+    let negative = PinPayload::parse(&serde_json::json!({
+        "opacity": -2.0,
+        "scale": -1.0
+    }));
+    assert_eq!(negative.opacity, MIN_OPACITY);
+    assert_eq!(negative.scale, 1.0, "a negative scale falls back to 100%");
+}
+
+#[test]
+fn rotations_are_normalised_to_quarter_turns() {
+    for (input, expected) in [
+        (47.0, 90),
+        (-90.0, 270),
+        (450.0, 90),
+        (180.0, 180),
+        (359.0, 0),
+        (45.0, 90),
+        (315.0, 0),
+    ] {
+        let payload = PinPayload::parse(&serde_json::json!({ "rotation": input }));
+        assert_eq!(payload.rotation, expected, "rotation {input} should snap");
+    }
+    assert_eq!(normalize_rotation(47), 90);
+    assert_eq!(normalize_rotation(-90), 270);
+    assert_eq!(normalize_rotation(450), 90);
+    assert_eq!(normalize_rotation(0), 0);
+    assert_eq!(normalize_rotation(360), 0);
+}
+
+#[test]
+fn invalid_base64_leaves_the_image_empty() {
+    for encoded in [
+        "!!!not base64!!!",
+        "%%%%",
+        "data:image/png;base64,***",
+        "data:image/png",
+        "",
+        "A",
+    ] {
+        let payload = PinPayload::parse(&serde_json::json!({
+            "imageBase64": encoded
+        }));
+        assert!(payload.image.is_none(), "{encoded} should be rejected");
+    }
+    let data_uri = PinPayload::parse(&serde_json::json!({
+        "imageBase64": format!("data:image/png;base64,{}", base64(&tiny_png()))
+    }));
+    assert!(data_uri.image.is_some());
+
+    assert!(PinPayload::from_json_text("[]").is_err());
+    assert!(PinPayload::from_json_text("").is_err());
+    assert!(PinPayload::from_json_text("not json").is_err());
+    assert_eq!(
+        PinPayload::from_json_text("{}").expect("empty object"),
+        PinPayload::default()
+    );
+}
