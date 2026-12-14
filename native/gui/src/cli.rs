@@ -20,6 +20,8 @@ pub struct Options {
     pub parent_pid: Option<u32>,
     /// Auxiliary native window kind (clipboard, search, recognition, ...).
     pub window: Option<String>,
+    /// Optional JSON payload prepared by the Electron host for an aux window.
+    pub payload: Option<PathBuf>,
     pub theme: Option<ThemeMode>,
     pub route: Option<String>,
     pub lang: Option<Language>,
@@ -50,6 +52,11 @@ impl Options {
                 }
                 "--window" => {
                     options.window = Some(args.next().ok_or("--window needs a kind")?);
+                }
+                "--payload" => {
+                    options.payload = Some(PathBuf::from(
+                        args.next().ok_or("--payload needs a JSON path")?,
+                    ));
                 }
                 "--data-root" => {
                     let value = args.next().ok_or("--data-root needs a path")?;
@@ -121,6 +128,7 @@ impl Options {
            --smoke              Open a hidden window for ~60 frames, then exit\n\
            --hide-on-close      Hide instead of exiting (Electron tray owns quit)\n\
            --window <kind>      Run one auxiliary native window (clipboard, ...)\n\
+           --payload <path>     JSON payload prepared by the Electron host\n\
            --readonly           Never write settings back\n\
            --theme <mode>       light | dark | auto\n\
            --route <name>       Initial page (home, history, usage, ...)\n\

@@ -164,7 +164,7 @@ function createGuiHost({
     return { ok: true, pid: child?.pid || null }
   }
 
-  function openWindow(kind, payload = {}) {
+  function openWindow(kind, payload = null) {
     if (!enabled()) return { ok: false, code: 'disabled' }
     const targetKind = String(kind || '').trim()
     if (!targetKind) return { ok: false, code: 'invalid-kind' }
@@ -173,6 +173,19 @@ function createGuiHost({
     const target = executable()
     if (!target) return { ok: false, code: 'spawn-failed' }
     const args = ['--window', targetKind, '--bridge', bridge.locatorPath, '--parent-pid', String(process.pid)]
+    let payloadPath = null
+    if (payload && typeof payload === 'object') {
+      try {
+        const directory = path.join(app.getPath('temp'), 'highlighter-gui-payloads')
+        fs.mkdirSync(directory, { recursive: true })
+        payloadPath = path.join(directory, `${targetKind}-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.json`)
+        fs.writeFileSync(payloadPath, JSON.stringify(payload), 'utf8')
+        args.push('--payload', payloadPath)
+      } catch (error) {
+        log('GUI host: payload write failed:', error?.message || String(error))
+        payloadPath = null
+      }
+    }
     const dataRoot = getDataRoot()
     if (typeof dataRoot === 'string' && dataRoot) args.push('--data-root', dataRoot)
     let aux
@@ -190,14 +203,14 @@ function createGuiHost({
     auxiliaries.set(targetKind, aux)
     aux.once('exit', () => {
       if (auxiliaries.get(targetKind) === aux) auxiliaries.delete(targetKind)
+      if (payloadPath) {
+        try { fs.rmSync(payloadPath, { force: true }) } catch (_error) {}
+      }
     })
     aux.once('error', (error) => {
       log('GUI host: auxiliary process error:', error?.message || String(error))
     })
     aux.unref?.()
-    // Payloads are intentionally not passed through argv; windows that need one
-    // query `window.payload` with their kind after start.
-    void payload
     return { ok: true, pid: aux.pid || null }
   }
 
