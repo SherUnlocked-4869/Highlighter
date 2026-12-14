@@ -105,7 +105,7 @@ fn sidebar(ui: &mut Ui, app: &mut AppState, palette: &Palette) {
     let mut search_changed = false;
     ui.horizontal(|ui| {
         ui.add_space(10.0);
-        let response = widgets::search_field(
+        let response = widgets::search_field_with_keycap(
             ui,
             palette,
             &mut app.icons,
@@ -293,7 +293,7 @@ fn nav_item(
         } else if hovered {
             palette.ink_2
         } else {
-            palette.faint
+            palette.muted
         };
         let _ = icons.show(&mut icon_ui, route.icon(), icon_color, 20.0);
         let text_rect = egui::Rect::from_min_max(
@@ -432,6 +432,7 @@ fn status_rail(ui: &mut Ui, app: &AppState, palette: &Palette) {
                 palette.ok,
                 t(lang, "config.status.ocr-engine"),
                 app.workspace.ocr_label(),
+                false,
             );
             status_cell(
                 ui,
@@ -441,6 +442,7 @@ fn status_rail(ui: &mut Ui, app: &AppState, palette: &Palette) {
                 &app.workspace
                     .chat_model_label()
                     .unwrap_or_else(|| t(lang, "config.status.not-configured").to_owned()),
+                false,
             );
             status_cell(
                 ui,
@@ -452,6 +454,7 @@ fn status_rail(ui: &mut Ui, app: &AppState, palette: &Palette) {
                     app.workspace.configured_shortcuts(),
                     app.workspace.total_shortcuts(),
                 ),
+                false,
             );
             status_cell(
                 ui,
@@ -467,6 +470,7 @@ fn status_rail(ui: &mut Ui, app: &AppState, palette: &Palette) {
                 } else {
                     t(lang, "config.status.pending")
                 },
+                true,
             );
         },
     );
@@ -477,7 +481,7 @@ fn status_rail(ui: &mut Ui, app: &AppState, palette: &Palette) {
     );
 }
 
-fn status_cell(ui: &mut Ui, palette: &Palette, dot: Color32, label: &str, value: &str) {
+fn status_cell(ui: &mut Ui, palette: &Palette, dot: Color32, label: &str, value: &str, last: bool) {
     ui.add_space(0.0);
     let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
     ui.painter().circle_filled(dot_rect.center(), 3.0, dot);
@@ -485,14 +489,16 @@ fn status_cell(ui: &mut Ui, palette: &Palette, dot: Color32, label: &str, value:
     ui.label(RichText::new(label).size(11.5).color(palette.muted));
     ui.add_space(6.0);
     ui.add(Label::new(RichText::new(value).size(11.5).color(palette.ink)).truncate());
-    ui.add_space(18.0);
-    let (line_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
-    ui.painter().vline(
-        line_rect.center().x,
-        line_rect.y_range(),
-        Stroke::new(1.0_f32, palette.line),
-    );
-    ui.add_space(18.0);
+    if !last {
+        ui.add_space(18.0);
+        let (line_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+        ui.painter().vline(
+            line_rect.center().x,
+            line_rect.y_range(),
+            Stroke::new(1.0_f32, palette.line),
+        );
+        ui.add_space(18.0);
+    }
 }
 
 fn body(ui: &mut Ui, app: &mut AppState, palette: &Palette) {

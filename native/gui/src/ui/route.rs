@@ -107,7 +107,7 @@ impl Route {
         let value = value.trim().trim_start_matches('#');
         Self::ALL.iter().copied().find(|route| {
             route.key() == value
-                || route.key().replace('-', "") == value.replace('-', "").replace('_', "")
+                || route.key().replace(['-', '_'], "") == value.replace(['-', '_'], "")
         })
     }
 
@@ -208,10 +208,9 @@ impl Route {
     }
 
     pub fn shows_status_rail(self) -> bool {
-        matches!(
-            self,
-            Route::Home | Route::History | Route::Usage | Route::Clipboard
-        )
+        // Matches the WebView rule in config/routes/shared.js: the rail only
+        // answers "what can the app do right now?" on these three routes.
+        matches!(self, Route::Home | Route::SettingsFunction | Route::Models)
     }
 
     /// Routes with a native implementation. The rest render a deliberate,

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct HistoryEntry {
     pub id: String,
@@ -17,23 +17,6 @@ pub struct HistoryEntry {
     pub height: u32,
     pub long_capture: bool,
     pub tags: Vec<String>,
-}
-
-impl Default for HistoryEntry {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            file_path: String::new(),
-            thumbnail_path: String::new(),
-            created_at: 0,
-            source: String::new(),
-            action: String::new(),
-            width: 0,
-            height: 0,
-            long_capture: false,
-            tags: Vec::new(),
-        }
-    }
 }
 
 impl HistoryEntry {

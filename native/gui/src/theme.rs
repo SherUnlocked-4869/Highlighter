@@ -8,8 +8,8 @@
 //! ladder instead of borders everywhere.
 
 use egui::{
-    Color32, Context, CornerRadius, FontFamily, FontId, Stroke, Style, TextStyle,
-    Theme as EguiTheme, Visuals,
+    Color32, Context, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Theme as EguiTheme,
+    Visuals,
 };
 
 pub const SIDEBAR_WIDTH: f32 = 224.0;
@@ -187,7 +187,10 @@ impl Theme {
 
         ctx.set_visuals(visuals);
 
-        let mut style = Style::default();
+        // Keep the visuals that were just installed: Style owns a Visuals copy
+        // in egui 0.32, and Style::default() would silently restore the dark
+        // defaults underneath every ComboBox and TextEdit.
+        let mut style = (*ctx.style()).clone();
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
         style.spacing.button_padding = egui::vec2(10.0, 4.0);
         style.spacing.interact_size = egui::vec2(36.0, ACTION_MIN_HEIGHT);
@@ -230,7 +233,7 @@ impl Palette {
     pub fn new(mode: Mode, accent: Color32, radius: f32) -> Self {
         let base = radius.clamp(6.0, 16.0).round() as u8;
         let radius_sm = base.saturating_sub(3).max(5);
-        let radius_lg = (base + 4).min(20);
+        let radius_lg = (base + 5).min(20);
 
         match mode {
             Mode::Light => {

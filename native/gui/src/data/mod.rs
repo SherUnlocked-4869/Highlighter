@@ -12,12 +12,61 @@ pub mod settings;
 pub mod usage;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags};
 
 use crate::cli::Options;
-use crate::data::clipboard::ClipboardEntry;
+use crate::data::clipboard::{ClipboardEntry, ClipboardStats};
 use crate::data::history::HistoryEntry;
 use crate::data::settings::Settings;
 use crate::data::usage::UsageSummary;
+
+/// Opens a SQLite database read-only.
+///
+/// WAL databases cannot always take the read-only flag: SQLite may need to
+/// attach the shared-memory file. The fallback opens without `CREATE` and sets
+/// `query_only`, so the GUI can never write user data even then.
+pub(crate) fn open_read_only(path: &Path) -> Result<Connection, String> {
+    let read_only_flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let read_only_error = match Connection::open_with_flags(path, read_only_flags) {
+        Ok(connection) if readable(&connection) => return prepare_read_only(connection),
+        Ok(_) => "只读连接无法读取数据库".to_owned(),
+        Err(error) => error.to_string(),
+    };
+    let read_write_flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let connection = Connection::open_with_flags(path, read_write_flags).map_err(|error| {
+        format!(
+            "无法打开 {}：只读打开失败（{read_only_error}），普通打开也失败（{error}）",
+            path.display()
+        )
+    })?;
+    if !readable(&connection) {
+        return Err(format!(
+            "无法读取 {}：数据库不可读（只读打开失败：{read_only_error}）",
+            path.display()
+        ));
+    }
+    prepare_read_only(connection)
+}
+
+fn readable(connection: &Connection) -> bool {
+    connection
+        .query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .is_ok()
+}
+
+fn prepare_read_only(connection: Connection) -> Result<Connection, String> {
+    connection
+        .busy_timeout(Duration::from_millis(500))
+        .map_err(|error| error.to_string())?;
+    connection
+        .execute_batch("PRAGMA query_only=ON")
+        .map_err(|error| format!("无法把数据库连接设置为只读：{error}"))?;
+    Ok(connection)
+}
 
 pub const SHORTCUT_NAMES: &[&str] = &[
     "screenshot",
@@ -63,6 +112,7 @@ pub struct Workspace {
     pub history: Vec<HistoryEntry>,
     pub usage: UsageSummary,
     pub clipboard: Vec<ClipboardEntry>,
+    pub clipboard_stats: ClipboardStats,
     pub warnings: Vec<String>,
     pub demo: bool,
     pub readonly: bool,
@@ -119,11 +169,11 @@ impl Workspace {
             }
         };
 
-        let clipboard = match clipboard::load(root) {
-            Ok(entries) => entries,
+        let (clipboard, clipboard_stats) = match clipboard::load(root) {
+            Ok(entries) => (entries, clipboard::stats(root)),
             Err(error) => {
                 warnings.push(format!("读取剪贴板数据库失败：{error}"));
-                Vec::new()
+                (Vec::new(), ClipboardStats::default())
             }
         };
 
@@ -135,6 +185,7 @@ impl Workspace {
             history,
             usage,
             clipboard,
+            clipboard_stats,
             warnings,
             demo: false,
             readonly: options.readonly || true,
@@ -153,6 +204,7 @@ impl Workspace {
             history,
             usage,
             clipboard,
+            clipboard_stats: ClipboardStats::default(),
             warnings: vec!["演示数据：未读取任何用户数据".to_owned()],
             demo: true,
             readonly: true,
@@ -201,7 +253,7 @@ impl Workspace {
             "ppocr-v4-ch" => "PaddleOCR v4 中文",
             "ppocr-v4-en" => "PaddleOCR v4 English",
             "ppocr-v5-ch" => "PaddleOCR v5 中文",
-            other if other.is_empty() => "PaddleOCR",
+            "" => "PaddleOCR",
             _ => "PaddleOCR v4 中文",
         }
     }

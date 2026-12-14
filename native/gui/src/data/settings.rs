@@ -116,8 +116,10 @@ impl Settings {
 
 pub fn load(path: &Path) -> Result<Settings, String> {
     let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    // Notepad and some backup tools prepend a UTF-8 BOM; serde rejects it.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let document: serde_json::Value =
-        serde_json::from_str(&text).map_err(|error| error.to_string())?;
+        serde_json::from_str(text).map_err(|error| error.to_string())?;
     let settings = document
         .get("settings")
         .cloned()
@@ -190,16 +192,10 @@ impl Default for ClipboardSettings {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UsageSettings {
     pub enabled: bool,
-}
-
-impl Default for UsageSettings {
-    fn default() -> Self {
-        Self { enabled: false }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -334,22 +330,12 @@ impl Default for SearchSettings {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SearchCategory {
     pub id: String,
     pub label: String,
     pub rule: String,
-}
-
-impl Default for SearchCategory {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            label: String::new(),
-            rule: String::new(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -398,22 +384,12 @@ impl Default for AiSettings {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AiAssignment {
     pub feature: String,
     pub provider_id: String,
     pub model: String,
-}
-
-impl Default for AiAssignment {
-    fn default() -> Self {
-        Self {
-            feature: String::new(),
-            provider_id: String::new(),
-            model: String::new(),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -450,8 +426,10 @@ mod tests {
 
     #[test]
     fn out_of_range_radius_falls_back() {
-        let mut settings = Settings::default();
-        settings.border_radius = 99.0;
+        let settings = Settings {
+            border_radius: 99.0,
+            ..Default::default()
+        };
         assert_eq!(settings.radius(), 13.0);
     }
 }

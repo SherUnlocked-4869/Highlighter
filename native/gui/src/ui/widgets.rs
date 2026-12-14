@@ -12,7 +12,9 @@ use egui::{
 
 use crate::i18n::Language;
 use crate::icons::{Icon, IconCache};
-use crate::theme::{display_font, Palette, ACTION_MIN_HEIGHT, CONTENT_MAX_WIDTH, FORM_ROW_HEIGHT};
+use crate::theme::{
+    blend, display_font, Palette, ACTION_MIN_HEIGHT, CONTENT_MAX_WIDTH, FORM_ROW_HEIGHT,
+};
 
 pub const CARD_MARGIN_X: f32 = 18.0;
 pub const CARD_MARGIN_Y: f32 = 14.0;
@@ -360,6 +362,7 @@ pub fn shortcut_badge(ui: &mut Ui, palette: &Palette, label: &str, recording: bo
     response
 }
 
+#[allow(clippy::too_many_arguments)] // One visual row has four copy fields; a builder would add more noise than it removes.
 pub fn function_row(
     ui: &mut Ui,
     palette: &Palette,
@@ -412,7 +415,7 @@ pub fn function_row(
     let icon_color = if hovered {
         palette.primary_text
     } else {
-        palette.faint
+        palette.muted
     };
     let _ = icons.show(&mut child, icon, icon_color, 20.0);
 
@@ -486,12 +489,20 @@ pub fn function_row(
 }
 
 pub fn switch(ui: &mut Ui, palette: &Palette, value: &mut bool) -> Response {
+    let enabled = ui.is_enabled();
     let size = Vec2::new(38.0, 22.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    if response.clicked() {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    if enabled && response.clicked() {
         *value = !*value;
     }
-    let track = if *value {
+    let track = if !enabled {
+        blend(palette.line_2, palette.surface, 0.35)
+    } else if *value {
         palette.primary
     } else {
         palette.line_2
@@ -503,14 +514,19 @@ pub fn switch(ui: &mut Ui, palette: &Palette, value: &mut bool) -> Response {
     } else {
         rect.min.x + 11.0
     };
+    let knob_fill = if enabled {
+        palette.surface_3
+    } else {
+        blend(palette.surface_3, palette.surface_2, 0.45)
+    };
     ui.painter()
-        .circle_filled(egui::pos2(knob_x, rect.center().y), 8.0, palette.surface_3);
+        .circle_filled(egui::pos2(knob_x, rect.center().y), 8.0, knob_fill);
     ui.painter().circle_stroke(
         egui::pos2(knob_x, rect.center().y),
         8.0,
         Stroke::new(1.0_f32, palette.shadow_strong),
     );
-    if response.hovered() {
+    if enabled && response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response
@@ -523,19 +539,44 @@ pub fn slider(
     range: std::ops::RangeInclusive<f32>,
     width: f32,
 ) -> Response {
-    ui.spacing_mut().slider_width = width;
-    let mut slider = egui::Slider::new(value, range).show_value(false);
-    slider = slider.trailing_fill(true);
-    let response = ui.add(slider);
-    let rail = response.rect;
-    ui.painter().hline(
-        rail.x_range(),
-        rail.center().y,
-        Stroke::new(3.0_f32, palette.line_2),
+    let (rect, mut response) =
+        ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click_and_drag());
+    let min = *range.start();
+    let max = *range.end();
+    if response.clicked() || response.dragged() {
+        if let Some(pointer) = response.interact_pointer_pos() {
+            let track_left = rect.left() + 7.0;
+            let track_right = rect.right() - 7.0;
+            let ratio =
+                ((pointer.x - track_left) / (track_right - track_left).max(1.0)).clamp(0.0, 1.0);
+            *value = min + ratio * (max - min);
+            response.mark_changed();
+        }
+    }
+    let rail = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 7.0, rect.center().y - 2.0),
+        egui::pos2(rect.right() - 7.0, rect.center().y + 2.0),
     );
-    // egui paints its own rail; the extra hairline above only adds the warm
-    // track colour when the default visuals are too neutral.
-    let _ = palette;
+    ui.painter()
+        .rect_filled(rail, CornerRadius::same(2), palette.line_2);
+    let value_ratio = if max > min {
+        ((*value - min) / (max - min)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let fill_right = rail.left() + rail.width() * value_ratio;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_max(rail.min, egui::pos2(fill_right, rail.max.y)),
+        CornerRadius::same(2),
+        palette.primary,
+    );
+    let knob = egui::pos2(fill_right, rect.center().y);
+    ui.painter().circle_filled(knob, 7.0, palette.surface_3);
+    ui.painter()
+        .circle_stroke(knob, 7.0, Stroke::new(1.5_f32, palette.primary));
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     response
 }
 
@@ -637,6 +678,32 @@ pub fn search_field(
     width: f32,
     focus: bool,
 ) -> Response {
+    search_field_impl(ui, palette, icons, query, hint, width, focus, false)
+}
+
+pub fn search_field_with_keycap(
+    ui: &mut Ui,
+    palette: &Palette,
+    icons: &mut IconCache,
+    query: &mut String,
+    hint: &str,
+    width: f32,
+    focus: bool,
+) -> Response {
+    search_field_impl(ui, palette, icons, query, hint, width, focus, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_field_impl(
+    ui: &mut Ui,
+    palette: &Palette,
+    icons: &mut IconCache,
+    query: &mut String,
+    hint: &str,
+    width: f32,
+    focus: bool,
+    keycap: bool,
+) -> Response {
     let height = 34.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let focused = ui.memory(|memory| memory.has_focus(response.id));
@@ -663,9 +730,14 @@ pub fn search_field(
             .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
     );
     let _ = icons.show(&mut icon_ui, Icon::Search, palette.faint, 14.0);
+    let text_right = if keycap {
+        rect.max.x - 46.0
+    } else {
+        rect.max.x - 10.0
+    };
     let text_rect = egui::Rect::from_min_max(
         egui::pos2(rect.min.x + 32.0, rect.min.y + 2.0),
-        egui::pos2(rect.max.x - 46.0, rect.max.y - 2.0),
+        egui::pos2(text_right, rect.max.y - 2.0),
     );
     let mut text_ui = ui.new_child(UiBuilder::new().max_rect(text_rect));
     let edit = egui::TextEdit::singleline(query)
@@ -678,29 +750,31 @@ pub fn search_field(
     if focus {
         edit_response.request_focus();
     }
-    let key_text = "Ctrl K";
-    let key_galley = ui.painter().layout_no_wrap(
-        key_text.to_owned(),
-        FontId::new(10.0, egui::FontFamily::Monospace),
-        palette.muted,
-    );
-    let key_size = Vec2::new(key_galley.size().x + 8.0, 18.0);
-    let key_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.max.x - 8.0 - key_size.x / 2.0, rect.center().y),
-        key_size,
-    );
-    ui.painter().rect(
-        key_rect,
-        CornerRadius::same(5),
-        palette.surface,
-        Stroke::new(1.0_f32, palette.line_2),
-        StrokeKind::Inside,
-    );
-    ui.painter().galley(
-        key_rect.center() - key_galley.size() / 2.0,
-        key_galley,
-        palette.muted,
-    );
+    if keycap {
+        let key_text = "Ctrl K";
+        let key_galley = ui.painter().layout_no_wrap(
+            key_text.to_owned(),
+            FontId::new(10.0, egui::FontFamily::Monospace),
+            palette.muted,
+        );
+        let key_size = Vec2::new(key_galley.size().x + 8.0, 18.0);
+        let key_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.max.x - 8.0 - key_size.x / 2.0, rect.center().y),
+            key_size,
+        );
+        ui.painter().rect(
+            key_rect,
+            CornerRadius::same(5),
+            palette.surface,
+            Stroke::new(1.0_f32, palette.line_2),
+            StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            key_rect.center() - key_galley.size() / 2.0,
+            key_galley,
+            palette.muted,
+        );
+    }
     response | edit_response
 }
 

@@ -77,10 +77,24 @@ pub fn install(ctx: &egui::Context) {
     }
     if let Some(bytes) = read_font(&dir, "seguisb.ttf").or_else(|| read_font(&dir, "segoeuib.ttf"))
     {
-        insert(&mut fonts, DISPLAY, bytes, 0, &[display.clone()], true);
+        insert(
+            &mut fonts,
+            DISPLAY,
+            bytes,
+            0,
+            std::slice::from_ref(&display),
+            true,
+        );
     }
     if let Some(bytes) = read_font(&dir, "msyh.ttc") {
-        insert(&mut fonts, CJK, bytes, 0, &[proportional.clone()], false);
+        insert(
+            &mut fonts,
+            CJK,
+            bytes,
+            0,
+            std::slice::from_ref(&proportional),
+            false,
+        );
     }
     if let Some(bytes) = read_font(&dir, "msyhbd.ttc") {
         let mut data = FontData::from_owned(bytes);
@@ -90,7 +104,14 @@ pub fn install(ctx: &egui::Context) {
     if let Some(bytes) =
         read_font(&dir, "CascadiaMono.ttf").or_else(|| read_font(&dir, "consola.ttf"))
     {
-        insert(&mut fonts, MONO, bytes, 0, &[mono], true);
+        insert(
+            &mut fonts,
+            MONO,
+            bytes,
+            0,
+            std::slice::from_ref(&mono),
+            true,
+        );
     }
 
     let fallback = fonts

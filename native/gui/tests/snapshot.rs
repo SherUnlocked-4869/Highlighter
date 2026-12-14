@@ -62,6 +62,12 @@ fn home_dark_renders() {
 }
 
 #[test]
+fn about_renders_in_both_themes() {
+    render_page(ThemeMode::Light, "about", "about-light");
+    render_page(ThemeMode::Dark, "about", "about-dark");
+}
+
+#[test]
 fn sidebar_footer_is_visible() {
     let mut harness = egui_kittest::Harness::builder()
         .with_size(egui::vec2(1120.0, 760.0))

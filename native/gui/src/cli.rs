@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::i18n::Language;
 use crate::theme::ThemeMode;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Options {
     pub data_root: Option<PathBuf>,
     pub demo: bool,
@@ -15,23 +15,8 @@ pub struct Options {
     pub lang: Option<Language>,
     pub width: Option<f32>,
     pub height: Option<f32>,
+    pub smoke: bool,
     pub help: bool,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            data_root: None,
-            demo: false,
-            readonly: false,
-            theme: None,
-            route: None,
-            lang: None,
-            width: None,
-            height: None,
-            help: false,
-        }
-    }
 }
 
 impl Options {
@@ -42,6 +27,7 @@ impl Options {
             match arg.as_str() {
                 "--help" | "-h" => options.help = true,
                 "--demo" => options.demo = true,
+                "--smoke" => options.smoke = true,
                 "--readonly" | "--read-only" => options.readonly = true,
                 "--data-root" => {
                     let value = args.next().ok_or("--data-root needs a path")?;
@@ -109,6 +95,7 @@ impl Options {
          Options:\n\
            --data-root <path>   Use a specific Highlighter data root\n\
            --demo               Use deterministic demo data (no user data)\n\
+           --smoke              Open a hidden window for ~60 frames, then exit\n\
            --readonly           Never write settings back (default for now)\n\
            --theme <mode>       light | dark | auto\n\
            --route <name>       Initial page (home, history, usage, ...)\n\

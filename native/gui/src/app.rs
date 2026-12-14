@@ -40,6 +40,7 @@ pub struct AppState {
     pub toast: Option<Toast>,
     pub initialized: bool,
     pub frame_count: u64,
+    pub hwnd: Option<isize>,
 }
 
 impl AppState {
@@ -63,6 +64,8 @@ impl AppState {
         let accent = parse_hex_color(&accent_hex).unwrap_or(Color32::from_rgb(0xc2, 0x41, 0x0c));
         let radius = workspace.settings.radius();
         let mode = Theme::resolve_mode(theme_mode, &cc.egui_ctx);
+        let hwnd = crate::windows::attach(cc);
+        crate::windows::set_dark_mode(hwnd, mode == crate::theme::Mode::Dark);
         let route = options
             .route
             .as_deref()
@@ -90,6 +93,7 @@ impl AppState {
             toast: None,
             initialized: true,
             frame_count: 0,
+            hwnd,
         }
     }
 
@@ -146,9 +150,17 @@ impl eframe::App for AppState {
         let mode = Theme::resolve_mode(self.theme_mode, ctx);
         if mode != self.theme.mode {
             self.theme = Theme::new(mode, self.theme.accent, self.radius);
+            crate::windows::set_dark_mode(self.hwnd, mode == crate::theme::Mode::Dark);
         }
         self.theme.apply(ctx);
         shell::render(ctx, self);
+
+        if self.options.smoke {
+            ctx.request_repaint();
+            if self.frame_count >= 60 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
 
         if let Some(toast) = &self.toast {
             if Instant::now() >= toast.until {
