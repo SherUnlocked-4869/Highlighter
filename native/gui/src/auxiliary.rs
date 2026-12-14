@@ -1916,12 +1916,52 @@ impl eframe::App for AuxApp {
                             }
                             PinAction::ZoomTo(value) => {
                                 if !pin_id.is_empty() {
+                                    // The wheel zoom also moves the pan (zoom around the
+                                    // pointer); the host mirrors both for the view export.
+                                    let pan = self.pin_state.pan();
                                     self.bridge.call(
                                         "pin.action",
                                         serde_json::json!({
                                             "pinId": pin_id,
                                             "action": "zoom",
-                                            "value": value
+                                            "value": value,
+                                            "panX": pan.x,
+                                            "panY": pan.y
+                                        }),
+                                    );
+                                }
+                            }
+                            PinAction::PanTo(pan) => {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({
+                                            "pinId": pin_id,
+                                            "action": "pan",
+                                            "x": pan.x,
+                                            "y": pan.y
+                                        }),
+                                    );
+                                }
+                            }
+                            PinAction::ExportView => {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({
+                                            "pinId": pin_id,
+                                            "action": "export-view"
+                                        }),
+                                    );
+                                }
+                            }
+                            PinAction::ExportPdf => {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({
+                                            "pinId": pin_id,
+                                            "action": "export-pdf"
                                         }),
                                     );
                                 }

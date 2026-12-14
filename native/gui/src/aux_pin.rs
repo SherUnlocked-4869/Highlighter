@@ -687,6 +687,12 @@ pub enum PinAction {
     SetAlwaysOnTop(bool),
     /// The user asked for the annotation surface.
     StartAnnotation,
+    /// The display pan changed; points relative to the viewport centre.
+    PanTo(Vec2),
+    /// The user asked to export the current view as an image.
+    ExportView,
+    /// The user asked to export the current view as a PDF.
+    ExportPdf,
 }
 
 /// Borrowed host services needed by [`render`].
@@ -939,6 +945,17 @@ fn canvas(
                 set_action(action, PinAction::Save);
                 ui.close();
             }
+            if ui
+                .button(pick(lang, "导出当前视图", "Export current view"))
+                .clicked()
+            {
+                set_action(action, PinAction::ExportView);
+                ui.close();
+            }
+            if ui.button(pick(lang, "导出 PDF", "Export PDF")).clicked() {
+                set_action(action, PinAction::ExportPdf);
+                ui.close();
+            }
             ui.separator();
             if ui.button(pick(lang, "旋转 90°", "Rotate 90°")).clicked() {
                 state.rotation = normalize_rotation(state.rotation + 90);
@@ -989,11 +1006,15 @@ fn canvas(
         });
     }
 
+    let mut pan_drag_stopped = false;
     if !state.click_through {
         // At fit scale the picture fills the window, so a drag moves the window
         // (the WebView pin's drag behaviour). Zoomed in, a drag pans the picture.
         let fit = state.fit_zoom(viewport.size());
         let window_drag = state.zoom <= fit + 0.001;
+        if response.drag_stopped() && !window_drag {
+            pan_drag_stopped = true;
+        }
         if response.drag_started() && window_drag {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
@@ -1034,6 +1055,11 @@ fn canvas(
         base_size
     };
     state.pan = clamp_pan(state.pan, rotated_size, viewport.size());
+    if pan_drag_stopped {
+        // The host mirrors the pan so "export the current view" composes the same
+        // picture. The wheel-zoom path carries the pan on its ZoomTo action.
+        set_action(action, PinAction::PanTo(state.pan));
+    }
     let center = viewport.center() + state.pan;
     let base_rect = Rect::from_center_size(center, base_size);
     let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));

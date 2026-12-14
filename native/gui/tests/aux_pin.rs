@@ -1097,3 +1097,75 @@ fn an_invalid_image_command_changes_nothing() {
         (PREVIEW_WIDTH, PREVIEW_HEIGHT)
     );
 }
+
+// ---------------------------------------------------------------------------
+// Current-view export: the host mirrors the pan and offers the export entries
+// ---------------------------------------------------------------------------
+
+#[test]
+fn dragging_while_zoomed_in_reports_the_pan_to_the_host_after_release() {
+    let mut harness = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    for _ in 0..6 {
+        click_label(&mut harness, "放大");
+    }
+    let centre = egui::pos2(WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(centre));
+    harness.step();
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: centre,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.step();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(centre + egui::vec2(16.0, 0.0)));
+    harness.step();
+    let pan = harness.state().pin.pan();
+    assert_ne!(pan, egui::Vec2::ZERO);
+    assert!(
+        !harness
+            .state()
+            .actions
+            .iter()
+            .any(|action| matches!(action, PinAction::PanTo(_))),
+        "the pan is reported only after the drag ends"
+    );
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: centre + egui::vec2(16.0, 0.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.step();
+    assert!(
+        harness.state().actions.iter().any(
+            |action| matches!(action, PinAction::PanTo(value) if (*value - pan).length() < 0.01)
+        ),
+        "releasing a panning drag reports the pan to the host"
+    );
+}
+
+#[test]
+fn context_menu_offers_the_view_export_commands() {
+    let mut view = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    view.get_by_label("贴图画面").click_secondary();
+    view.run();
+    assert!(view.get_all_by_label("导出当前视图").count() >= 1);
+    assert!(view.get_all_by_label("导出 PDF").count() >= 1);
+    view.get_by_label("导出当前视图").click();
+    view.run();
+    assert!(view.state().actions.contains(&PinAction::ExportView));
+
+    let mut pdf = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    pdf.get_by_label("贴图画面").click_secondary();
+    pdf.run();
+    pdf.get_by_label("导出 PDF").click();
+    pdf.run();
+    assert!(pdf.state().actions.contains(&PinAction::ExportPdf));
+}

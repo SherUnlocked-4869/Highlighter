@@ -31,6 +31,7 @@ const { resolveEditorLayout, scaleFactorFor } = require('../../../shared/editor-
 const { imageDataToBuffer } = require('../../services/image-buffer')
 const { readPngSize } = require('../../services/capture-geometry')
 const { createPinImageStore } = require('../../services/pin-image-store')
+const { composeNativePinView } = require('../../services/pin-native-view-export')
 const { createHash } = require('node:crypto')
 const { createTextAnnotationStore } = require('../../services/text-annotation-store')
 const { LIMIT: ANNOTATION_SCAN_LIMIT, sanitize: sanitizeAnnotationScans, place: placeAnnotationScan, merge: mergeAnnotationScans } = require('../../../shared/ocr-annotation-regions')
@@ -1117,6 +1118,60 @@ function createPinDomain(deps) {
     })
   }
 
+  // Native pin "export the current view": the WebView path asks its renderer for
+  // an offscreen composition (requestRenderedViewExport); the native pin has no
+  // renderer. Main composes the same view from the state the native host mirrors
+  // back - zoom, rotation and pan - plus the picture bytes and the window box.
+  // The return envelope matches requestRenderedViewExport so the preview/save
+  // path above stays shared by both hosts.
+  async function composeNativePinViewExport(win) {
+    if (!win?._nativePin || win.isDestroyed() || !win._pinData) return { ok: false, code: 'unavailable' }
+    // A live pin streams frames that never reach the pin image store; its
+    // composition belongs to the WebView renderer path, so a native live pin
+    // reports unavailable instead of exporting the initial still as the view.
+    if (live.get(win)) return { ok: false, code: 'unavailable' }
+    const imageId = win._pinData.imageId
+    const bounds = typeof win.getContentBounds === 'function' ? win.getContentBounds() : win.getBounds()
+    if (!bounds) return { ok: false, code: 'unavailable' }
+    const display = screen.getDisplayMatching(bounds)
+    const scaleFactor = Number(display?.scaleFactor) || Number(win._pinData.displayScaleFactor) || 1
+    let image
+    try {
+      ({ bytes: image } = await pinImages.read(imageId))
+    } catch {
+      return { ok: false, code: 'unavailable' }
+    }
+    if (win.isDestroyed() || win._pinData?.imageId !== imageId) return { ok: false, code: 'image-changed' }
+    const compose = typeof deps.composeNativePinView === 'function' ? deps.composeNativePinView : composeNativePinView
+    let composed
+    try {
+      composed = await compose({
+        image,
+        pixelWidth: win._pinData.pixelWidth,
+        pixelHeight: win._pinData.pixelHeight,
+        zoom: Number.isFinite(win._pinNativeZoom) ? win._pinNativeZoom : Number(win._pinData.zoom) || 1,
+        rotation: win._pinData.rotation,
+        pan: win._pinPan || { x: 0, y: 0 },
+        viewport: { width: bounds.width, height: bounds.height },
+        scaleFactor
+      })
+    } catch (error) {
+      log('Native pin view composition failed:', error.message)
+      return { ok: false, code: error?.code === 'too-large' ? 'too-large' : 'render-failed' }
+    }
+    if (!composed?.bytes) return { ok: false, code: 'render-failed' }
+    const size = readPngSize(composed.bytes)
+    if (!size || size.width !== composed.width || size.height !== composed.height) {
+      return { ok: false, code: 'invalid-png' }
+    }
+    if (size.width > MAX_VIEW_EXPORT_DIMENSION || size.height > MAX_VIEW_EXPORT_DIMENSION ||
+        size.width * size.height > MAX_VIEW_EXPORT_PIXELS ||
+        composed.bytes.length > MAX_VIEW_EXPORT_PNG_BYTES) {
+      return { ok: false, code: 'too-large' }
+    }
+    return { ok: true, bytes: composed.bytes, size, ocrOverlay: false }
+  }
+
   async function exportAnnotatedPin(win, action) {
     const session = live.get(win)
     if (session) {
@@ -1234,14 +1289,20 @@ function createPinDomain(deps) {
     // captured before the request so a rotation/zoom change during the preview cannot
     // make the dialog describe pixels that were never rendered.
     const rotation = normalizePinRotation(win._pinData.rotation)
-    const zoom = Number(win._pinData.zoom) || 1
+    // The native pin's zoom range is wider than the WebView clamp; its preview must
+    // name the zoom the native window actually shows (same value the composer uses).
+    const zoom = win._nativePin && Number.isFinite(win._pinNativeZoom)
+      ? win._pinNativeZoom
+      : Number(win._pinData.zoom) || 1
     try {
       // A hidden pin has nothing to compose; saying so beats writing an empty PNG.
       if (typeof win.isVisible === 'function' && !win.isVisible()) {
         reportViewExportFailure(t('pin.view-export.not-visible'))
         return { status: 'hidden', code: 'NOT_VISIBLE' }
       }
-      const rendered = await requestRenderedViewExport(win)
+      const rendered = win._nativePin
+        ? await composeNativePinViewExport(win)
+        : await requestRenderedViewExport(win)
       if (!rendered.ok) {
         // A compose aborted because the window/image went away is not a render failure:
         // return a retryable receipt without a modal dialog. Timeouts and renderer-side
@@ -1825,6 +1886,7 @@ function createPinDomain(deps) {
     const data = win._pinData
     nativePinCommand(win, { type: 'rotation', degrees: normalizePinRotation(data.rotation) })
     nativePinCommand(win, { type: 'zoom', value: data.zoom })
+    win._pinNativeZoom = data.zoom
     nativePinCommand(win, { type: 'opacity', value: data.opacity })
     nativePinCommand(win, { type: 'always-on-top', enabled: data.alwaysOnTop !== false })
     nativePinCommand(win, { type: 'click-through', enabled: data.clickThrough === true })
@@ -1939,6 +2001,18 @@ function createPinDomain(deps) {
       case 'save':
         void Promise.resolve(savePin(win)).catch((error) => log('Pin save failed:', error.message))
         return { ok: true }
+      case 'export-view':
+        void exportPinView(win).catch((error) => log('Pin view export failed:', error.message))
+        return { ok: true }
+      case 'export-pdf':
+        void exportPinToPdf(win).catch((error) => log('Pin PDF export failed:', error.message))
+        return { ok: true }
+      case 'pan': {
+        const x = Number(params.x)
+        const y = Number(params.y)
+        if (Number.isFinite(x) && Number.isFinite(y)) win._pinPan = { x, y }
+        return { ok: true }
+      }
       case 'click-through':
         setPinClickThrough(win, params.enabled === true)
         return { ok: true, clickThrough: win._pinData.clickThrough === true }
@@ -1947,13 +2021,27 @@ function createPinDomain(deps) {
         return { ok: true, opacity: win._pinData.opacity }
       case 'zoom': {
         const zoom = Number(params.value)
-        if (Number.isFinite(zoom)) win._pinData.zoom = clampPinZoom(zoom)
+        if (Number.isFinite(zoom)) {
+          win._pinData.zoom = clampPinZoom(zoom)
+          // The native host's zoom range (0.1..8) is wider than the WebView one
+          // (0.2..3): keep the raw value the screen actually shows for the export.
+          win._pinNativeZoom = zoom
+        }
+        // The wheel zooms around the pointer, so the native host ships the pan it
+        // applied on the same action; a keyboard/button zoom just re-sends it.
+        const panX = Number(params.panX)
+        const panY = Number(params.panY)
+        if (Number.isFinite(panX) && Number.isFinite(panY)) win._pinPan = { x: panX, y: panY }
         return { ok: true, zoom: win._pinData.zoom }
       }
       case 'rotate': {
         const target = normalizePinRotation(Number(params.value) || 0)
         const delta = (target - normalizePinRotation(win._pinData.rotation) + 360) % 360
-        if (delta) rotatePin(win, delta)
+        if (delta) {
+          rotatePin(win, delta)
+          // The native set_rotation resets its pan to zero.
+          win._pinPan = { x: 0, y: 0 }
+        }
         return { ok: true, rotation: win._pinData.rotation }
       }
       case 'always-on-top':
@@ -2400,7 +2488,10 @@ function createPinDomain(deps) {
     data.baseHeight = plan.aligned.height
     data.zoom = plan.sized.zoom
     data.rotation = plan.sized.rotation
-    if (win._nativePin) nativePinCommand(win, { type: 'zoom', value: data.zoom })
+    if (win._nativePin) {
+      nativePinCommand(win, { type: 'zoom', value: data.zoom })
+      win._pinNativeZoom = data.zoom
+    }
     sendToRenderer(win, 'pin:zoom-changed', Math.round(data.zoom * 100))
     return true
   }
@@ -3432,6 +3523,9 @@ function createPinDomain(deps) {
     win._pinViewExportSeq = 0
     win._pinViewExporting = false
     win._pinViewExportRequest = null
+    // The native pin keeps its own egui pan; the host mirrors it back through
+    // pin.action so "export the current view" composes the same picture on screen.
+    win._pinPan = { x: 0, y: 0 }
     // DEV-08: onion-skin state mirrored for the context-menu radio items, plus the
     // content-protection value THIS domain last set (Electron exposes no getter).
     win._onionMode = 'off'
@@ -3627,6 +3721,11 @@ function createPinDomain(deps) {
     win._pinRecognition?.abort()
     win._pinRecognition = null
     win._liveSourceReceipt = null
+    // aux_pin::replace_image resets its pan to zero when the picture size changes.
+    if (win._nativePin && win._pinData &&
+        (win._pinData.pixelWidth !== size.width || win._pinData.pixelHeight !== size.height)) {
+      win._pinPan = { x: 0, y: 0 }
+    }
     win._pinData = nextData
     pinImages.release(previousImageId)
     // U02 / DEV-01: the old snapshot belonged to the old image generation. Replacing the
@@ -3786,10 +3885,14 @@ function createPinDomain(deps) {
     // A rotated pin's window box is the rotated bounding box, so printing the box
     // keeps the on-screen orientation (the CSS transform is part of the render).
     const session = live.get(win)
-    const composed = session ? await requestRenderedViewExport(win) : null
+    // A native pin has no renderer to print: compose its current view in main
+    // (the same bytes "export current view" saves) and feed those to the PDF path.
+    const composed = win._nativePin
+      ? await composeNativePinViewExport(win)
+      : session ? await requestRenderedViewExport(win) : null
     if (composed && !composed.ok) return null
     const pdfBuffer = composed
-      ? await exportPdfBuffer(composed.bytes, options)
+      ? await (typeof deps.exportPdfBuffer === 'function' ? deps.exportPdfBuffer : exportPdfBuffer)(composed.bytes, options)
       : await pdfExport.exportWindowToPdf(win, options)
     const saveOptions = {
       parentWindow: win,
