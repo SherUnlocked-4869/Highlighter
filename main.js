@@ -544,7 +544,6 @@ const windowActions = createWindowActions({
   isAutomationEnabled: () => e2eContext.enabled
 })
 const positionAutomationWindow = windowActions.positionAutomationWindow
-
 const ocrController = createOcrIpcController({
   getSettings,
   getOcrService,
@@ -584,10 +583,8 @@ pinDomain = createPinDomain({
   // A07/D05 (14/18): a pin layout or retained-pin change rebuilds the tray snapshot.
   ipcMain: secureIpcMain, onPinLayoutChange: () => createTrayIcon(), onRecoverableChange: () => createTrayIcon()
 })
-
 // P0-2-T2: lazy cursor-shape provider (no helper process until a capture asks).
 cursorProvider = createCursorProvider({ app, spawn, log, rootDirectory: __dirname })
-
 captureDomain = createCaptureDomain({
   app,
   spawn,
@@ -627,7 +624,10 @@ captureDomain = createCaptureDomain({
   getCaptureDocumentService: () => captureDocumentService,
   // Feature A: the export-result registry is created inside initializeStore(), which runs after this
   // domain. A resolver keeps the construction order free without a mutable injected object.
-  getExportResultService: () => exportResultService
+  getExportResultService: () => exportResultService,
+  canOpenNativeCaptureToolbar: () => guiHost?.enabled?.() === true, closeNativeCaptureToolbar: () => guiHost?.closeWindow?.('capture-toolbar'),
+  openNativeCaptureToolbar: (payload, hooks) => guiHost?.enabled?.() === true &&
+    guiHost.openWindow('capture-toolbar', payload, { onExit: hooks?.onExit })?.ok === true
 })
 longCaptureDomain = createLongCaptureDomain({
   app,

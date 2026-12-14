@@ -7,7 +7,8 @@ use egui::Color32;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_capture_toolbar::{
-    render, CaptureTool, CaptureToolbarAction, CaptureToolbarCtx, CaptureToolbarState,
+    render, window_bounds, CaptureTool, CaptureToolbarAction, CaptureToolbarCtx,
+    CaptureToolbarState,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::theme::{Mode, Theme};
@@ -282,4 +283,36 @@ fn polled_state_is_adopted_unless_a_clicked_tool_is_still_pending() {
     assert_eq!(state, echo);
     assert_eq!(state.tool, CaptureTool::Pen);
     assert!(state.can_redo);
+}
+
+#[test]
+fn payload_window_bounds_position_the_strip_inside_the_capture() {
+    // The Electron domain sends its bottom-centre placement as windowBounds (screen DIP);
+    // the host reads it before building the viewport so the 1260x150 strip never opens
+    // centred behind the fullscreen capture window.
+    let bounds = window_bounds(&serde_json::json!({
+        "tool": "rect",
+        "canUndo": true,
+        "windowBounds": { "x": 650.0, "y": 1234.0, "width": 1260.0, "height": 150.0 }
+    }))
+    .expect("windowBounds must parse");
+    assert_eq!(bounds, [650.0, 1234.0, 1260.0, 150.0]);
+
+    // Width/height fall back to the fixed strip size when only x/y are carried.
+    assert_eq!(
+        window_bounds(&serde_json::json!({ "windowBounds": { "x": 0, "y": 0 } })),
+        Some([0.0, 0.0, 1260.0, 150.0])
+    );
+    // No payload placement -> the platform default (centred) stays untouched.
+    assert_eq!(
+        window_bounds(&serde_json::json!({ "tool": "select" })),
+        None
+    );
+    assert_eq!(window_bounds(&serde_json::json!({})), None);
+    // Garbage bounds are rejected instead of parking the strip off-screen.
+    assert_eq!(
+        window_bounds(&serde_json::json!({ "windowBounds": { "x": 1, "y": 2, "width": 4 } })),
+        None
+    );
+    assert_eq!(window_bounds(&serde_json::json!(null)), None);
 }

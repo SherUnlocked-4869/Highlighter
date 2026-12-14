@@ -49,6 +49,32 @@ const CAPTURE_TOOLBAR_DEFAULT_STATE = Object.freeze({
   tool: 'select', canUndo: false, canRedo: false, hasSelection: true
 })
 
+// Placement of the native capture toolbar window (Rust `--window capture-toolbar` is a
+// fixed 1260×150 strip). It floats bottom-centre of the display's work area - the capture
+// window covers the whole display, so the work area is what keeps the strip above the
+// taskbar - and the result is clamped into the capture bounds.
+const CAPTURE_TOOLBAR_WIDTH = 1260
+const CAPTURE_TOOLBAR_HEIGHT = 150
+const CAPTURE_TOOLBAR_GAP = 16
+
+function placeCaptureToolbar(captureBounds, workArea) {
+  const bounds = captureBounds || { x: 0, y: 0, width: CAPTURE_TOOLBAR_WIDTH, height: CAPTURE_TOOLBAR_HEIGHT }
+  const area = workArea && workArea.width > 0 && workArea.height > 0 ? workArea : bounds
+  const clamp = (value, low, high) => Math.min(Math.max(value, low), Math.max(low, high))
+  const x = clamp(Math.round(area.x + (area.width - CAPTURE_TOOLBAR_WIDTH) / 2), bounds.x, bounds.x + bounds.width - CAPTURE_TOOLBAR_WIDTH)
+  const y = clamp(Math.round(area.y + area.height - CAPTURE_TOOLBAR_HEIGHT - CAPTURE_TOOLBAR_GAP), bounds.y, bounds.y + bounds.height - CAPTURE_TOOLBAR_HEIGHT)
+  return { x, y, width: CAPTURE_TOOLBAR_WIDTH, height: CAPTURE_TOOLBAR_HEIGHT }
+}
+
+// Only the ordinary screenshot editor takes the native toolbar. A document editor (history
+// re-edit), a pin re-annotation session and the blank canvas keep the WebView strip: their
+// toolbar semantics (commit / re-annotate / ...) are not covered by the native shell.
+function nativeCaptureToolbarEligible(init) {
+  if (!init || typeof init !== 'object') return false
+  if (init.documentEditor || init.editPin || init.pinEditable || init.imageBounds) return false
+  return init.mode === 'region' || init.mode === 'fullscreen'
+}
+
 function normalizeCaptureToolbarState(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
   const tool = typeof payload.tool === 'string' ? payload.tool : ''
@@ -287,7 +313,12 @@ function createCaptureDomain(deps) {
     // function for the same reason as getCaptureDocumentService - the service is built inside
     // initializeStore(), while this domain is constructed earlier. When it is absent the producers
     // keep returning the legacy path/null shape (no result bar, nothing else changes).
-    getExportResultService = () => null
+    getExportResultService = () => null,
+    // Native capture toolbar (`--window capture-toolbar`): optional product entry injected by
+    // main.js from the guiHost. When absent/disabled/unavailable the WebView strip is untouched.
+    canOpenNativeCaptureToolbar = null,
+    openNativeCaptureToolbar = null,
+    closeNativeCaptureToolbar = null
   } = deps
 
   function exportResultService() {
@@ -683,6 +714,7 @@ function createCaptureDomain(deps) {
 
   const SmartSelectSession = createSmartSelectSessionClass({ spawn, log })
   let currentCaptureWindow = null
+  let nativeCaptureToolbarOwner = null
   let nativeShutterWindow = null
   let nativeDisplayListPromise = null
   let captureCreateSeq = 0
@@ -744,6 +776,10 @@ function createCaptureDomain(deps) {
     const action = typeof request.action === 'string' ? request.action : ''
     if (!CAPTURE_TOOLBAR_ACTIONS.includes(action)) return { ok: false, code: 'unknown-action' }
     const command = { action }
+    // Closing from the native toolbar is a capture-window close: the renderer's existing
+    // `close` command handler calls closeCaptureWindow(). Mark it so the toolbar's exit
+    // is not mistaken for a crash (see nativeCaptureToolbarExited).
+    if (action === 'close') win._nativeToolbarClosing = true
     if (action === 'select-tool') {
       const tool = typeof request.tool === 'string' ? request.tool : ''
       if (!CAPTURE_TOOLBAR_TOOLS.includes(tool)) return { ok: false, code: 'invalid-tool' }
@@ -758,6 +794,62 @@ function createCaptureDomain(deps) {
     }
     win.webContents.send('capture:toolbar-command', command)
     return { ok: true, action, ...(command.tool ? { tool: command.tool } : {}) }
+  }
+
+  // ---- Native capture toolbar product entry -----------------------------------------
+  // An ordinary screenshot editor opens the Rust `--window capture-toolbar` strip and the
+  // `capture:init.nativeToolbar` flag hides the in-page strip. Host disabled, an ineligible
+  // editor or a failed open leaves the flag false and the WebView strip untouched.
+  function openNativeToolbarForCapture(win) {
+    if (win._nativeCaptureToolbar === true) return true
+    if (typeof canOpenNativeCaptureToolbar !== 'function' || canOpenNativeCaptureToolbar() !== true) return false
+    if (typeof openNativeCaptureToolbar !== 'function') return false
+    if (!nativeCaptureToolbarEligible(win._captureInit)) return false
+    const payload = {
+      ...toolbarStateOf(win),
+      windowBounds: placeCaptureToolbar(win._captureInit.captureBounds, win._captureWorkArea)
+    }
+    let opened = false
+    try {
+      opened = openNativeCaptureToolbar(payload, { onExit: () => nativeCaptureToolbarExited(win) }) === true
+    } catch (error) {
+      log('Native capture toolbar open failed:', error?.message || String(error))
+      opened = false
+    }
+    if (!opened) return false
+    win._nativeCaptureToolbar = true
+    nativeCaptureToolbarOwner = win
+    win._captureInit.nativeToolbar = true
+    return true
+  }
+
+  // The native toolbar process exited. The Close button and the Escape key send
+  // `capture.toolbar-action {action:'close'}` first, so the renderer's existing close path
+  // owns the window. Any other exit (window manager, crash) restores the WebView strip
+  // instead of leaving the capture window without any toolbar.
+  function nativeCaptureToolbarExited(win) {
+    if (!win || win._nativeCaptureToolbar !== true) return
+    win._nativeCaptureToolbar = false
+    if (nativeCaptureToolbarOwner === win) nativeCaptureToolbarOwner = null
+    if (win.isDestroyed()) return
+    if (win._nativeToolbarClosing === true) return
+    if (win._captureInit) win._captureInit.nativeToolbar = false
+    if (win.webContents && win.webContents.isDestroyed?.() !== true) {
+      win.webContents.send('capture:native-toolbar', false)
+    }
+  }
+
+  function closeNativeToolbarFor(win) {
+    if (!win || win._nativeCaptureToolbar !== true) return false
+    win._nativeCaptureToolbar = false
+    if (nativeCaptureToolbarOwner !== win) return false
+    nativeCaptureToolbarOwner = null
+    try {
+      if (typeof closeNativeCaptureToolbar === 'function') closeNativeCaptureToolbar()
+    } catch (error) {
+      log('Native capture toolbar close failed:', error?.message || String(error))
+    }
+    return true
   }
 
   async function createSmartSelectSession() {
@@ -1327,6 +1419,7 @@ function createCaptureDomain(deps) {
         smartSelectSession?.dispose()
         captureWindow._smartSelectContext = null
         if (currentCaptureWindow === captureWindow) currentCaptureWindow = null
+        closeNativeToolbarFor(captureWindow)
         // A superseded capture's token no longer matches, so this shows the main
         // window only when the editor that hid it is the one closing.
         if (realScreenCapture) captureMainWindow?.restore(createSeq)
@@ -1388,10 +1481,16 @@ function createCaptureDomain(deps) {
       // screenshot.keepSerialAcrossCaptures 打开时下发"上一张用掉的最后一个序号 + 1"，
       // 由渲染层在动作完成时回报（reportCaptureSerial），因此这里不再自增。
       const serialNumber = settings?.screenshot?.keepSerialAcrossCaptures === true ? captureSerialSeq : 1
+      // Placement for the native capture toolbar window: bottom-centre of the display's work area.
+      captureWindow._captureWorkArea = display.workArea || null
       captureWindow._captureInit = {
         imageBuffer: capture.imageBuffer || Buffer.alloc(0),
         mode,
         autoAction: options.autoAction || '',
+        // True only when the native capture toolbar window is open for this capture: the
+        // renderer then hides its in-page strip (capture.css body.native-toolbar). False
+        // (host disabled, open failed, ineligible editor) keeps the WebView strip.
+        nativeToolbar: false,
         source: options.source || 'region',
         displayBounds: display.bounds,
         captureBounds,
@@ -1436,6 +1535,10 @@ function createCaptureDomain(deps) {
           : null,
         settings
       }
+      // Ordinary screenshot editor: open the Rust `--window capture-toolbar` strip after
+      // the init object exists (the flag rides capture:init) and hide the in-page strip.
+      // Host disabled or a failed open leaves nativeToolbar false (WebView fallback).
+      openNativeToolbarForCapture(captureWindow)
       sendCaptureInit(captureWindow)
       return captureWindow
     } catch (error) {
@@ -1858,6 +1961,10 @@ module.exports = {
   CAPTURE_TOOLBAR_TOOLS,
   CAPTURE_TOOLBAR_ACTIONS,
   normalizeCaptureToolbarState,
+  CAPTURE_TOOLBAR_WIDTH,
+  CAPTURE_TOOLBAR_HEIGHT,
+  placeCaptureToolbar,
+  nativeCaptureToolbarEligible,
   // B03 pure contracts (no Electron): the two-output plan behind one confirmation.
   PIN_COPY_OUTPUTS,
   planPinCopyAttempts,

@@ -160,6 +160,28 @@ impl CaptureToolbarState {
     }
 }
 
+/// Screen-DIP placement of the toolbar window, carried as `windowBounds` in the
+/// capture-toolbar payload (the Electron domain computes it inside the display work
+/// area). The host applies it with `ViewportBuilder::with_position` before showing the
+/// window; `None` keeps the platform default (centred).
+pub fn window_bounds(json: &serde_json::Value) -> Option<[f32; 4]> {
+    let bounds = json.get("windowBounds")?;
+    let x = bounds.get("x")?.as_f64()? as f32;
+    let y = bounds.get("y")?.as_f64()? as f32;
+    let width = bounds
+        .get("width")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(1260.0) as f32;
+    let height = bounds
+        .get("height")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(150.0) as f32;
+    if !x.is_finite() || !y.is_finite() || width < 80.0 || height < 60.0 {
+        return None;
+    }
+    Some([x, y, width, height])
+}
+
 /// What the host should forward to the capture domain.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum CaptureToolbarAction {

@@ -1411,7 +1411,7 @@ function syncSkipHistoryUi() {
   if (!skipHistoryToggle) return
   const available = !!selection && selection.w >= 2 && selection.h >= 2 &&
     !toolbar.classList.contains('hidden') && !activeOcrResult && !processingAction &&
-    !selecting && !dragging && !resizing
+    !selecting && !dragging && !resizing && !nativeToolbarActive()
   skipHistoryToggle.classList.toggle('available', available)
   if (!available) {
     if (skipHistoryHint) skipHistoryHint.classList.add('hidden')
@@ -2969,7 +2969,7 @@ function updateWatermarkPreview() {
 }
 
 function syncWatermarkPanel() {
-  const visible = currentTool === 'watermark' && !!selection && !toolbar.classList.contains('hidden')
+  const visible = currentTool === 'watermark' && !!selection && !toolbar.classList.contains('hidden') && !nativeToolbarActive()
   watermarkPanel.classList.toggle('hidden', !visible)
   if (!visible) return
   const barRect = toolbar.getBoundingClientRect()
@@ -2988,6 +2988,7 @@ function syncWatermarkPanel() {
 // Visibility rule: the magnifier tool is active, or a magnifier is selected (so editing one after
 // switching back to the select tool does not require re-picking the tool).
 function magnifierPanelVisible() {
+  if (nativeToolbarActive()) return false
   if (!selection || toolbar.classList.contains('hidden')) return false
   if (activeOcrResult || processingAction) return false
   if (selectState === 'auto' || selecting || dragging || resizing) return false
@@ -3107,6 +3108,7 @@ function syncRedactCopy() {
 // Hidden by every transient state that already owns the stage (OCR result, processing,
 // region gestures, auto selection) exactly like the watermark/magnifier panels.
 function redactPanelVisible() {
+  if (nativeToolbarActive()) return false
   if (!redactPanel || !selection) return false
   if (toolbar.classList.contains('hidden') || activeOcrResult || processingAction) return false
   if (selectState === 'auto' || selecting || dragging || resizing) return false
@@ -4319,7 +4321,7 @@ function syncOutputStyleUi() {
   if (!outputStylePanel) return
   const available = !!selection && selection.w >= 8 && selection.h >= 8 &&
     !activeOcrResult && !processingAction && !selecting && !dragging && !resizing &&
-    selectState !== 'auto' && !toolbar.classList.contains('hidden')
+    selectState !== 'auto' && !toolbar.classList.contains('hidden') && !nativeToolbarActive()
   if (!available) {
     outputStylePanel.close()
     return
@@ -5374,6 +5376,21 @@ function applyToolbarCommand(command) {
 }
 window.captureAPI.onToolbarCommand?.((command) => applyToolbarCommand(command))
 
+// ---------- native capture toolbar mode (Rust `--window capture-toolbar`) ----------
+// capture:init.nativeToolbar is true when the main process opened the native strip for
+// this window. The in-page strip and the option panels hanging off it have no native
+// counterpart, so a body class hides them (capture.css). A `capture:native-toolbar`
+// false event is the fallback: the native window exited and the WebView strip comes back.
+function nativeToolbarActive() {
+  return document.body.classList.contains('native-toolbar')
+}
+function applyNativeToolbarMode(enabled) {
+  document.body.classList.toggle('native-toolbar', enabled === true)
+  invalidateToolbarSize()
+  if (initData && image) render()
+}
+window.captureAPI.onNativeToolbarChange?.((enabled) => applyNativeToolbarMode(enabled === true))
+
 document.querySelectorAll('[data-tool]').forEach((button)=>button.addEventListener('click',()=>setTool(button.dataset.tool)))
 // N01: the smart-redaction panel's one-shot button and its scope toggle. Both are
 // floating-surface controls, so two listeners are the whole wiring; the button stays
@@ -5658,6 +5675,7 @@ window.captureAPI.onInit((data)=>{
   cancelRenderReady()
   shutterSoundPlayed = false
   clearOcrResult();setProcessingState(null);initData=data; renderReadySent=false; renderReadyPending=false; selectState=data.smartSelect&&data.mode==='region'?'auto':'manual'; pointerDownPoint=null; smartCandidates=[]; smartCandidateLevel=0; document.documentElement.style.setProperty('--primary',data.settings.mainColor||'#e5a44c')
+  applyNativeToolbarMode(data.nativeToolbar === true)
   resetAnnotationState()
   resetSerialNumber(data)
   applyWatermarkSettings(data.settings?.screenshot?.watermark)
@@ -5780,7 +5798,7 @@ function syncRegionUi() {
   if (!regionToggle) return
   const available = !!selection && selection.w >= 2 && selection.h >= 2 &&
     !activeOcrResult && !processingAction && !selecting && !dragging && !resizing &&
-    selectState !== 'auto' && !documentEditor
+    selectState !== 'auto' && !documentEditor && !nativeToolbarActive()
   regionToggle.classList.toggle('available', available)
   if (available) {
     const rect = toolbar.classList.contains('hidden') ? null : toolbar.getBoundingClientRect()

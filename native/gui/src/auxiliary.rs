@@ -110,6 +110,16 @@ pub fn run(options: Options) -> eframe::Result<()> {
     } else {
         None
     };
+    let capture_toolbar_bounds: Option<[f32; 4]> = if kind == "capture-toolbar" {
+        options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| aux_capture_toolbar::window_bounds(&value))
+    } else {
+        None
+    };
     let (size, min, title, app_id) = match kind.as_str() {
         "search" => (
             [840.0, 620.0],
@@ -227,6 +237,22 @@ pub fn run(options: Options) -> eframe::Result<()> {
             .with_window_level(egui::WindowLevel::AlwaysOnTop)
             .with_taskbar(false)
             .with_resizable(false);
+    }
+    if kind == "capture-toolbar" {
+        // Native capture toolbar parity: the fullscreen capture window is always-on-top
+        // (screen-saver level), so the strip needs the same level or it starts behind it.
+        // It is a fixed, non-resizable strip and stays off the taskbar; the Electron
+        // domain sends its bottom-centre windowBounds so it does not open centred behind
+        // the capture window either.
+        viewport = viewport
+            .with_window_level(egui::WindowLevel::AlwaysOnTop)
+            .with_taskbar(false)
+            .with_resizable(false);
+        if let Some([x, y, width, height]) = capture_toolbar_bounds {
+            viewport = viewport
+                .with_position([x, y])
+                .with_inner_size([width, height]);
+        }
     }
     if kind == "long-capture-overlay" {
         let display = long_overlay_payload.display_bounds;
@@ -488,9 +514,12 @@ impl AuxApp {
             .and_then(|text| ParagraphPayload::from_json_text(&text).ok())
             .unwrap_or_default();
         let paragraph_state = ParagraphState::default();
+        // The capture toolbar must not close on blur: clicking the capture canvas takes
+        // focus away from the strip constantly, and the strip is still the active toolbar.
+        let quit_on_blur = !options.demo && !pin_window && kind != "capture-toolbar";
         Self {
             kind,
-            quit_on_blur: !options.demo && !pin_window,
+            quit_on_blur,
             options,
             bridge,
             lang,
@@ -946,6 +975,18 @@ impl eframe::App for AuxApp {
             }
         }
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
+        if self.kind == "capture-toolbar" && self.was_focused && !focused {
+            // The capture editor is always-on-top too (Electron screen-saver level): clicking
+            // it can raise it above the toolbar inside the topmost band. Re-assert the level
+            // without focusing the toolbar. winit only calls SetWindowPos when the flag
+            // changes, so drop to Normal for one command and put it back.
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                egui::WindowLevel::Normal,
+            ));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
+                egui::WindowLevel::AlwaysOnTop,
+            ));
+        }
         if self.kind == "record-control" && self.bridge.online() {
             if let Some(id) = self.record_poll_pending {
                 if let Some(reply) = self.bridge.take(id) {
@@ -1236,6 +1277,18 @@ impl eframe::App for AuxApp {
                 self.long_controller_poll_pending = Some(id);
                 ctx.request_repaint_after(Duration::from_millis(200));
             }
+        }
+        if self.kind == "capture-toolbar"
+            && self.bridge.online()
+            && ctx.input(|input| input.key_pressed(egui::Key::Escape))
+        {
+            // Esc in the native strip closes the capture editor through the same
+            // capture.toolbar-action path as the Close button (in-page Esc semantics).
+            self.bridge.call(
+                "capture.toolbar-action",
+                serde_json::json!({ "action": "close" }),
+            );
+            close = true;
         }
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             close = true;

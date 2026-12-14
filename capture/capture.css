@@ -94,6 +94,22 @@ body.document-saving #stage { cursor: progress; }
 
 .hidden { display: none !important; }
 
+/* Native capture toolbar (body.native-toolbar): the Rust window owns the strip, and the
+   in-page strip plus the option panels hanging off it have no native counterpart, so
+   they must not be left as orphaned UI. capture.js sets the body class from
+   capture:init.nativeToolbar and clears it if the native window exits. */
+body.native-toolbar #toolbar,
+body.native-toolbar #watermarkPanel,
+body.native-toolbar #magnifierPanel,
+body.native-toolbar #redactPanel,
+body.native-toolbar #outputStylePanel,
+body.native-toolbar #regionPanel,
+body.native-toolbar #regionToggle,
+body.native-toolbar #skipHistoryToggle,
+body.native-toolbar #skipHistoryHint {
+  display: none !important;
+}
+
 /* ---------- floating tool strip ---------- */
 .toolbar {
   position: fixed;
