@@ -170,6 +170,24 @@ impl LongCaptureControllerState {
             trim_end: number("trimEnd"),
         }
     }
+
+    /// Adopt a snapshot polled from the main process. Returns whether anything
+    /// changed so the caller can skip a repaint when the host already agrees.
+    pub fn adopt(&mut self, next: LongCaptureControllerState) -> bool {
+        if *self == next {
+            return false;
+        }
+        *self = next;
+        true
+    }
+}
+
+/// Whether a polled snapshot may replace the local controller state this frame.
+/// `pointer_active` covers an in-progress DragValue drag, `keyboard_active` a
+/// focused text edit, and `grace` the short window after a local action whose
+/// command the main process has not necessarily processed yet.
+pub fn should_adopt_polled(pointer_active: bool, keyboard_active: bool, grace: bool) -> bool {
+    !pointer_active && !keyboard_active && !grace
 }
 
 /// What the host should forward to the long-capture domain.

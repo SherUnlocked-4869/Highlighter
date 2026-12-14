@@ -629,7 +629,6 @@ captureDomain = createCaptureDomain({
   // domain. A resolver keeps the construction order free without a mutable injected object.
   getExportResultService: () => exportResultService
 })
-
 longCaptureDomain = createLongCaptureDomain({
   app,
   desktopCapturer,
@@ -651,13 +650,15 @@ longCaptureDomain = createLongCaptureDomain({
   openNativeLongOverlay: (payload, hooks) => guiHost?.enabled?.() === true &&
     guiHost.openWindow('long-capture-overlay', payload, { onExit: hooks?.onExit })?.ok === true,
   closeNativeLongOverlay: () => guiHost?.closeWindow?.('long-capture-overlay'),
+  canOpenNativeLongController: () => guiHost?.enabled?.() === true && process.env.HIGHLIGHTER_NATIVE_LONG_CONTROLLER === '1',
+  openNativeLongController: (p, h) => guiHost?.enabled?.() === true && guiHost.openWindow('long-capture-controller', p, { onExit: h?.onExit })?.ok === true,
+  closeNativeLongController: () => guiHost?.closeWindow?.('long-capture-controller'),
   captureDomain,
   pinDomain, persistHistoryFile: (...args) => persistHistoryFile(...args),
   ensureDirectory, makeCaptureName,
   LONG_CAPTURE_PREFIX: captureNaming.LONG_CAPTURE_PREFIX,
   updateSettings: (patch) => settingsService.updateSettings(patch)
 })
-
 recordDomain = createRecordDomain({
   app,
   desktopCapturer,
@@ -705,7 +706,6 @@ recordDomain = createRecordDomain({
   closeNativeEditor: projectId => guiHost?.closeWindow?.('record-editor', projectId),
   utilityProcess // R5 §2.1: the event-track hook runs in its own utility process (like the selection hook)
 })
-
 recognitionDomain = createRecognitionDomain({
   path,
   rootDirectory: __dirname,

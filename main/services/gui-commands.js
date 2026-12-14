@@ -57,6 +57,33 @@ function integer(value, name, min, max, fallback) {
   return Math.min(max, Math.max(min, Math.trunc(number)))
 }
 
+function nonNegativeInteger(value, name) {
+  if (value === undefined || value === null || value === '' || typeof value === 'boolean') {
+    throw commandError('INVALID_ARGUMENT', `${name} must be a non-negative integer`)
+  }
+  const number = Number(value)
+  if (!Number.isFinite(number) || number < 0) throw commandError('INVALID_ARGUMENT', `${name} must be a non-negative integer`)
+  return Math.trunc(number)
+}
+
+const LONG_CAPTURE_CONTROLLER_ACTIONS = new Set([
+  'close', 'toggle', 'set-axis', 'adjust-selection', 'trim', 'pin', 'save', 'fast-save', 'copy'
+])
+
+function longCaptureControllerAction(params) {
+  const payload = optionalObject(params)
+  const action = text(payload.action, 'action', 40)
+  if (!LONG_CAPTURE_CONTROLLER_ACTIONS.has(action)) throw commandError('INVALID_ARGUMENT', 'unknown long-capture controller action')
+  if (action === 'set-axis') {
+    if (payload.axis !== 'vertical' && payload.axis !== 'horizontal') throw commandError('INVALID_ARGUMENT', 'axis must be vertical or horizontal')
+    return { action, axis: payload.axis }
+  }
+  if (action === 'trim') {
+    return { action, start: nonNegativeInteger(payload.start, 'start'), end: nonNegativeInteger(payload.end, 'end') }
+  }
+  return { action }
+}
+
 function statSignature(filePath) {
   try {
     const stat = fs.statSync(filePath)
@@ -966,6 +993,20 @@ function createGuiCommands({
         throw commandError('INVALID_ARGUMENT', `unknown capture toolbar tool: ${tool}`)
       }
       return domain.applyToolbarAction({ action, tool })
+    },
+
+    'long-capture.controller-state': () => {
+      const domain = typeof getLongCaptureDomain === 'function' ? getLongCaptureDomain() : null
+      if (!domain || typeof domain.controllerSnapshot !== 'function') return null
+      return domain.controllerSnapshot()
+    },
+
+    'long-capture.controller-action': (params) => {
+      const domain = typeof getLongCaptureDomain === 'function' ? getLongCaptureDomain() : null
+      if (!domain || typeof domain.controllerAction !== 'function') {
+        throw commandError('LONG_CAPTURE_UNAVAILABLE', 'long-capture controller is unavailable')
+      }
+      return domain.controllerAction(longCaptureControllerAction(params))
     },
 
     'record.editor-export': (params) => invokeRecord('editorExportFromBridge', optionalObject(params)),

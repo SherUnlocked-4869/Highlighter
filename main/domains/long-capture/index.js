@@ -28,6 +28,9 @@ function createLongCaptureDomain(deps) {
     openNativeLongOverlay = null,
     canOpenNativeLongOverlay = null,
     closeNativeLongOverlay = null,
+    canOpenNativeLongController = null,
+    openNativeLongController = null,
+    closeNativeLongController = null,
     captureDomain,
     pinDomain,
     persistHistoryFile,
@@ -104,6 +107,9 @@ function createLongCaptureDomain(deps) {
     if (state.nativeOverlay === true && typeof closeNativeLongOverlay === 'function') {
       try { closeNativeLongOverlay() } catch {}
     }
+    if (state.nativeController === true && typeof closeNativeLongController === 'function') {
+      try { closeNativeLongController() } catch {}
+    }
     if (state.overlayWindow && !state.overlayWindow.isDestroyed()) state.overlayWindow.close()
     if (state.controllerWindow && !state.controllerWindow.isDestroyed()) state.controllerWindow.close()
     state.session.cleanup()
@@ -147,6 +153,103 @@ function createLongCaptureDomain(deps) {
     return next
   }
 
+  const CONTROLLER_STATUSES = ['preparing', 'ready', 'capturing', 'paused']
+
+  // Snapshot polled every ~200ms by the native long-capture controller window.
+  // Width/height/strips/trim/axis come from the authoritative session; the renderer
+  // only contributes the live capture status and match confidence.
+  function controllerSnapshot() {
+    const state = currentLongCapture
+    if (!state) return null
+    const size = state.session.getSize() || {}
+    const strips = Math.max(0, Math.floor(Number(size.strips) || state.session.strips?.length || 0))
+    let status = 'preparing'
+    if (state.overlayActive === true) status = 'capturing'
+    else if (CONTROLLER_STATUSES.includes(state.controllerStatus)) status = state.controllerStatus
+    return {
+      status,
+      axis: state.session.axis === 'horizontal' ? 'horizontal' : 'vertical',
+      width: Math.max(0, Math.round(Number(size.width) || 0)),
+      height: Math.max(0, Math.round(Number(size.height) || 0)),
+      strips,
+      confidence: Math.max(0, Math.min(100, Math.round(Number(state.confidence) || 0))),
+      hasContent: strips > 0,
+      selectionEditing: state.selectionEditing === true,
+      trimStart: Math.max(0, Math.round(Number(size.trimStart) || 0)),
+      trimEnd: Math.max(0, Math.round(Number(size.trimEnd) || 0))
+    }
+  }
+
+  // Main -> WebView controller mirror updates. The capture engine is still the
+  // renderer page, so it has to learn about main-owned edits (axis/trim/selection).
+  function sendControllerCommand(command) {
+    const state = currentLongCapture
+    if (!state || !state.controllerWindow || state.controllerWindow.isDestroyed()) return false
+    try {
+      state.controllerWindow.webContents.send('long-capture:controller-command', command)
+      return true
+    } catch (error) {
+      log('Long capture controller command failed:', error?.message || error)
+      return false
+    }
+  }
+
+  // Native controller action dispatcher (`long-capture.controller-action`).
+  // Commands with main-owned state are applied here; the engine commands are
+  // forwarded to the WebView controller through `long-capture:controller-command`.
+  async function controllerAction(payload = {}) {
+    const state = currentLongCapture
+    if (!state) return { ok: false, code: 'no-active-capture' }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { ok: false, code: 'invalid-action' }
+    const action = typeof payload.action === 'string' ? payload.action : ''
+    if (state.finishing && action !== 'close') return { ok: false, code: 'busy' }
+    if (action === 'close') {
+      closeLongCapture()
+      return { ok: true }
+    }
+    if (action === 'toggle') {
+      if (sendControllerCommand({ action: 'toggle' }) !== true) return { ok: false, code: 'controller-unavailable' }
+      return { ok: true, action }
+    }
+    if (action === 'set-axis') {
+      if (payload.axis !== 'vertical' && payload.axis !== 'horizontal') return { ok: false, code: 'invalid-axis' }
+      if (state.session.strips.length > 0) return { ok: false, code: 'has-content' }
+      state.session.axis = payload.axis
+      try { updateSettings({ screenshot: { longCaptureDirection: payload.axis } }) } catch (error) { log('Long capture direction persist failed:', error?.message || error) }
+      sendControllerCommand({ action: 'set-axis', axis: payload.axis })
+      return { ok: true, action, axis: payload.axis }
+    }
+    if (action === 'adjust-selection') {
+      const enabled = state.selectionEditing !== true
+      const hasContent = state.session.strips.length > 0
+      // The WebView controller pauses a running capture before it lets the overlay
+      // be edited; mirror that for the native panel.
+      if (enabled && state.overlayActive === true) {
+        sendControllerCommand({ action: 'set-capturing', active: false })
+      }
+      if (!setLongOverlayEditing(state, enabled, state.session.axis, hasContent)) return { ok: false, code: 'overlay-unavailable' }
+      sendControllerCommand({ action: 'sync-selection', enabled })
+      return { ok: true, action, selectionEditing: enabled }
+    }
+    if (action === 'trim') {
+      if (!state.session.strips.length) return { ok: false, code: 'no-content' }
+      const start = Math.max(0, Math.round(Number(payload.start) || 0))
+      const end = Math.max(0, Math.round(Number(payload.end) || 0))
+      try {
+        const total = state.session.setTrim(start, end)
+        sendControllerCommand({ action: 'sync-total', total })
+        return { ok: true, action, total }
+      } catch (error) {
+        return { ok: false, code: 'invalid-trim', message: error?.message || String(error) }
+      }
+    }
+    if (action === 'pin' || action === 'save' || action === 'fast-save' || action === 'copy') {
+      const finishAction = action === 'fast-save' ? 'save' : action
+      return finishLongCapture(finishAction, action === 'fast-save')
+    }
+    return { ok: false, code: 'unknown-action' }
+  }
+
   function setLongOverlayEditing(state, enabled, axis, hasContent) {
     if (!state || state.overlayWindow.isDestroyed() || state.controllerWindow.isDestroyed()) return false
     state.selectionEditing = !!enabled
@@ -154,6 +257,7 @@ function createLongCaptureDomain(deps) {
     if (state.nativeOverlay === true) {
       // The native overlay polls the snapshot for editing/lockedAxis; only the
       // controller-order hand-off below still needs the WebView calls.
+      if (state.nativeController === true) return true
       if (state.selectionEditing) {
         setImmediate(() => {
           if (!state.controllerWindow.isDestroyed()) state.controllerWindow.moveTop()
@@ -173,9 +277,9 @@ function createLongCaptureDomain(deps) {
       state.overlayWindow.moveTop()
       state.overlayWindow.focus()
       setImmediate(() => {
-        if (!state.controllerWindow.isDestroyed()) state.controllerWindow.moveTop()
+        if (state.nativeController !== true && !state.controllerWindow.isDestroyed()) state.controllerWindow.moveTop()
       })
-    } else {
+    } else if (state.nativeController !== true) {
       state.controllerWindow.focus()
     }
     return true
@@ -250,7 +354,7 @@ function createLongCaptureDomain(deps) {
       scaleFactor: display.scaleFactor || 1,
       settings
     }
-    currentLongCapture = { session, overlayWindow, controllerWindow, init, closing: false, finishing: false, selectionEditing: false, overlayActive: false, overlayLockedAxis: '' }
+    currentLongCapture = { session, overlayWindow, controllerWindow, init, closing: false, finishing: false, selectionEditing: false, overlayActive: false, overlayLockedAxis: '', controllerStatus: 'preparing', confidence: 0 }
     overlayWindow._longCaptureRole = 'overlay'
     controllerWindow._longCaptureRole = 'controller'
     overlayWindow.setIgnoreMouseEvents(true, { forward: true })
@@ -286,8 +390,22 @@ function createLongCaptureDomain(deps) {
         else await overlayWindow.loadFile(overlayPagePath)
       }
       if (!nativeOverlay) overlayWindow.showInactive()
-      controllerWindow.show()
-      controllerWindow.focus()
+      let nativeController = false
+      if (typeof canOpenNativeLongController === 'function' && canOpenNativeLongController() === true &&
+        typeof openNativeLongController === 'function') {
+        try {
+          nativeController = openNativeLongController(
+            { displayBounds: init.displayBounds, selectionBounds: init.selectionBounds, scaleFactor: init.scaleFactor, windowBounds: controllerBounds },
+            { onExit: () => { if (currentLongCapture?.controllerWindow === controllerWindow) closeLongCapture() } }
+          ) === true
+        } catch (error) {
+          log('Native long-capture controller open failed:', error.message)
+          nativeController = false
+        }
+        if (nativeController) currentLongCapture.nativeController = true
+      }
+      if (nativeController) controllerWindow.hide()
+      else { controllerWindow.show(); controllerWindow.focus() }
       return true
     } catch (error) {
       closeLongCapture()
@@ -603,6 +721,17 @@ function createLongCaptureDomain(deps) {
         state.overlayActive = !!active
         if (state.nativeOverlay !== true) state.overlayWindow.webContents.send('long-overlay:active', !!active)
       },
+      // Renderer -> main state report (`long-capture:state`). The session stays the
+      // authority for geometry; only live capture status and match confidence come
+      // from the capture engine page.
+      longState: (event, snapshot = {}) => {
+        const state = currentLongCapture
+        if (!state || event.sender !== state.controllerWindow.webContents || state.finishing) return false
+        if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return false
+        if (CONTROLLER_STATUSES.includes(snapshot.status)) state.controllerStatus = snapshot.status
+        state.confidence = Math.max(0, Math.min(100, Math.round(Number(snapshot.confidence) || 0)))
+        return true
+      },
       longAddStrip: (event, { arrayBuffer, metadata } = {}) => {
         if (isMigrationInProgress?.()) throw new Error('数据目录正在迁移，请稍候')
         const state = currentLongCapture
@@ -672,7 +801,9 @@ function createLongCaptureDomain(deps) {
     shutdown,
     setLongOverlayEditing,
     overlaySnapshot,
-    applyOverlayBounds
+    applyOverlayBounds,
+    controllerSnapshot,
+    controllerAction
   }
 }
 

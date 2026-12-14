@@ -23,5 +23,11 @@ contextBridge.exposeInMainWorld('longCaptureAPI', {
   },
   finish: (action, fast) => ipcRenderer.invoke('long-capture:finish', { action, fast: !!fast }),
   setOverlayActive: (active) => ipcRenderer.send('long-capture:overlay-active', !!active),
+  reportState: (snapshot) => ipcRenderer.send('long-capture:state', snapshot),
+  onControllerCommand: (callback) => {
+    const handler = (_event, command) => callback(command)
+    ipcRenderer.on('long-capture:controller-command', handler)
+    return () => ipcRenderer.removeListener('long-capture:controller-command', handler)
+  },
   close: () => ipcRenderer.send('long-capture:close')
 })

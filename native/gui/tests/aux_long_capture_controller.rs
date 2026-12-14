@@ -8,8 +8,8 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_long_capture::ScreenRect;
 use highlighter_gui::aux_long_capture_controller::{
-    render, LongCaptureControllerAction, LongCaptureControllerCtx, LongCaptureControllerPayload,
-    LongCaptureControllerState, LongCaptureStatus, StitchAxis,
+    render, should_adopt_polled, LongCaptureControllerAction, LongCaptureControllerCtx,
+    LongCaptureControllerPayload, LongCaptureControllerState, LongCaptureStatus, StitchAxis,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::theme::{Mode, Theme};
@@ -265,5 +265,36 @@ fn payload_and_state_parse_the_long_capture_init_shape() {
     assert_eq!(
         LongCaptureStatus::parse("bogus"),
         LongCaptureStatus::Preparing
+    );
+}
+
+#[test]
+fn polled_snapshots_are_adopted_only_when_no_local_edit_is_in_flight() {
+    assert!(should_adopt_polled(false, false, false));
+    assert!(!should_adopt_polled(true, false, false), "pointer drag");
+    assert!(!should_adopt_polled(false, true, false), "text entry");
+    assert!(
+        !should_adopt_polled(false, false, true),
+        "local action grace"
+    );
+
+    let mut state = LongCaptureControllerState::default();
+    let next = LongCaptureControllerState::parse(&serde_json::json!({
+        "status": "capturing",
+        "axis": "horizontal",
+        "width": 800,
+        "height": 3200,
+        "strips": 5,
+        "confidence": 92,
+        "hasContent": true,
+        "selectionEditing": true,
+        "trimStart": 10,
+        "trimEnd": 20
+    }));
+    assert!(state.adopt(next.clone()));
+    assert_eq!(state, next);
+    assert!(
+        !state.adopt(next.clone()),
+        "an identical snapshot is a no-op"
     );
 }

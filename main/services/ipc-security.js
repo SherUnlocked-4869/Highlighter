@@ -185,6 +185,7 @@ const IPC_SURFACES = Object.freeze([
     listeners: [
       'long-capture:ready',
       'long-capture:overlay-active',
+      'long-capture:state',
       'long-capture:close'
     ]
   },

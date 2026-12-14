@@ -36,6 +36,7 @@ function registerCaptureIpc({ ipcMain, controller }) {
   ipcMain.on('long-capture:ready', controller.longReady)
   ipcMain.on('long-overlay:ready', controller.longOverlayReady)
   ipcMain.on('long-capture:overlay-active', controller.longOverlayActive)
+  ipcMain.on('long-capture:state', controller.longState)
   ipcMain.handle('long-capture:add-strip', controller.longAddStrip)
   ipcMain.handle('long-capture:set-trim', controller.longSetTrim)
   ipcMain.handle('long-capture:set-selection-editing', controller.longSetSelectionEditing)

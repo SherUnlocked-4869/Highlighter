@@ -34,6 +34,8 @@ let axis = 'vertical'
 let capturing = false
 let busy = false
 let selectionEditing = false
+let capturePhase = 'preparing'
+let lastReportedState = ''
 let timer = null
 let averageFrameCost = 0
 let requestId = 0
@@ -137,6 +139,32 @@ function updateControls() {
       if (key) button.title = t(key)
     }
   })
+  reportState()
+}
+
+// Renderer -> main state report (`long-capture:state`): the native controller
+// polls the session snapshot; only live capture status and match confidence
+// are known here. Main keeps the authoritative geometry.
+function reportState() {
+  const confidence = Number.isFinite(statusConfidence)
+    ? Math.round(Math.max(0, Math.min(1, statusConfidence)) * 100)
+    : 0
+  const snapshot = {
+    status: capturePhase,
+    axis,
+    width: Number(total.width) || 0,
+    height: Number(total.height) || 0,
+    strips: Number(total.strips) || 0,
+    confidence,
+    hasContent: total.strips > 0,
+    selectionEditing: selectionEditing === true,
+    trimStart: Number(total.trimStart) || 0,
+    trimEnd: Number(total.trimEnd) || 0
+  }
+  const serialized = JSON.stringify(snapshot)
+  if (serialized === lastReportedState) return
+  lastReportedState = serialized
+  window.longCaptureAPI.reportState?.(snapshot)
 }
 
 function updateTrimPreview() {
@@ -150,6 +178,40 @@ function updateTrimPreview() {
   preview.style.clipPath = axis === 'vertical'
     ? `inset(${start}% 0 ${end}% 0)`
     : `inset(0 ${end}% 0 ${start}%)`
+}
+
+// Direction switch shared by the in-page buttons and the native controller's
+// `set-axis` command. Only allowed before any strip exists.
+function setAxis(next) {
+  if (capturing || busy || total.strips) return false
+  if (next !== 'vertical' && next !== 'horizontal') return false
+  axis = next
+  directionButtons.forEach((button) => button.classList.toggle('active', button.dataset.axis === axis))
+  worker?.postMessage({ type: 'reset' })
+  updateControls()
+  return true
+}
+
+// Apply the main-owned total after a native trim (or any host-side `sync-total`).
+function syncTotalFromMain(next) {
+  if (!next || typeof next !== 'object') return
+  total = {
+    width: Math.max(0, Math.round(Number(next.width) || 0)),
+    height: Math.max(0, Math.round(Number(next.height) || 0)),
+    strips: Math.max(0, Math.round(Number(next.strips) || 0)),
+    trimStart: Math.max(0, Math.round(Number(next.trimStart) || 0)),
+    trimEnd: Math.max(0, Math.round(Number(next.trimEnd) || 0))
+  }
+  trimStartInput.value = String(total.trimStart || 0)
+  trimEndInput.value = String(total.trimEnd || 0)
+  sizeElement.textContent = `${total.width} × ${total.height}`
+  stripsElement.textContent = t('long-capture.status.strips', { count: total.strips })
+  const outputLength = axis === 'vertical' ? total.height : total.width
+  const max = Math.max(0, outputLength + (total.trimStart || 0) + (total.trimEnd || 0) - 1)
+  trimStartInput.max = String(max)
+  trimEndInput.max = String(max)
+  updateTrimPreview()
+  updateControls()
 }
 
 function workerFrame(rgba, width, height) {
@@ -418,6 +480,7 @@ async function captureFrame() {
 
 function setCapturing(active) {
   capturing = !!active
+  capturePhase = capturing ? 'capturing' : 'paused'
   clearTimeout(timer)
   timer = null
   window.longCaptureAPI.setOverlayActive(capturing)
@@ -527,20 +590,17 @@ async function initialize(data) {
     setStatusKey('long-capture.status.capture-failed', { detail: error.message })
     toggleButton.disabled = true
   }
+  capturePhase = toggleButton.disabled ? 'paused' : 'ready'
   updateControls()
 }
 
-directionButtons.forEach((button) => button.onclick = () => {
-  if (capturing || busy || total.strips) return
-  axis = button.dataset.axis
-  directionButtons.forEach((item) => item.classList.toggle('active', item === button))
-  worker?.postMessage({ type: 'reset' })
-})
-toggleButton.onclick = async () => {
+directionButtons.forEach((button) => button.onclick = () => { setAxis(button.dataset.axis) })
+async function toggleCapture() {
   if (!capturing && (busy || workerError || !stream)) return
   if (selectionEditing) await toggleSelectionEditing()
   setCapturing(!capturing)
 }
+toggleButton.onclick = toggleCapture
 adjustSelectionButton.onclick = toggleSelectionEditing
 trimStartInput.onchange = applyTrim
 trimEndInput.onchange = applyTrim
@@ -580,6 +640,18 @@ window.longCaptureAPI.onInterfaceLanguage((language) => {
   updateControls()
 })
 window.longCaptureAPI.onInit(initialize)
+window.longCaptureAPI.onControllerCommand?.((command) => {
+  if (!command || typeof command !== 'object') return
+  if (command.action === 'toggle') void toggleCapture()
+  else if (command.action === 'set-axis') setAxis(command.axis)
+  else if (command.action === 'set-capturing') setCapturing(command.active === true)
+  else if (command.action === 'sync-selection') {
+    selectionEditing = command.enabled === true
+    updateControls()
+  } else if (command.action === 'sync-total') {
+    syncTotalFromMain(command.total)
+  }
+})
 window.longCaptureAPI.onSelectionUpdated((bounds) => {
   if (!initData || !bounds) return
   initData.selectionBounds = bounds

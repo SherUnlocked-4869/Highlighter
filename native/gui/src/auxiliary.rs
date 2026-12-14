@@ -94,6 +94,22 @@ pub fn run(options: Options) -> eframe::Result<()> {
         LongCaptureOverlayPayload::default,
         LongCaptureOverlayPayload::parse,
     );
+    let long_controller_position: Option<(f32, f32)> = if kind == "long-capture-controller" {
+        options
+            .payload
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| {
+                let bounds = value.get("windowBounds")?;
+                Some((
+                    bounds.get("x")?.as_f64()? as f32,
+                    bounds.get("y")?.as_f64()? as f32,
+                ))
+            })
+    } else {
+        None
+    };
     let (size, min, title, app_id) = match kind.as_str() {
         "search" => (
             [840.0, 620.0],
@@ -200,6 +216,17 @@ pub fn run(options: Options) -> eframe::Result<()> {
         .with_transparent(kind == "pin" || kind == "long-capture-overlay");
     if let Some((x, y, _, _)) = pin_window_bounds {
         viewport = viewport.with_position([x as f32, y as f32]);
+    }
+    if let Some((x, y)) = long_controller_position {
+        viewport = viewport.with_position([x, y]);
+    }
+    if kind == "long-capture-controller" {
+        // Parity with the WebView controller it replaces: a floating panel, off the
+        // taskbar, pinned next to the selection (windowBounds from placeLongCaptureController).
+        viewport = viewport
+            .with_window_level(egui::WindowLevel::AlwaysOnTop)
+            .with_taskbar(false)
+            .with_resizable(false);
     }
     if kind == "long-capture-overlay" {
         let display = long_overlay_payload.display_bounds;
@@ -308,6 +335,8 @@ struct AuxApp {
     capture_toolbar_pending_tool: Option<(CaptureTool, Instant)>,
     long_controller_payload: LongCaptureControllerPayload,
     long_controller_state: LongCaptureControllerState,
+    long_controller_poll_pending: Option<u64>,
+    long_controller_local_until: Option<Instant>,
     action_payload: ActionPayload,
     action_state: ActionState,
     action_cursor: u64,
@@ -514,6 +543,8 @@ impl AuxApp {
             capture_toolbar_pending_tool: None,
             long_controller_payload,
             long_controller_state,
+            long_controller_poll_pending: None,
+            long_controller_local_until: None,
             action_payload,
             action_state,
             action_cursor,
@@ -652,6 +683,28 @@ impl AuxApp {
                 "altKey": alt
             }),
         );
+    }
+
+    /// Adopt a polled long-capture controller snapshot unless a local edit is in
+    /// flight: a pointer drag (DragValue), a focused text edit, or the short grace
+    /// window after a local action whose bridge call has not landed yet.
+    fn adopt_long_controller_state(
+        &mut self,
+        ctx: &egui::Context,
+        next: LongCaptureControllerState,
+    ) -> bool {
+        let grace = self
+            .long_controller_local_until
+            .is_some_and(|until| Instant::now() < until);
+        if !aux_long_capture_controller::should_adopt_polled(
+            ctx.is_using_pointer(),
+            ctx.wants_keyboard_input(),
+            grace,
+        ) {
+            return false;
+        }
+        self.long_controller_local_until = None;
+        self.long_controller_state.adopt(next)
     }
 }
 
@@ -1124,6 +1177,26 @@ impl eframe::App for AuxApp {
                     .call("long-capture.overlay-state", serde_json::json!({}));
                 self.long_overlay_poll_pending = Some(id);
                 ctx.request_repaint_after(Duration::from_millis(80));
+            }
+        }
+        if self.kind == "long-capture-controller" && self.bridge.online() {
+            if let Some(id) = self.long_controller_poll_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.long_controller_poll_pending = None;
+                    if let Reply::Ok(value) = reply {
+                        if value.is_object() {
+                            let next = LongCaptureControllerState::parse(&value);
+                            self.adopt_long_controller_state(ctx, next);
+                        }
+                    }
+                }
+                ctx.request_repaint_after(Duration::from_millis(200));
+            } else {
+                let id = self
+                    .bridge
+                    .call("long-capture.controller-state", serde_json::json!({}));
+                self.long_controller_poll_pending = Some(id);
+                ctx.request_repaint_after(Duration::from_millis(200));
             }
         }
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -1675,6 +1748,15 @@ impl eframe::App for AuxApp {
                                     close = true;
                                 }
                                 self.bridge.call("long-capture.controller-action", json);
+                                if matches!(
+                                    &action,
+                                    LongCaptureControllerAction::SetAxis(_)
+                                        | LongCaptureControllerAction::AdjustSelection
+                                        | LongCaptureControllerAction::TrimChanged { .. }
+                                ) {
+                                    self.long_controller_local_until =
+                                        Some(Instant::now() + Duration::from_millis(400));
+                                }
                             }
                         }
                     });
