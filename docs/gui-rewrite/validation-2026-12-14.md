@@ -15,7 +15,7 @@ Branch: `rust/gui-main-window` (base `58e6dd77`).
 | `HighlighterGui.exe --window clipboard --demo --smoke` | exit 0 |
 | `HighlighterGui.exe --window search --demo --smoke` | exit 0 |
 | `node --test test/gui-bridge.test.js test/gui-commands.test.js` | **11 passed** |
-| repo `npm test` (with the AGENTS.md spawn hook / TMP / E2E root) | **3865 passed / 0 failed** |
+| repo `npm test` (with the AGENTS.md spawn hook / TMP / E2E root) | **3868 passed / 0 failed** |
 | `npm run check` | ok (JS syntax 720 files, architecture, i18n, review evidence) |
 | `npx electron-builder --win dir --x64` | ok |
 | `npx electron-builder --win nsis portable --x64` | ok |
@@ -48,8 +48,8 @@ Size + mtime before/after, unchanged:
 
 | Artifact | Bytes |
 | --- | ---: |
-| `dist/Highlighter-Setup-5.2.1.exe` | 165,587,314 |
-| `dist/Highlighter-5.2.1-portable.exe` | 151,930,093 |
+| `dist/Highlighter-Setup-5.2.1.exe` | 165,589,147 |
+| `dist/Highlighter-5.2.1-portable.exe` | 151,937,082 |
 | `dist/win-unpacked/resources/native/gui/HighlighterGui.exe` | 10,010,112 |
 
 `app.asar` contains `main/services/gui-bridge.js`, `gui-commands.js` and

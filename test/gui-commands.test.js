@@ -262,3 +262,32 @@ test('image-split OCR boxes map back to source coordinates', async () => {
   assert.equal(result.boxes[0].y1, 30)
   fs.rmSync(root, { recursive: true, force: true })
 })
+
+test('native action bridge polls events and routes follow-ups', async () => {
+  const { createActionNativeSession } = require('../main/services/action-native-session')
+  const session = createActionNativeSession()
+  const streamId = session.newStreamId()
+  session.push(streamId, 'stream:data', { content: 'hello' })
+  const asked = []
+  const { commands: base } = create()
+  const { commands } = create({
+    overrides: {
+      selectionDomain: {
+        askNativeAction: (id, question) => {
+          asked.push([id, question])
+          return { ok: true }
+        },
+        stopNativeAction: () => true,
+        closeNativeAction: () => true
+      },
+      getNativeActionSession: () => session
+    }
+  })
+  const polled = await commands.invoke('action.poll', { streamId, since: 0 })
+  assert.equal(polled.events.length, 1)
+  assert.equal(polled.events[0].channel, 'stream:data')
+  const reply = await commands.invoke('action.ask', { streamId, question: 'why?' })
+  assert.deepEqual(reply, { ok: true })
+  assert.deepEqual(asked, [[streamId, 'why?']])
+  assert.equal((await base.invoke('action.poll', { streamId, since: 0 })).closed, true)
+})

@@ -752,6 +752,8 @@ selectionDomain = createSelectionDomain({
   isGameModeEnabled,
   shouldFilterApp,
   conversationsDirectory,
+  openNativeAction: (payload) => guiHost?.enabled?.() === true && guiHost.openWindow('action', payload).ok === true,
+  canOpenNativeAction: () => guiHost?.enabled?.() === true,
   log
 })
 

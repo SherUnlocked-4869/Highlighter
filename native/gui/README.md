@@ -87,7 +87,7 @@ npm run test:gui
 - 文档画廊（ignored）：`cargo test --manifest-path native/gui/Cargo.toml --test gallery -- --ignored`，同时写入 `docs/gui-rewrite/screenshots/`。
 - 启动冒烟：`native\gui\bin\HighlighterGui.exe --demo --smoke`；辅助窗：`--window clipboard --demo --smoke`、`--window search --demo --smoke`。
 - 发布包检查：`npm run verify:gui` 校验 `native/gui/bin` 与安装包副本的 SHA-256 一致、`app.asar` 含桥模块；`--require-signature` 在无证书时按预期失败。
-- 最近门禁（2026-12-14）：`cargo test` 全绿（43 lib + 183 集成，2 ignored）；`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 全绿；`node --test test/gui-bridge.test.js test/gui-commands.test.js` 13 passed；仓库 `npm test` 3865 passed、`npm run check` 通过。
+- 最近门禁（2026-12-14）：`cargo test` 全绿（43 lib + 183 集成，2 ignored）；`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 全绿；`node --test test/gui-bridge.test.js test/gui-commands.test.js` 14 passed；仓库 `npm test` 3868 passed、`npm run check` 通过。
 
 ## 目录
 

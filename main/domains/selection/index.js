@@ -31,6 +31,7 @@ const { ToolbarStreamSession } = require('../../services/toolbar-stream-session'
 const { buildNativeToolbarConfig } = require('../../services/selection-toolbar-config')
 const { resolveSelectionBackend } = require('../../services/selection-backend')
 const { createSelectionRustHost } = require('../../services/selection-rust-host')
+const { createActionNativeSession } = require('../../services/action-native-session')
 const { createNativeAiFetch } = require('../../services/selection-ai-transport')
 const { setNativeAiFetch } = require('../../services/ai')
 const { resolveSelectionAnchor } = require('./anchor')
@@ -143,8 +144,14 @@ function createSelectionDomain(deps) {
     setTimer,
     clearTimer,
     now,
-    log
+    log,
+    openNativeAction = null,
+    canOpenNativeAction = null
   } = deps
+
+  const nativeActionSession = createActionNativeSession()
+  const nativeActionWins = new Map()
+  const nativeActionConversations = new Map()
 
   const TOOLBAR_W = getToolbarWidth(getVisibleToolbarActionDefinitions(DEFAULT_SELECTION_TOOLBAR).map(resolveToolbarLabel))
 
@@ -358,6 +365,10 @@ function createSelectionDomain(deps) {
   }
 
   function queueActionMessage(win, channel, payload) {
+    if (win && win._nativeActionStreamId) {
+      nativeActionSession.push(win._nativeActionStreamId, channel, payload)
+      return
+    }
     windowManager.queueActionMessage(win, channel, payload)
   }
 
@@ -1027,6 +1038,11 @@ function createSelectionDomain(deps) {
       createMainWindow('models')
       return false
     }
+    if (nativeActionSession && typeof canOpenNativeAction === 'function' && canOpenNativeAction() &&
+        typeof openNativeAction === 'function') {
+      const opened = await openNativeToolbarAiAction(actionDefinition, text, toolbarConfig, aiRuntime)
+      if (opened) return true
+    }
     // A new round starts a new thread: a snapshot left by a reclaimed window must
     // never be offered afterwards as if it were this round's history.
     clearReclaimedConversations('new-round')
@@ -1056,6 +1072,121 @@ function createSelectionDomain(deps) {
     streamToWindow(win, actionDefinition, text, controller, conversation)
     win.show()
     win.focus()
+    return true
+  }
+
+  async function openNativeToolbarAiAction(actionDefinition, text, toolbarConfig, aiRuntime) {
+    const win = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      _nativeActionStreamId: '',
+      webContents: {
+        send: (channel, payload) => queueActionMessage(win, channel, payload)
+      }
+    }
+    const controller = createToolbarStreamController(win)
+    const streamId = controller.streamId
+    win._nativeActionStreamId = streamId
+    const conversation = new ActionConversation({
+      streamId,
+      action: actionDefinition,
+      text,
+      provider: aiRuntime,
+      translateLanguages: toolbarConfig.translateLanguages,
+      conversationConfig: toolbarConfig.conversation,
+      thinking: getToolbarActionThinking(toolbarConfig, getSettings().toolbarThinking, actionDefinition.id),
+      support: resolveFollowUpSupport(aiRuntime, { conversation: toolbarConfig.conversation })
+    })
+    nativeActionWins.set(streamId, win)
+    nativeActionConversations.set(streamId, conversation)
+    const payload = {
+      action: {
+        id: actionDefinition.id,
+        label: actionDefinition.label,
+        icon: actionDefinition.icon
+      },
+      text,
+      streamId,
+      appearance: getActionAppearance(),
+      followUp: conversation.followUpConfig(),
+      history: [],
+      error: null
+    }
+    let opened = false
+    try {
+      opened = openNativeAction(payload) === true
+    } catch (error) {
+      log('Native action window failed:', error?.message || String(error))
+      opened = false
+    }
+    if (!opened) {
+      cancelToolbarStream(controller, 'native-window-failed')
+      nativeActionWins.delete(streamId)
+      nativeActionConversations.delete(streamId)
+      return false
+    }
+    queueActionMessage(win, 'action:start', {
+      type: actionDefinition.id,
+      label: actionDefinition.label,
+      icon: actionDefinition.icon,
+      text,
+      streamId,
+      appearance: payload.appearance,
+      followUp: payload.followUp
+    })
+    void streamToWindow(win, actionDefinition, text, controller, conversation)
+    return true
+  }
+
+  function nativeActionTarget(streamId) {
+    const id = String(streamId || '')
+    const win = nativeActionWins.get(id)
+    const conversation = nativeActionConversations.get(id)
+    if (!win || !conversation) return null
+    return { win, conversation }
+  }
+
+  function askNativeAction(streamId, question, options = {}) {
+    const target = nativeActionTarget(streamId)
+    if (!target) return { ok: false, code: 'unknown-stream' }
+    const turn = target.conversation.beginTurn(question, {
+      replaceLast: options?.replaceLast === true
+    })
+    if (!turn.ok) return { ok: false, code: turn.reason || 'turn-rejected' }
+    queueActionMessage(target.win, 'chat:turn', turn.turnPayload)
+    const controller = createToolbarStreamController(target.win, target.conversation.streamId)
+    void streamConversationTurn({
+      conversation: target.conversation,
+      win: target.win,
+      controller,
+      queueMessage: (channel, data) => queueActionMessage(target.win, channel, data),
+      onRoundCommitted: saveConversation
+    }).catch((error) => {
+      if (!controller.cancelled) {
+        queueActionMessage(target.win, 'stream:error', {
+          error: error.message || '请求失败'
+        })
+      }
+    })
+    return { ok: true, streamId: target.conversation.streamId }
+  }
+
+  function stopNativeAction(streamId) {
+    const target = nativeActionTarget(streamId)
+    if (!target) return false
+    const controller = liveStreamController(target.win)
+    return controller ? cancelToolbarStream(controller, 'user-cancelled') : false
+  }
+
+  function closeNativeAction(streamId) {
+    const target = nativeActionTarget(streamId)
+    if (target) {
+      const controller = liveStreamController(target.win)
+      if (controller) cancelToolbarStream(controller, 'window-closed')
+    }
+    nativeActionWins.delete(String(streamId || ''))
+    nativeActionConversations.delete(String(streamId || ''))
+    nativeActionSession.close(streamId)
     return true
   }
 
@@ -1167,6 +1298,10 @@ function createSelectionDomain(deps) {
     cancelStreamForWindow,
     applyGameMode,
     openToolbarAiAction,
+    askNativeAction,
+    stopNativeAction,
+    closeNativeAction,
+    getNativeActionSession: () => nativeActionSession,
     createIpcController
   }
 }

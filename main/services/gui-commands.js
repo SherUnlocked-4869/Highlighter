@@ -93,6 +93,8 @@ function createGuiCommands({
   shell,
   dialog = null,
   documentService = null,
+  selectionDomain = null,
+  getNativeActionSession = null,
   log = () => {},
   getGuiHost = () => null
 } = {}) {
@@ -666,6 +668,38 @@ function createGuiCommands({
       ok: true,
       clickThrough: params.clickThrough === true
     }),
+
+    'action.poll': (params) => {
+      const session = typeof getNativeActionSession === 'function' ? getNativeActionSession() : null
+      if (!session) return { events: [], cursor: 0, closed: true }
+      return session.poll(params.streamId, params.since)
+    },
+
+    'action.ask': (params) => {
+      if (!selectionDomain || typeof selectionDomain.askNativeAction !== 'function') {
+        throw commandError('ACTION_UNAVAILABLE', 'selection actions are unavailable')
+      }
+      return selectionDomain.askNativeAction(
+        text(params.streamId, 'streamId', 96),
+        text(params.question, 'question', 4000),
+        { replaceLast: params.replaceLast === true }
+      )
+    },
+
+    'action.stop': (params) => {
+      if (!selectionDomain || typeof selectionDomain.stopNativeAction !== 'function') {
+        throw commandError('ACTION_UNAVAILABLE', 'selection actions are unavailable')
+      }
+      return { ok: selectionDomain.stopNativeAction(text(params.streamId, 'streamId', 96)) }
+    },
+
+    'action.close': (params) => {
+      if (!selectionDomain || typeof selectionDomain.closeNativeAction !== 'function') {
+        throw commandError('ACTION_UNAVAILABLE', 'selection actions are unavailable')
+      }
+      selectionDomain.closeNativeAction(text(params.streamId, 'streamId', 96))
+      return { ok: true }
+    },
 
     'image-split.choose-file': async () => {
       const activeDialog = resolveDialog()

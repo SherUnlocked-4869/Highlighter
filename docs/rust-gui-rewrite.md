@@ -154,7 +154,7 @@ clipboard/clipboard.sqlite3 -> Vec<ClipboardEntry> + ClipboardStats
 以下窗口尚未迁移，原生入口启用时仍由 Electron 创建（不影响主窗与已迁移面板）：
 
 - 段落审阅；
-- 划词 action/结果窗：`--window action` 的原生渲染模块已实现并通过 kittest，但 SelectionWindowManager 仍用 WebView 管理流式回合、置顶与持久化，产品入口尚未切换；
+- 划词 action/结果窗：工具栏 AI 动作已切到原生 `--window action`，通过 `action.poll` 回放流式事件、`action.ask/stop` 跟进；置顶、打开设置与重试按钮尚未接宿主，SelectionWindowManager 仍负责回收/托盘；
 - 录屏工作台控制条、录制编辑器；
 - 贴图窗口：`--window pin` 的原生渲染模块已实现并通过 kittest，但 Pin 域仍由 WebView 管理窗口生命周期、标注与托盘状态，产品入口尚未切换；
 - 长截图覆盖层；
@@ -192,10 +192,10 @@ native\gui\bin\HighlighterGui.exe --window search --demo --smoke    exit 0
 node --test gui-*  11 passed
 npm run verify:gui ok（bin 与 packaged 哈希一致；--require-signature 在无证书时按预期失败）
 electron-builder --win dir / nsis portable --x64  ok
-  dist/Highlighter-Setup-5.2.1.exe      165,587,314 bytes
-  dist/Highlighter-5.2.1-portable.exe   151,930,093 bytes
+  dist/Highlighter-Setup-5.2.1.exe      165,589,147 bytes
+  dist/Highlighter-5.2.1-portable.exe   151,937,082 bytes
   resources/native/gui/HighlighterGui.exe 10,010,112 bytes；packaged --demo --smoke exit 0
-仓库 npm test      3865 passed / 0 failed
+仓库 npm test      3868 passed / 0 failed
 npm run check      ok
 真实数据 --smoke   exit 0；config/history/usage/clipboard size+mtime 不变
 ```

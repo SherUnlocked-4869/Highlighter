@@ -472,6 +472,8 @@ function registerAllIpc({
     nativeImage,
     dialog,
     documentService: documentRecognitionService,
+    selectionDomain,
+    getNativeActionSession: () => selectionDomain?.getNativeActionSession?.() || null,
     log,
     getGuiHost: () => guiHost
   })

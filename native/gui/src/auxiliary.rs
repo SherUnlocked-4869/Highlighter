@@ -13,7 +13,7 @@ use egui::{
     Ui, Vec2,
 };
 
-use crate::aux_action::{self, ActionCtx, ActionIntent, ActionPayload, ActionState};
+use crate::aux_action::{self, ActionCtx, ActionEvent, ActionIntent, ActionPayload, ActionState};
 use crate::aux_document::{self, DocumentAction, DocumentCtx, DocumentPayload, DocumentState};
 use crate::aux_image_split::{
     self, ImageSplitAction, ImageSplitCtx, ImageSplitPayload, ImageSplitState, OcrBox,
@@ -170,6 +170,8 @@ struct AuxApp {
     pin_file_path: String,
     action_payload: ActionPayload,
     action_state: ActionState,
+    action_cursor: u64,
+    action_poll_pending: Option<u64>,
     quit_on_blur: bool,
     was_focused: bool,
 }
@@ -257,6 +259,8 @@ impl AuxApp {
             .unwrap_or_default();
         let mut action_state = ActionState::default();
         action_state.load(&action_payload);
+        let action_cursor = 0;
+        let action_poll_pending = None;
         Self {
             kind,
             quit_on_blur: !options.demo && !pin_window,
@@ -286,6 +290,8 @@ impl AuxApp {
             pin_file_path,
             action_payload,
             action_state,
+            action_cursor,
+            action_poll_pending,
             was_focused: false,
         }
     }
@@ -400,6 +406,79 @@ impl eframe::App for AuxApp {
                 }),
             );
             self.image_split_ocr_pending = Some(id);
+        }
+        if self.kind == "action" && !self.action_payload.stream_id.is_empty() {
+            if let Some(id) = self.action_poll_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.action_poll_pending = None;
+                    if let Reply::Ok(value) = reply {
+                        if value.get("closed").and_then(serde_json::Value::as_bool) == Some(true) {
+                            self.action_payload.stream_id.clear();
+                        } else {
+                            self.action_cursor = value
+                                .get("cursor")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or(self.action_cursor);
+                            if let Some(events) =
+                                value.get("events").and_then(serde_json::Value::as_array)
+                            {
+                                for event in events {
+                                    let channel = event
+                                        .get("channel")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or_default();
+                                    let payload = event
+                                        .get("payload")
+                                        .cloned()
+                                        .unwrap_or(serde_json::Value::Null);
+                                    let action_event = match channel {
+                                        "stream:data" => Some(ActionEvent::Delta {
+                                            text: payload
+                                                .get("content")
+                                                .and_then(serde_json::Value::as_str)
+                                                .unwrap_or_default()
+                                                .to_owned(),
+                                        }),
+                                        "stream:reasoning" => Some(ActionEvent::Reasoning {
+                                            text: payload
+                                                .get("content")
+                                                .and_then(serde_json::Value::as_str)
+                                                .unwrap_or_default()
+                                                .to_owned(),
+                                        }),
+                                        "stream:done" => Some(ActionEvent::Done),
+                                        "stream:error" => Some(ActionEvent::Error(
+                                            payload
+                                                .get("error")
+                                                .and_then(serde_json::Value::as_str)
+                                                .unwrap_or("request failed")
+                                                .to_owned(),
+                                        )),
+                                        "action:start" => Some(ActionEvent::Start {
+                                            payload: ActionPayload::parse(&payload),
+                                        }),
+                                        _ => None,
+                                    };
+                                    if let Some(action_event) = action_event {
+                                        aux_action::apply(&mut self.action_state, &action_event);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                ctx.request_repaint_after(Duration::from_millis(80));
+            } else {
+                let id = self.bridge.call(
+                    "action.poll",
+                    serde_json::json!({
+                        "streamId": self.action_payload.stream_id,
+                        "since": self.action_cursor
+                    }),
+                );
+                self.action_poll_pending = Some(id);
+                ctx.request_repaint_after(Duration::from_millis(80));
+            }
         }
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
         let mut close = false;
@@ -699,10 +778,36 @@ impl eframe::App for AuxApp {
                             images: &mut self.images,
                         };
                         match aux_action::render(ui, &payload, &mut self.action_state, &mut actx) {
-                            ActionIntent::Close => close = true,
+                            ActionIntent::Close => {
+                                self.bridge.call(
+                                    "action.close",
+                                    serde_json::json!({
+                                        "streamId": self.action_payload.stream_id
+                                    }),
+                                );
+                                close = true;
+                            }
                             ActionIntent::CopyAll => {
                                 ui.ctx().copy_text(
                                     self.action_state.conversation_text(&payload, self.lang),
+                                );
+                            }
+                            ActionIntent::Ask(question) => {
+                                self.bridge.call(
+                                    "action.ask",
+                                    serde_json::json!({
+                                        "streamId": self.action_payload.stream_id,
+                                        "question": question
+                                    }),
+                                );
+                                self.action_state.composer.clear();
+                            }
+                            ActionIntent::Stop => {
+                                self.bridge.call(
+                                    "action.stop",
+                                    serde_json::json!({
+                                        "streamId": self.action_payload.stream_id
+                                    }),
                                 );
                             }
                             _ => {}
