@@ -18,6 +18,7 @@ const { normalizeQuality, normalizeCountdown } = require('../../../shared/record
 // N03: audio-track presence decides whether a pause analysis is even attempted (a silent
 // recording has nothing to detect; the editor must be told why instead of offering a no-op).
 const { projectHasAudio } = require('../../../shared/recording-project-schema')
+const recordingDemo = require('../../../shared/recording-demo')
 const { readPngSize } = require('../../services/capture-geometry')
 const { createRecordingSalvage, salvageAssetName } = require('../../services/recording-salvage')
 
@@ -586,11 +587,32 @@ function runSilenceDetect({
   })
 }
 
-// A project's stored draft edit is only representable by the native editor while it is the
-// untouched default or one contiguous keep range (the native trim can represent that single
-// range). The native editor has no multi-range timeline, zoom, presentation style, audio gain
-// or GIF options yet, so those projects stay on the WebView editor even when the native
-// record editor is enabled - opening it must never hide stored edits.
+// Canonical project.edit.zoomSegments (the shared/recording-demo.js normaliser output).
+// Returns the normalised list, or null when the input is not already canonical: an entry
+// that would be dropped, clamped, reordered or de-duplicated means the native window
+// would show a different plan than the WebView/schema, so the edit stays on the WebView.
+function nativeZoomSegments(value) {
+  if (!Array.isArray(value) || value.length > 8) return null
+  const normalized = recordingDemo.normalizeZoomSegments(value)
+  if (normalized.length !== value.length) return null
+  for (let index = 0; index < normalized.length; index += 1) {
+    const got = value[index]
+    const want = normalized[index]
+    if (!got || typeof got !== 'object' || Array.isArray(got)) return null
+    if (got.id !== want.id) return null
+    if (got.startMs !== want.startMs || got.endMs !== want.endMs) return null
+    if (got.scale !== want.scale) return null
+    if (got.focusX !== want.focusX || got.focusY !== want.focusY) return null
+    if (got.easing !== want.easing) return null
+  }
+  return normalized
+}
+
+// A project's stored draft edit is only representable by the native editor while the
+// native timeline can show every part of it: keep ranges, zoom segments (source-time
+// camera plan), format and the default demo style. Presentation style, audio gain and
+// GIF options are still WebView-only, so those projects stay on the WebView editor even
+// when the native record editor is enabled - opening it must never hide stored edits.
 function nativeEditorEditCompatible(edit) {
   if (!edit || typeof edit !== 'object') return true
   // Multi-range cuts are representable now that the native timeline renders every kept
@@ -610,7 +632,12 @@ function nativeEditorEditCompatible(edit) {
       previousEnd = end
     }
   }
-  if (Array.isArray(edit.zoomSegments) && edit.zoomSegments.length > 0) return false
+  // Zoom segments are rendered on the native timeline, persisted through the draft and
+  // forwarded as request.demo.zooms on export. Accept only the canonical shape so the
+  // native normaliser (aux_record_editor.rs parse_zoom_segments) cannot change the plan.
+  if (edit.zoomSegments !== undefined && edit.zoomSegments !== null) {
+    if (nativeZoomSegments(edit.zoomSegments) === null) return false
+  }
   if (Array.isArray(edit.audioGainSegments) && edit.audioGainSegments.length > 0) return false
   if (typeof edit.format === 'string' && edit.format !== 'mp4') return false
   const gif = edit.gif && typeof edit.gif === 'object' ? edit.gif : null
@@ -3433,6 +3460,19 @@ function createRecordDomain(deps) {
         fps: videoFps
       }
     }
+    // Source-time zoom segments from the native timeline. The shared demo normaliser
+    // maps them through the kept segments to output time (exactly the WebView path).
+    if (payload.zoomSegments !== undefined && payload.zoomSegments !== null) {
+      const zooms = nativeZoomSegments(payload.zoomSegments)
+      if (!zooms) return { status: 'failed', code: 'invalid-zoom' }
+      if (format !== 'gif' && zooms.length > 0) {
+        request.demo = {
+          style: recordingDemo.normalizeDemoStyle(project.edit?.style),
+          zooms,
+          clicks: []
+        }
+      }
+    }
     const ownerId = 'bridge:native-editor'
     const submitted = await exportService.submit({
       sessionId: attached.session.id,
@@ -3549,9 +3589,19 @@ function createRecordDomain(deps) {
       // assigns `keep-1` to an untouched project.
       ranges = [{ id: text(firstRange?.id).slice(0, 64) || 'keep-1', startMs, endMs }]
     }
-    // Spread the current edit first: the native editor only owns the trim ranges, so fields it
-    // has no UI for (style, zoomSegments, format, gif) must survive the draft write unchanged.
-    const edit = sanitizeDraftEdit({ ...currentEdit, keepRanges: ranges })
+    // Native zoom segments are optional for callers from older builds: only a payload that
+    // carries the key replaces the stored camera plan. Validate before the CAS write so a
+    // malformed list never silently persists a different plan.
+    let zoomSegments = null
+    if (payload.zoomSegments !== undefined) {
+      zoomSegments = nativeZoomSegments(payload.zoomSegments)
+      if (!zoomSegments) return { ok: false, code: 'invalid-zoom' }
+    }
+    // Spread the current edit first: fields the native editor has no UI for (style,
+    // format, gif, audioGainSegments) must survive the draft write unchanged.
+    const nextEdit = { ...currentEdit, keepRanges: ranges }
+    if (zoomSegments) nextEdit.zoomSegments = zoomSegments
+    const edit = sanitizeDraftEdit(nextEdit)
     const result = await service.updateDraft(id, {
       expectedRevision: Number(payload.expectedRevision),
       edit

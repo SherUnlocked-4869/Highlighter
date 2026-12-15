@@ -199,7 +199,17 @@ test('nativeEditorEditCompatible accepts single and multi keep ranges but reject
     true,
     'multi-range cuts are representable by the native timeline now'
   )
-  assert.equal(nativeEditorEditCompatible({ ...base, keepRanges: [range], zoomSegments: [{ startMs: 0, endMs: 600, scale: 2 }] }), false)
+  const zoom = { id: 'zoom-1', startMs: 0, endMs: 1200, scale: 2, focusX: 0.5, focusY: 0.5, easing: 'ease-in-out' }
+  assert.equal(
+    nativeEditorEditCompatible({ ...base, keepRanges: [range], zoomSegments: [zoom] }),
+    true,
+    'canonical zoom segments are representable by the native timeline now'
+  )
+  assert.equal(
+    nativeEditorEditCompatible({ ...base, keepRanges: [range], zoomSegments: [{ startMs: 0, endMs: 600, scale: 2 }] }),
+    false,
+    'non-canonical zoom segments stay on the WebView editor'
+  )
   assert.equal(nativeEditorEditCompatible({ ...base, keepRanges: [range], format: 'gif' }), false)
   // Unsorted, overlapping, malformed or over-limit ranges stay on the WebView editor.
   assert.equal(nativeEditorEditCompatible({ ...base, keepRanges: [second, range] }), false)

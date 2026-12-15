@@ -10,7 +10,7 @@ use highlighter_gui::aux_record_editor::{
     available_export_fps, frame_step_ms, gif_frames, recovery_message_key, render,
     salvage_status_text, DraftStatus, ExportFormat, ExportFps, ExportQuality, ExportResolution,
     ExportStatus, KeepRange, RecordEditorAction, RecordEditorCtx, RecordEditorPayload,
-    RecordEditorState, SalvageStatus, TrimEdge, HISTORY_LIMIT,
+    RecordEditorState, SalvageStatus, TrimEdge, ZoomSegment, HISTORY_LIMIT, MAX_ZOOM_SEGMENTS,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::theme::{Mode, Theme};
@@ -83,6 +83,7 @@ fn payload() -> RecordEditorPayload {
         audio_codec: "aac".to_owned(),
         edit_revision: 1,
         keep_ranges: Vec::new(),
+        zoom_segments: Vec::new(),
         recovery_error_code: String::new(),
     }
 }
@@ -177,6 +178,7 @@ fn export_uses_the_current_trim_selection_and_close_emits_close() {
             video_fps: ExportFps::Source,
             gif_fps: 15,
             gif_edge: 1280,
+            zoom_segments: vec![],
         }));
 
     let p = payload();
@@ -272,6 +274,7 @@ fn export_settings_choices_update_state_and_travel_in_the_export_action() {
             video_fps: ExportFps::Fps30,
             gif_fps: 20,
             gif_edge: 640,
+            zoom_segments: vec![],
         }));
     assert_eq!(ExportFormat::all().len(), 3);
     assert_eq!(ExportResolution::P480.as_str(), "480p");
@@ -556,11 +559,11 @@ fn the_web_editor_escape_hatch_hint_points_at_advanced_edits() {
     for (lang, hint) in [
         (
             Language::ZhCn,
-            "缩放、演示样式、音频增益等高级编辑：请点「在网页编辑器中打开」。",
+            "演示样式、音频增益等高级编辑：请点「在网页编辑器中打开」。",
         ),
         (
             Language::EnUs,
-            "Zoom, demo style or audio gain: use “Open in web editor”.",
+            "Demo style or audio gain: use “Open in web editor”.",
         ),
     ] {
         let p = payload();
@@ -723,6 +726,7 @@ fn trim_reset_schedules_a_debounced_save_draft_action_with_the_current_revision(
         Some(RecordEditorAction::SaveDraft {
             expected_revision: 1,
             ranges: vec![KeepRange::new("keep-1", 0, 15_000)],
+            zoom_segments: vec![],
         })
     );
     assert_eq!(harness.state().state.draft_status, DraftStatus::Saving);
@@ -837,6 +841,7 @@ fn closing_with_an_unsaved_trim_queues_a_draft_save_before_closing() {
             .contains(&RecordEditorAction::SaveDraft {
                 expected_revision: 1,
                 ranges: vec![KeepRange::new("keep-1", 0, 15000)],
+                zoom_segments: vec![],
             }),
         "the close click flushes the dirty trim instead of closing"
     );
@@ -1692,6 +1697,7 @@ fn split_from_the_timeline_marks_dirty_and_saves_every_range() {
                 KeepRange::new("keep-3", 2000, 3000),
                 KeepRange::new("keep-2", 5000, 8000),
             ],
+            zoom_segments: vec![],
         })
     );
     harness.state_mut().state.apply_draft_saved(2);
@@ -1726,6 +1732,7 @@ fn split_from_the_timeline_marks_dirty_and_saves_every_range() {
                 KeepRange::new("keep-1", 1000, 2000),
                 KeepRange::new("keep-2", 5000, 8000),
             ],
+            zoom_segments: vec![],
         })
     );
 }
@@ -1748,6 +1755,7 @@ fn export_uses_every_kept_segment_and_budgets_the_total_kept_duration() {
             video_fps: ExportFps::Source,
             gif_fps: 15,
             gif_edge: 1280,
+            zoom_segments: vec![],
         }));
 
     let mut long = payload();
@@ -1957,6 +1965,7 @@ fn undo_buttons_and_shortcuts_restore_ranges_and_resave_the_draft() {
         Some(RecordEditorAction::SaveDraft {
             expected_revision: 1,
             ranges: split.clone(),
+            zoom_segments: vec![],
         })
     );
     harness.state_mut().state.apply_draft_saved(2);
@@ -1988,6 +1997,7 @@ fn undo_buttons_and_shortcuts_restore_ranges_and_resave_the_draft() {
         Some(RecordEditorAction::SaveDraft {
             expected_revision: 2,
             ranges: initial.clone(),
+            zoom_segments: vec![],
         }),
         "undo goes through the same draft autosave"
     );
@@ -2017,6 +2027,7 @@ fn undo_buttons_and_shortcuts_restore_ranges_and_resave_the_draft() {
         Some(RecordEditorAction::SaveDraft {
             expected_revision: 3,
             ranges: split.clone(),
+            zoom_segments: vec![],
         })
     );
     harness.state_mut().state.apply_draft_saved(4);
@@ -2054,6 +2065,7 @@ fn an_os_close_request_marks_close_after_save_and_saves_immediately() {
             .contains(&RecordEditorAction::SaveDraft {
                 expected_revision: 1,
                 ranges: vec![KeepRange::new("keep-1", 0, 15000)],
+                zoom_segments: vec![],
             }),
         "the cancelled close request flushes the draft immediately, not after the debounce"
     );
@@ -2096,6 +2108,7 @@ fn back_rerecord_and_open_webview_flush_a_dirty_draft_before_the_action() {
                 .contains(&RecordEditorAction::SaveDraft {
                     expected_revision: 1,
                     ranges: vec![KeepRange::new("keep-1", 0, 15000)],
+                    zoom_segments: vec![],
                 }),
             "{label} queues an immediate draft flush"
         );
@@ -2139,4 +2152,356 @@ fn undo_is_ignored_while_the_inline_rename_field_is_open() {
         split,
         "the rename text field keeps Ctrl+Z for its own text undo"
     );
+}
+
+// ---------------------------------------------------------------- zoom segments
+
+fn zoom_payload() -> RecordEditorPayload {
+    let mut p = payload();
+    p.zoom_segments = vec![
+        ZoomSegment::new("zoom-1", 1000, 2400, 2.0),
+        ZoomSegment {
+            id: "zoom-2".to_owned(),
+            start_ms: 5000,
+            end_ms: 6200,
+            scale: 1.5,
+            focus_x: 0.4,
+            focus_y: 0.6,
+            easing: "linear".to_owned(),
+        },
+    ];
+    p
+}
+
+#[test]
+fn payload_parses_and_normalises_zoom_segments_like_the_webview() {
+    let parsed = RecordEditorPayload::parse(&serde_json::json!({
+        "project": {
+            "id": "p1",
+            "edit": {
+                "zoomSegments": [
+                    { "id": "z-late", "startMs": 5000, "endMs": 6200, "scale": 9, "focusX": 2, "focusY": -1, "easing": "bogus" },
+                    { "id": "z1", "startMs": 1000, "endMs": 2400, "scale": 2, "focusX": 0.4, "focusY": 0.6, "easing": "linear" },
+                    { "id": "too-short", "startMs": 3000, "endMs": 3500, "scale": 2 },
+                    { "id": "overlap", "startMs": 2000, "endMs": 3000, "scale": 2 },
+                    "not-an-object"
+                ]
+            }
+        },
+        "metadata": { "durationMs": 15000 }
+    }));
+    assert_eq!(
+        parsed.zoom_segments,
+        vec![
+            ZoomSegment {
+                id: "z1".to_owned(),
+                start_ms: 1000,
+                end_ms: 2400,
+                scale: 2.0,
+                focus_x: 0.4,
+                focus_y: 0.6,
+                easing: "linear".to_owned(),
+            },
+            ZoomSegment {
+                id: "z-late".to_owned(),
+                start_ms: 5000,
+                end_ms: 6200,
+                scale: 3.0,
+                focus_x: 1.0,
+                focus_y: 0.0,
+                easing: "ease-in-out".to_owned(),
+            },
+        ]
+    );
+
+    let defaults = RecordEditorPayload::parse(&serde_json::json!({
+        "project": { "edit": { "zoomSegments": [
+            { "startMs": 0, "endMs": 600 },
+            { "startMs": 600, "endMs": 1200, "easing": "linear", "focusX": 0.12345 }
+        ] } }
+    }));
+    assert_eq!(
+        defaults
+            .zoom_segments
+            .iter()
+            .map(|zoom| zoom.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["zoom-1", "zoom-2"]
+    );
+    assert_eq!(defaults.zoom_segments[0].scale, 2.0);
+    assert_eq!(defaults.zoom_segments[0].easing, "ease-in-out");
+    assert_eq!(defaults.zoom_segments[1].focus_x, 0.123);
+    assert_eq!(defaults.zoom_segments[1].easing, "linear");
+
+    let many = serde_json::json!({
+        "project": { "edit": { "zoomSegments": (0..10)
+            .map(|index| serde_json::json!({ "startMs": index * 1000, "endMs": index * 1000 + 600 }))
+            .collect::<Vec<_>>() } }
+    });
+    assert_eq!(
+        RecordEditorPayload::parse(&many).zoom_segments.len(),
+        MAX_ZOOM_SEGMENTS
+    );
+
+    assert!(RecordEditorPayload::parse(&serde_json::json!({
+        "project": { "edit": { "zoomSegments": "nope" } }
+    }))
+    .zoom_segments
+    .is_empty());
+}
+
+#[test]
+fn add_zoom_at_cursor_uses_webview_defaults_and_clamps_around_existing_zooms() {
+    let p = payload();
+    let mut state = RecordEditorState::new(&p);
+    state.cursor_ms = 2000;
+    assert!(state.add_zoom_at_cursor(&p));
+    assert_eq!(
+        state.zoom_segments,
+        vec![ZoomSegment::new("zoom-1", 2000, 3200, 2.0)]
+    );
+    assert!(state.has_unsaved_trim());
+    assert!(
+        !state.can_undo(),
+        "zoom edits stay out of the kept-range undo stack (WebView parity)"
+    );
+    assert!(
+        state.add_zoom_at_cursor(&p),
+        "the next add skips past the previous zoom"
+    );
+    assert_eq!(
+        (
+            state.zoom_segments[1].start_ms,
+            state.zoom_segments[1].end_ms
+        ),
+        (3200, 4400)
+    );
+    assert_eq!(state.zoom_segments[1].id, "zoom-2");
+
+    state.cursor_ms = 14_900;
+    assert!(state.add_zoom_at_cursor(&p));
+    assert_eq!(
+        (
+            state.zoom_segments[2].start_ms,
+            state.zoom_segments[2].end_ms
+        ),
+        (13_800, 15_000),
+        "clamped to the source end"
+    );
+    state.cursor_ms = 0;
+    assert!(state.add_zoom_at_cursor(&p));
+    assert_eq!(state.zoom_segments.len(), 4);
+    assert_eq!(
+        (
+            state.zoom_segments[0].start_ms,
+            state.zoom_segments[0].end_ms
+        ),
+        (0, 1200),
+        "sorted back to the start of the timeline"
+    );
+
+    let mut full = RecordEditorState::new(&p);
+    full.zoom_segments = (0..MAX_ZOOM_SEGMENTS)
+        .map(|index| {
+            ZoomSegment::new(
+                format!("zoom-{}", index + 1),
+                index as u64 * 1000,
+                index as u64 * 1000 + 600,
+                2.0,
+            )
+        })
+        .collect();
+    assert!(!full.can_add_zoom(&p));
+    assert!(!full.add_zoom_at_cursor(&p));
+    assert!(full.remove_zoom(3));
+    assert_eq!(full.zoom_segments.len(), MAX_ZOOM_SEGMENTS - 1);
+    assert!(full.can_add_zoom(&p));
+    assert!(!full.remove_zoom(99));
+
+    let mut tiny = payload();
+    tiny.duration_ms = 599;
+    let tiny_state = RecordEditorState::new(&tiny);
+    assert!(!tiny_state.can_add_zoom(&tiny));
+    let mut short = payload();
+    short.duration_ms = 800;
+    let mut short_state = RecordEditorState::new(&short);
+    assert!(short_state.add_zoom_at_cursor(&short));
+    assert_eq!(
+        (
+            short_state.zoom_segments[0].start_ms,
+            short_state.zoom_segments[0].end_ms
+        ),
+        (0, 800),
+        "a sub-1.2s source still gets one 600ms-minimum zoom"
+    );
+}
+
+#[test]
+fn zoom_row_adds_at_the_playhead_removes_and_saves_zoom_segments() {
+    let p = zoom_payload();
+    let mut state = RecordEditorState::new(&p);
+    state.cursor_ms = 8000;
+    let mut harness = build_playback_harness(p.clone(), state);
+    harness.run();
+    assert!(harness.get_all_by_label("缩放段").count() >= 1);
+    assert!(harness.get_all_by_label("2/8").count() >= 1);
+    assert!(
+        harness
+            .get_all_by_label("缩放 1: 2.00× · 00:01–00:02")
+            .count()
+            >= 1
+    );
+    assert!(
+        harness
+            .get_all_by_label("缩放 2: 1.50× · 00:05–00:06")
+            .count()
+            >= 1
+    );
+    assert!(harness.get_all_by_label("移除缩放 1").count() >= 1);
+
+    harness.get_by_label("在播放头添加缩放").click();
+    harness.step();
+    assert_eq!(harness.state().state.zoom_segments.len(), 3);
+    let added = &harness.state().state.zoom_segments[2];
+    assert_eq!((added.start_ms, added.end_ms), (8000, 9200));
+    assert_eq!(added.id, "zoom-3");
+    assert_eq!(harness.state().state.draft_status, DraftStatus::Dirty);
+    harness.step();
+    assert!(harness.get_all_by_label("3/8").count() >= 1);
+
+    let mut emitted = None;
+    for _ in 0..200 {
+        harness.step();
+        if let Some(action) = harness
+            .state()
+            .actions
+            .iter()
+            .rev()
+            .find(|action| matches!(action, RecordEditorAction::SaveDraft { .. }))
+        {
+            emitted = Some(action.clone());
+            break;
+        }
+    }
+    match emitted {
+        Some(RecordEditorAction::SaveDraft {
+            expected_revision,
+            ranges,
+            zoom_segments,
+        }) => {
+            assert_eq!(expected_revision, 1);
+            assert_eq!(ranges, vec![KeepRange::new("keep-1", 0, 15_000)]);
+            assert_eq!(zoom_segments, harness.state().state.zoom_segments);
+            assert_eq!(zoom_segments.len(), 3);
+        }
+        other => panic!("expected a SaveDraft with the zoom list, got {other:?}"),
+    }
+    harness.state_mut().state.apply_draft_saved(2);
+    assert_eq!(harness.state().state.revision, 2);
+    assert!(!harness.state().state.has_unsaved_trim());
+
+    let image = harness
+        .render()
+        .expect("wgpu renderer should produce an image");
+    save_screenshot(&image, "record-editor-zoom");
+    harness.state_mut().actions.clear();
+
+    harness.get_by_label("移除缩放 1").click();
+    harness.step();
+    assert_eq!(harness.state().state.zoom_segments.len(), 2);
+    assert_eq!(harness.state().state.zoom_segments[0].id, "zoom-2");
+    assert_eq!(harness.state().state.draft_status, DraftStatus::Dirty);
+
+    let mut removed = None;
+    for _ in 0..200 {
+        harness.step();
+        if let Some(action) = harness
+            .state()
+            .actions
+            .iter()
+            .rev()
+            .find(|action| matches!(action, RecordEditorAction::SaveDraft { .. }))
+        {
+            removed = Some(action.clone());
+            break;
+        }
+    }
+    match removed {
+        Some(RecordEditorAction::SaveDraft { zoom_segments, .. }) => {
+            assert_eq!(zoom_segments.len(), 2);
+            assert_eq!(zoom_segments[0].id, "zoom-2");
+        }
+        other => panic!("expected a SaveDraft after remove, got {other:?}"),
+    }
+}
+
+#[test]
+fn export_action_carries_the_zoom_segments_and_host_serialises_them() {
+    let p = zoom_payload();
+    let state = RecordEditorState::new(&p);
+    let mut harness = build_harness(p.clone(), state, Mode::Light, Language::ZhCn);
+    harness.get_by_label("导出").click();
+    harness.run();
+    assert!(harness
+        .state()
+        .actions
+        .contains(&RecordEditorAction::Export {
+            segments: vec![(0, 15_000)],
+            format: ExportFormat::Mp4,
+            resolution: ExportResolution::Source,
+            quality: ExportQuality::Standard,
+            video_fps: ExportFps::Source,
+            gif_fps: 15,
+            gif_edge: 1280,
+            zoom_segments: p.zoom_segments.clone(),
+        }));
+
+    let source = include_str!("../src/auxiliary.rs");
+    assert!(source.contains("\"zoomSegments\": zoom_segments"));
+    assert!(source.contains("aux_record_editor::zoom_segments_json(&zoom_segments)"));
+    let editor = include_str!("../src/aux_record_editor.rs");
+    assert!(editor.contains("\"startMs\": zoom.start_ms"));
+    assert!(editor.contains("\"focusX\": zoom.focus_x"));
+}
+
+#[test]
+fn zoom_and_multi_range_share_the_760px_layout_with_the_export_controls() {
+    let mut p = zoom_payload();
+    p.keep_ranges = vec![
+        KeepRange::new("keep-1", 1000, 3000),
+        KeepRange::new("keep-2", 5000, 8000),
+    ];
+    let state = RecordEditorState::new(&p);
+    let mut harness = build_harness(p, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    assert!(harness.get_all_by_label("导出").count() >= 1);
+    assert!(harness.get_all_by_label("移除缩放 1").count() >= 1);
+    assert!(harness.get_all_by_label("段 1").count() >= 1);
+    let image = harness
+        .render()
+        .expect("wgpu renderer should produce an image");
+    save_screenshot(&image, "record-editor-zoom-multirange");
+}
+
+#[test]
+fn a_zoom_only_change_marks_dirty_and_flushes_before_close() {
+    let p = payload();
+    let mut state = RecordEditorState::new(&p);
+    state.cursor_ms = 3000;
+    assert!(state.add_zoom_at_cursor(&p));
+    let mut harness = build_playback_harness(p.clone(), state);
+    harness.run();
+    let now = harness.input().time.unwrap_or(0.0);
+    assert!(
+        !harness.state_mut().state.request_close(now),
+        "a zoom-only edit is still an unsaved draft"
+    );
+    harness.step();
+    assert!(matches!(
+        harness.state().actions.last(),
+        Some(RecordEditorAction::SaveDraft { zoom_segments, .. }) if zoom_segments.len() == 1
+    ));
+    harness.state_mut().state.apply_draft_saved(2);
+    assert!(harness.state_mut().state.take_close_after_save());
+    assert!(!harness.state().state.has_unsaved_trim());
 }

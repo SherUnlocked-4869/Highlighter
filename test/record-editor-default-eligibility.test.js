@@ -9,13 +9,18 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
 const root = path.join(__dirname, '..')
-const { createRecordDomain, nativeRecordEditorPreference } = require('../main/domains/record')
+const { createRecordDomain, nativeEditorEditCompatible, nativeRecordEditorPreference } = require('../main/domains/record')
 const { readSource } = require('./helpers/source-read')
 
 const DEFAULT_EDIT = {
   revision: 1, keepRanges: [], format: 'mp4', gif: { edge: 1280, fps: 15 },
   style: { enabled: false, background: '#0f1115', padding: 0.08, radius: 12, shadow: true, ripples: false },
   zoomSegments: [], audioGainSegments: []
+}
+
+const ZOOM = {
+  id: 'zoom-1', startMs: 0, endMs: 1200, scale: 2,
+  focusX: 0.5, focusY: 0.5, easing: 'ease-in-out'
 }
 
 function fakeWindow() {
@@ -127,7 +132,6 @@ test('HIGHLIGHTER_NATIVE_RECORD_EDITOR=1 forces native even for stored advanced 
 
 test('with the default policy stored advanced edits still fall back to the WebView editor', async () => {
   const edits = [
-    { revision: 2, zoomSegments: [{ startMs: 0, endMs: 600, scale: 2 }] },
     { revision: 2, audioGainSegments: [{ startMs: 0, endMs: 100, gain: 2 }] },
     { revision: 2, format: 'gif' },
     { revision: 2, gif: { edge: 854, fps: 20 } },
@@ -139,6 +143,33 @@ test('with the default policy stored advanced edits still fall back to the WebVi
     assert.equal(answer.ok, true, JSON.stringify(edit))
     assert.equal(h.calls.open.length, 0, `native must not open: ${JSON.stringify(edit)}`)
     assert.equal(h.calls.windows.length, 1, `WebView fallback: ${JSON.stringify(edit)}`)
+  }
+})
+
+test('the default policy opens the native editor for stored canonical zoom segments', async () => {
+  const edit = { ...DEFAULT_EDIT, revision: 3, zoomSegments: [ZOOM] }
+  assert.equal(nativeEditorEditCompatible(edit), true)
+  const h = createHarness({ edit })
+  const answer = await h.domain.openEditor('p1')
+  assert.equal(answer.ok, true)
+  assert.equal(h.calls.open.length, 1, 'native opens for canonical zoom segments')
+  assert.equal(h.calls.windows.length, 0)
+})
+
+test('non-canonical zoom segments stay on the WebView editor', async () => {
+  const edits = [
+    [{ id: 'zoom-1', startMs: 0, endMs: 500, scale: 2, focusX: 0.5, focusY: 0.5, easing: 'ease-in-out' }],
+    [{ id: 'zoom-1', startMs: 0, endMs: 600, scale: 9, focusX: 0.5, focusY: 0.5, easing: 'ease-in-out' }],
+    [{ startMs: 0, endMs: 600, scale: 2 }],
+    [ZOOM, { ...ZOOM, id: 'zoom-2', startMs: 600, endMs: 1800 }]
+  ]
+  for (const zoomSegments of edits) {
+    assert.equal(nativeEditorEditCompatible({ ...DEFAULT_EDIT, zoomSegments }), false, JSON.stringify(zoomSegments))
+    const h = createHarness({ edit: { ...DEFAULT_EDIT, zoomSegments } })
+    const answer = await h.domain.openEditor('p1')
+    assert.equal(answer.ok, true)
+    assert.equal(h.calls.open.length, 0)
+    assert.equal(h.calls.windows.length, 1)
   }
 })
 

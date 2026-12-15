@@ -68,6 +68,54 @@ impl KeepRange {
     }
 }
 
+/// Maximum source-time zoom segments the shared demo normaliser accepts
+/// (`ZOOM_LIMITS.maxSegments` in shared/recording-demo.js).
+pub const MAX_ZOOM_SEGMENTS: usize = 8;
+/// Shortest legal zoom span (`ZOOM_LIMITS.minDurationMs`).
+pub const MIN_ZOOM_DURATION_MS: u64 = 600;
+/// Span of a zoom added at the playhead (the WebView's `addZoomAt` uses 1.2 s).
+pub const ZOOM_ADD_DURATION_MS: u64 = 1200;
+/// Range the shared normaliser clamps a zoom scale into.
+pub const ZOOM_SCALE_MIN: f64 = 1.25;
+pub const ZOOM_SCALE_MAX: f64 = 3.0;
+/// Defaults applied to a zoom created at the playhead.
+pub const ZOOM_DEFAULT_SCALE: f64 = 2.0;
+pub const ZOOM_DEFAULT_FOCUS: f64 = 0.5;
+pub const ZOOM_EASING_EASE_IN_OUT: &str = "ease-in-out";
+pub const ZOOM_EASING_LINEAR: &str = "linear";
+
+/// One source-time zoom segment (mirrors `project.edit.zoomSegments[]`, normalised
+/// by `normalizeZoomSegments` in shared/recording-demo.js).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZoomSegment {
+    pub id: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub scale: f64,
+    pub focus_x: f64,
+    pub focus_y: f64,
+    pub easing: String,
+}
+
+impl ZoomSegment {
+    pub fn new(id: impl Into<String>, start_ms: u64, end_ms: u64, scale: f64) -> Self {
+        Self {
+            id: id.into(),
+            start_ms,
+            end_ms,
+            scale,
+            focus_x: ZOOM_DEFAULT_FOCUS,
+            focus_y: ZOOM_DEFAULT_FOCUS,
+            easing: ZOOM_EASING_EASE_IN_OUT.to_owned(),
+        }
+    }
+}
+
+// Every ZoomSegment built by the parser or `add_zoom_at_cursor` carries a finite scale
+// clamped to ZOOM_SCALE_MIN..=ZOOM_SCALE_MAX, so equality stays reflexive like the
+// WebView normaliser's canonical output.
+impl Eq for ZoomSegment {}
+
 /// Maximum kept segments the export normaliser accepts (`MAX_SEGMENTS`).
 pub const MAX_KEEP_RANGES: usize = 20;
 
@@ -93,6 +141,9 @@ pub struct RecordEditorPayload {
     /// Every `project.edit.keepRanges` entry, normalised (sorted, non-overlapping,
     /// legal entries only). Empty means the whole source.
     pub keep_ranges: Vec<KeepRange>,
+    /// Every `project.edit.zoomSegments` entry, normalised like
+    /// shared/recording-demo.js (source time, max 8, non-overlapping).
+    pub zoom_segments: Vec<ZoomSegment>,
     /// `recovery.errorCode` from the editor init payload; selects the recovery copy.
     pub recovery_error_code: String,
 }
@@ -110,6 +161,7 @@ impl RecordEditorPayload {
         let duration_ms = number(metadata.and_then(|value| value.get("durationMs")));
         let keep_ranges =
             parse_keep_ranges(edit.and_then(|value| value.get("keepRanges")), duration_ms);
+        let zoom_segments = parse_zoom_segments(edit.and_then(|value| value.get("zoomSegments")));
         let string = |value: Option<&serde_json::Value>| -> String {
             value
                 .and_then(serde_json::Value::as_str)
@@ -128,6 +180,7 @@ impl RecordEditorPayload {
             audio_codec: string(audio.and_then(|value| value.get("codec"))),
             edit_revision: number(edit.and_then(|value| value.get("revision"))),
             keep_ranges,
+            zoom_segments,
             recovery_error_code: string(
                 json.get("recovery")
                     .and_then(|value| value.get("errorCode")),
@@ -213,6 +266,145 @@ fn parse_keep_ranges(value: Option<&serde_json::Value>, duration_ms: u64) -> Vec
         kept.push(range);
     }
     kept
+}
+
+/// Mirrors `finiteNumber` in shared/recording-demo.js: numeric strings and
+/// JSON null/booleans coerce like `Number(value)`; anything else is not finite.
+fn zoom_finite_number(value: Option<&serde_json::Value>) -> Option<f64> {
+    match value? {
+        serde_json::Value::Number(number) => number.as_f64().filter(|value| value.is_finite()),
+        serde_json::Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Some(0.0)
+            } else {
+                trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+            }
+        }
+        serde_json::Value::Bool(flag) => Some(if *flag { 1.0 } else { 0.0 }),
+        serde_json::Value::Null => Some(0.0),
+        _ => None,
+    }
+}
+
+fn zoom_text(value: Option<&serde_json::Value>) -> String {
+    let Some(text) = value.and_then(serde_json::Value::as_str) else {
+        return String::new();
+    };
+    text.chars()
+        .filter(|character| !character.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(64)
+        .collect()
+}
+
+fn zoom_round3(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+/// Conservative `zoomSegments` normaliser (mirrors `normalizeZoomSegments` in
+/// shared/recording-demo.js): drop entries that are not provably legal, clamp the
+/// display parameters, sort, drop overlapping segments, cap at 8 and default ids.
+fn normalize_zoom_list(mut candidates: Vec<ZoomSegment>) -> Vec<ZoomSegment> {
+    candidates.sort_by(|left, right| {
+        left.start_ms
+            .cmp(&right.start_ms)
+            .then(left.end_ms.cmp(&right.end_ms))
+    });
+    let mut result: Vec<ZoomSegment> = Vec::new();
+    for candidate in candidates {
+        if result
+            .last()
+            .is_some_and(|previous| candidate.start_ms < previous.end_ms)
+        {
+            continue;
+        }
+        result.push(candidate);
+        if result.len() >= MAX_ZOOM_SEGMENTS {
+            break;
+        }
+    }
+    for (index, segment) in result.iter_mut().enumerate() {
+        if segment.id.is_empty() {
+            segment.id = format!("zoom-{}", index + 1);
+        }
+    }
+    result
+}
+
+fn parse_zoom_segments(value: Option<&serde_json::Value>) -> Vec<ZoomSegment> {
+    let Some(entries) = value.and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut candidates: Vec<ZoomSegment> = Vec::new();
+    for entry in entries.iter().take(64) {
+        if !entry.is_object() {
+            continue;
+        }
+        let Some(start) = zoom_finite_number(entry.get("startMs")) else {
+            continue;
+        };
+        let Some(end) = zoom_finite_number(entry.get("endMs")) else {
+            continue;
+        };
+        let start_ms = start.round().max(0.0) as u64;
+        let end_ms = end.round().max(0.0) as u64;
+        if end_ms <= start_ms || end_ms - start_ms < MIN_ZOOM_DURATION_MS {
+            continue;
+        }
+        let scale = zoom_finite_number(entry.get("scale"))
+            .unwrap_or(ZOOM_DEFAULT_SCALE)
+            .clamp(ZOOM_SCALE_MIN, ZOOM_SCALE_MAX);
+        let focus_x = zoom_round3(
+            zoom_finite_number(entry.get("focusX"))
+                .unwrap_or(ZOOM_DEFAULT_FOCUS)
+                .clamp(0.0, 1.0),
+        );
+        let focus_y = zoom_round3(
+            zoom_finite_number(entry.get("focusY"))
+                .unwrap_or(ZOOM_DEFAULT_FOCUS)
+                .clamp(0.0, 1.0),
+        );
+        let easing = match entry.get("easing").and_then(serde_json::Value::as_str) {
+            Some("linear") => ZOOM_EASING_LINEAR,
+            _ => ZOOM_EASING_EASE_IN_OUT,
+        }
+        .to_owned();
+        candidates.push(ZoomSegment {
+            id: zoom_text(entry.get("id")),
+            start_ms,
+            end_ms,
+            scale,
+            focus_x,
+            focus_y,
+            easing,
+        });
+    }
+    normalize_zoom_list(candidates)
+}
+
+/// JSON array for the host bridge's `zoomSegments` field (the source-time
+/// `project.edit.zoomSegments[]` shape shared with the WebView editor).
+pub fn zoom_segments_json(segments: &[ZoomSegment]) -> Vec<serde_json::Value> {
+    segments
+        .iter()
+        .map(|zoom| {
+            serde_json::json!({
+                "id": zoom.id,
+                "startMs": zoom.start_ms,
+                "endMs": zoom.end_ms,
+                "scale": zoom.scale,
+                "focusX": zoom.focus_x,
+                "focusY": zoom.focus_y,
+                "easing": zoom.easing,
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,6 +629,9 @@ pub struct RecordEditorState {
     pub keep_ranges: Vec<KeepRange>,
     /// Index into `keep_ranges` of the segment whose handles are active.
     pub active_range: usize,
+    /// Source-time zoom segments loaded from `project.edit.zoomSegments` (the
+    /// demo camera plan the export forwards as `request.demo.zooms`).
+    pub zoom_segments: Vec<ZoomSegment>,
     pub format: ExportFormat,
     pub resolution: ExportResolution,
     pub quality: ExportQuality,
@@ -491,6 +686,8 @@ pub struct RecordEditorState {
     draft_dirty_since_s: Option<f64>,
     saved_ranges: Vec<KeepRange>,
     inflight_ranges: Option<Vec<KeepRange>>,
+    saved_zooms: Vec<ZoomSegment>,
+    inflight_zooms: Option<Vec<ZoomSegment>>,
     /// Kept-range snapshots before each edit (bounded by HISTORY_LIMIT).
     undo_stack: Vec<Vec<KeepRange>>,
     redo_stack: Vec<Vec<KeepRange>>,
@@ -503,9 +700,12 @@ impl RecordEditorState {
     pub fn new(payload: &RecordEditorPayload) -> Self {
         let keep_ranges = payload.initial_keep_ranges();
         let saved_ranges = keep_ranges.clone();
+        let zoom_segments = payload.zoom_segments.clone();
+        let saved_zooms = zoom_segments.clone();
         Self {
             keep_ranges,
             active_range: 0,
+            zoom_segments,
             format: ExportFormat::default(),
             resolution: ExportResolution::default(),
             quality: ExportQuality::default(),
@@ -539,6 +739,8 @@ impl RecordEditorState {
             draft_dirty_since_s: None,
             saved_ranges,
             inflight_ranges: None,
+            saved_zooms,
+            inflight_zooms: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             edit_snapshot: None,
@@ -939,14 +1141,78 @@ impl RecordEditorState {
         self.push_undo(before);
     }
 
+    /// True while a source-time zoom can be added: the recording is at least one
+    /// minimum span long and the 8-segment cap (shared ZOOM_LIMITS) is not reached.
+    pub fn can_add_zoom(&self, payload: &RecordEditorPayload) -> bool {
+        payload.duration_ms >= MIN_ZOOM_DURATION_MS && self.zoom_segments.len() < MAX_ZOOM_SEGMENTS
+    }
+
+    fn next_zoom_id(&self) -> String {
+        for candidate in 1..=(self.zoom_segments.len() + 1) {
+            let id = format!("zoom-{candidate}");
+            if !self.zoom_segments.iter().any(|zoom| zoom.id == id) {
+                return id;
+            }
+        }
+        format!("zoom-{}", self.zoom_segments.len() + 1)
+    }
+
+    /// Add a 2.0× zoom (1.2 s, centred focus, ease-in-out) at the playhead, clamped
+    /// into the source and around the existing zooms — mirrors `addZoomAt` in
+    /// record/trim-controller.js. Returns false when no legal span remains.
+    pub fn add_zoom_at_cursor(&mut self, payload: &RecordEditorPayload) -> bool {
+        if !self.can_add_zoom(payload) {
+            return false;
+        }
+        let duration = payload.duration_ms;
+        let latest_start = duration.saturating_sub(ZOOM_ADD_DURATION_MS);
+        let mut start_ms = self.cursor_ms.min(latest_start);
+        for zoom in &self.zoom_segments {
+            if start_ms < zoom.end_ms && start_ms + ZOOM_ADD_DURATION_MS > zoom.start_ms {
+                start_ms = zoom.end_ms;
+            }
+        }
+        start_ms = start_ms.min(latest_start);
+        let mut end_ms = duration.min(start_ms + ZOOM_ADD_DURATION_MS);
+        if let Some(next) = self
+            .zoom_segments
+            .iter()
+            .find(|zoom| zoom.start_ms >= start_ms && zoom.start_ms < end_ms)
+        {
+            end_ms = next.start_ms;
+        }
+        if end_ms < start_ms || end_ms - start_ms < MIN_ZOOM_DURATION_MS {
+            return false;
+        }
+        let zoom = ZoomSegment::new(self.next_zoom_id(), start_ms, end_ms, ZOOM_DEFAULT_SCALE);
+        let before = self.zoom_segments.len();
+        let mut candidates = self.zoom_segments.clone();
+        candidates.push(zoom);
+        let normalized = normalize_zoom_list(candidates);
+        if normalized.len() <= before {
+            return false;
+        }
+        self.zoom_segments = normalized;
+        true
+    }
+
+    /// Remove the zoom segment at `index` (out-of-range is a no-op).
+    pub fn remove_zoom(&mut self, index: usize) -> bool {
+        if index >= self.zoom_segments.len() {
+            return false;
+        }
+        self.zoom_segments.remove(index);
+        true
+    }
+
     /// True while a trim handle is being dragged (the host delays preview refreshes).
     pub fn is_dragging(&self) -> bool {
         self.dragging.is_some()
     }
 
-    /// True while the kept ranges differ from the last persisted reply.
+    /// True while the kept ranges or zoom segments differ from the last persisted reply.
     pub fn has_unsaved_trim(&self) -> bool {
-        self.keep_ranges != self.saved_ranges
+        self.keep_ranges != self.saved_ranges || self.zoom_segments != self.saved_zooms
     }
 
     /// Mark the trim selection edited; the render loop debounces the autosave from here.
@@ -965,9 +1231,14 @@ impl RecordEditorState {
         let Some(ranges) = self.inflight_ranges.take() else {
             return;
         };
+        let zooms = self
+            .inflight_zooms
+            .take()
+            .unwrap_or_else(|| self.saved_zooms.clone());
         self.revision = revision.max(1);
         self.draft_error.clear();
         self.saved_ranges = ranges;
+        self.saved_zooms = zooms;
         self.draft_status = if self.draft_dirty_since_s.is_some() {
             DraftStatus::Dirty
         } else {
@@ -979,6 +1250,7 @@ impl RecordEditorState {
     /// separately; any other failure keeps the code in the status line.
     pub fn apply_draft_failed(&mut self, code: &str) {
         self.inflight_ranges = None;
+        self.inflight_zooms = None;
         self.draft_dirty_since_s = None;
         self.draft_error = code.to_owned();
         if code == "revision-conflict" {
@@ -997,7 +1269,9 @@ impl RecordEditorState {
         }
         if self.draft_status == DraftStatus::Saving {
             self.close_after_save = true;
-            if self.inflight_ranges.as_deref() != Some(self.keep_ranges.as_slice()) {
+            if self.inflight_ranges.as_deref() != Some(self.keep_ranges.as_slice())
+                || self.inflight_zooms.as_deref() != Some(self.zoom_segments.as_slice())
+            {
                 self.draft_dirty_since_s = Some(now_s - (DRAFT_SAVE_DEBOUNCE_MS as f64) / 1000.0);
             }
             return false;
@@ -1204,7 +1478,7 @@ pub fn salvage_status_text(lang: Language, status: SalvageStatus, seconds: u64) 
 }
 
 /// What the host should forward to the recording domain.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum RecordEditorAction {
     #[default]
     None,
@@ -1222,11 +1496,15 @@ pub enum RecordEditorAction {
         video_fps: ExportFps,
         gif_fps: u32,
         gif_edge: u32,
+        /// Source-time zoom segments (`project.edit.zoomSegments` shape) for
+        /// `request.demo.zooms` on the export bridge.
+        zoom_segments: Vec<ZoomSegment>,
     },
-    /// Autosave every kept range through `record.editor-save-draft` (CAS).
+    /// Autosave every kept range and zoom segment through `record.editor-save-draft` (CAS).
     SaveDraft {
         expected_revision: u64,
         ranges: Vec<KeepRange>,
+        zoom_segments: Vec<ZoomSegment>,
     },
     /// Persist the renamed project through `record.editor-rename`.
     Rename {
@@ -1611,7 +1889,15 @@ pub fn render(
     } else {
         0.0
     };
-    let stage_height = (body.available_height() - 345.0 - multi_extra).max(120.0);
+    // The zoom row is always present (add button + count) and one more row lists the
+    // segments; reserve their height so the export controls stay on screen.
+    let zoom_extra = 50.0
+        + if state.zoom_segments.is_empty() {
+            0.0
+        } else {
+            50.0
+        };
+    let stage_height = (body.available_height() - 345.0 - multi_extra - zoom_extra).max(120.0);
     let (stage_rect, _) = body.allocate_exact_size(
         Vec2::new(body.available_width(), stage_height),
         Sense::hover(),
@@ -1743,6 +2029,27 @@ pub fn render(
         handle_hits.push((start_x, index, TrimEdge::Start));
         handle_hits.push((x_at(range.end_ms), index, TrimEdge::End));
     }
+    // Zoom segments are source-time camera spans: draw an amber band along the bottom
+    // of the track for each one (before the handles so they stay draggable above it).
+    for zoom in &state.zoom_segments {
+        let zoom_start_x = x_at(zoom.start_ms);
+        let zoom_end_x = x_at(zoom.end_ms).max(zoom_start_x + 2.0);
+        let band = Rect::from_min_max(
+            egui::pos2(zoom_start_x, track.bottom() - 12.0),
+            egui::pos2(zoom_end_x, track.bottom() - 4.0),
+        );
+        body.painter()
+            .rect_filled(band, CornerRadius::same(2), palette.warn);
+        if zoom_end_x - zoom_start_x >= 38.0 {
+            body.painter().text(
+                band.center(),
+                egui::Align2::CENTER_CENTER,
+                format!("{:.1}×", zoom.scale),
+                FontId::proportional(9.0),
+                palette.on_primary,
+            );
+        }
+    }
     let active_start_x = x_at(state.trim_start_ms());
     let active_end_x = x_at(state.trim_end_ms());
     for x in [active_start_x, active_end_x] {
@@ -1851,6 +2158,83 @@ pub fn render(
     body.add(Label::new(
         RichText::new(selection_text).size(12.0).color(palette.ink),
     ));
+
+    // Zoom segments: source-time camera plan shared with the WebView's demo model.
+    // The band above marks each span; this row adds a 2.0× zoom at the playhead or
+    // removes one. Draft autosave includes `zoomSegments` and export sends request.demo.
+    let mut zoom_added = false;
+    body.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add(Label::new(
+            RichText::new(pick(lang, "缩放段", "Zoom segments"))
+                .size(11.0)
+                .color(palette.muted),
+        ));
+        let can_add_zoom = state.can_add_zoom(payload);
+        let add_clicked = ui
+            .add_enabled_ui(can_add_zoom, |ui| {
+                widgets::button(
+                    ui,
+                    palette,
+                    pick(lang, "在播放头添加缩放", "Add zoom at playhead"),
+                    ButtonKind::Subtle,
+                )
+                .clicked()
+            })
+            .inner;
+        if add_clicked {
+            zoom_added = true;
+        }
+        ui.add(Label::new(
+            RichText::new(format!(
+                "{}/{}",
+                state.zoom_segments.len(),
+                MAX_ZOOM_SEGMENTS
+            ))
+            .size(11.0)
+            .color(palette.muted),
+        ));
+    });
+    if !state.zoom_segments.is_empty() {
+        let mut zoom_removed: Option<usize> = None;
+        body.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (index, zoom) in state.zoom_segments.iter().enumerate() {
+                ui.add(Label::new(
+                    RichText::new(format!(
+                        "{} {}: {:.2}× · {}–{}",
+                        pick(lang, "缩放", "Zoom"),
+                        index + 1,
+                        zoom.scale,
+                        format_time(zoom.start_ms),
+                        format_time(zoom.end_ms)
+                    ))
+                    .size(11.0)
+                    .color(palette.ink),
+                ));
+                if widgets::button(
+                    ui,
+                    palette,
+                    &format!("{} {}", pick(lang, "移除缩放", "Remove zoom"), index + 1),
+                    ButtonKind::Subtle,
+                )
+                .clicked()
+                {
+                    zoom_removed = Some(index);
+                }
+            }
+        });
+        if let Some(index) = zoom_removed {
+            if state.remove_zoom(index) {
+                state.mark_draft_dirty(now_s);
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    if zoom_added && state.add_zoom_at_cursor(payload) {
+        state.mark_draft_dirty(now_s);
+        ui.ctx().request_repaint();
+    }
 
     // Multi-range segment chips and the cut controls (split at playhead / delete segment).
     if state.keep_ranges.len() > 1 {
@@ -1987,8 +2371,8 @@ pub fn render(
         Label::new(
             RichText::new(pick(
                 lang,
-                "缩放、演示样式、音频增益等高级编辑：请点「在网页编辑器中打开」。",
-                "Zoom, demo style or audio gain: use “Open in web editor”.",
+                "演示样式、音频增益等高级编辑：请点「在网页编辑器中打开」。",
+                "Demo style or audio gain: use “Open in web editor”.",
             ))
             .size(11.0)
             .color(palette.muted),
@@ -2366,6 +2750,7 @@ pub fn render(
                     video_fps: state.video_fps,
                     gif_fps: state.gif_fps,
                     gif_edge: state.gif_edge,
+                    zoom_segments: state.zoom_segments.clone(),
                 };
             }
         });
@@ -2385,11 +2770,13 @@ pub fn render(
                 if now_s >= due {
                     state.draft_dirty_since_s = None;
                     state.inflight_ranges = Some(state.keep_ranges.clone());
+                    state.inflight_zooms = Some(state.zoom_segments.clone());
                     state.draft_status = DraftStatus::Saving;
                     state.draft_error.clear();
                     action = RecordEditorAction::SaveDraft {
                         expected_revision: state.revision,
                         ranges: state.keep_ranges.clone(),
+                        zoom_segments: state.zoom_segments.clone(),
                     };
                 } else {
                     ui.ctx()

@@ -119,7 +119,6 @@ test('record.editor-open-webview rejects projects without a native editor lease'
 
 test('stored advanced edits keep the project on the WebView editor even when native is allowed', async () => {
   const edits = [
-    { revision: 2, zoomSegments: [{ startMs: 0, endMs: 600, scale: 2 }] },
     { revision: 2, audioGainSegments: [{ startMs: 0, endMs: 100, gain: 2 }] },
     { revision: 2, format: 'gif' },
     { revision: 2, gif: { edge: 854, fps: 20 } },
@@ -135,6 +134,22 @@ test('stored advanced edits keep the project on the WebView editor even when nat
     assert.equal(h.calls.windows.length, 1, `WebView fallback: ${JSON.stringify(edit)}`)
     assert.equal(nativeEditorEditCompatible(edit), false)
   }
+})
+
+test('stored canonical zoom segments stay eligible for the native editor', async () => {
+  const zoom = { id: 'zoom-1', startMs: 0, endMs: 1200, scale: 2, focusX: 0.5, focusY: 0.5, easing: 'ease-in-out' }
+  const edit = { revision: 2, zoomSegments: [zoom] }
+  assert.equal(nativeEditorEditCompatible(edit), true)
+  assert.equal(
+    nativeEditorEditCompatible({ revision: 2, zoomSegments: [{ startMs: 0, endMs: 600, scale: 2 }] }),
+    false,
+    'non-canonical zoom segments stay on the WebView editor'
+  )
+  const h = createHarness({ edit })
+  const answer = await h.domain.openEditor('p1')
+  assert.equal(answer.ok, true)
+  assert.equal(h.calls.open.length, 1)
+  assert.equal(h.calls.windows.length, 0)
 })
 
 test('an untouched default edit stays eligible for the native editor', async () => {

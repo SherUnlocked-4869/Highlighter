@@ -200,7 +200,17 @@ test('nativeEditorEditCompatible accepts a valid multi-range edit and rejects ov
   assert.equal(nativeEditorEditCompatible({ ...base, keepRanges: [RANGES[1], RANGES[0]] }), false, 'unsorted')
   assert.equal(nativeEditorEditCompatible({ ...base, keepRanges: [{ id: 'a', startMs: 1000, endMs: 3000 }, { id: 'b', startMs: 2000, endMs: 4000 }] }), false, 'overlapping')
   assert.equal(nativeEditorEditCompatible({ ...base, keepRanges: [{ id: 'a', startMs: 3000, endMs: 1000 }] }), false, 'reversed')
-  assert.equal(nativeEditorEditCompatible({ ...base, keepRanges: RANGES, zoomSegments: [{ startMs: 0, endMs: 600, scale: 2 }] }), false, 'zoom still stays WebView')
+  const zoom = { id: 'zoom-1', startMs: 0, endMs: 1200, scale: 2, focusX: 0.5, focusY: 0.5, easing: 'ease-in-out' }
+  assert.equal(
+    nativeEditorEditCompatible({ ...base, keepRanges: RANGES, zoomSegments: [zoom] }),
+    true,
+    'canonical zoom segments ride the native timeline now'
+  )
+  assert.equal(
+    nativeEditorEditCompatible({ ...base, keepRanges: RANGES, zoomSegments: [{ startMs: 0, endMs: 600, scale: 2 }] }),
+    false,
+    'non-canonical zoom still stays WebView'
+  )
 })
 
 test('a real manifest round-trips a multi-range native draft through updateDraft CAS', async (t) => {

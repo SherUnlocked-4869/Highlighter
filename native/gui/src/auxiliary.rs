@@ -2544,6 +2544,7 @@ impl eframe::App for AuxApp {
                                 video_fps,
                                 gif_fps,
                                 gif_edge,
+                                zoom_segments,
                             } => {
                                 let segments = segments
                                     .iter()
@@ -2554,6 +2555,8 @@ impl eframe::App for AuxApp {
                                         })
                                     })
                                     .collect::<Vec<_>>();
+                                let zoom_segments =
+                                    aux_record_editor::zoom_segments_json(&zoom_segments);
                                 let id = self.bridge.call(
                                     "record.editor-export",
                                     serde_json::json!({
@@ -2564,7 +2567,8 @@ impl eframe::App for AuxApp {
                                         "quality": quality.as_str(),
                                         "videoFps": video_fps.as_str(),
                                         "gifFps": gif_fps,
-                                        "gifEdge": gif_edge
+                                        "gifEdge": gif_edge,
+                                        "zoomSegments": zoom_segments
                                     }),
                                 );
                                 self.record_editor_export_pending = Some(id);
@@ -2591,6 +2595,7 @@ impl eframe::App for AuxApp {
                             RecordEditorAction::SaveDraft {
                                 expected_revision,
                                 ranges,
+                                zoom_segments,
                             } => {
                                 let ranges = ranges
                                     .iter()
@@ -2602,12 +2607,15 @@ impl eframe::App for AuxApp {
                                         })
                                     })
                                     .collect::<Vec<_>>();
+                                let zoom_segments =
+                                    aux_record_editor::zoom_segments_json(&zoom_segments);
                                 let id = self.bridge.call(
                                     "record.editor-save-draft",
                                     serde_json::json!({
                                         "projectId": payload.project_id.as_str(),
                                         "expectedRevision": expected_revision,
-                                        "ranges": ranges
+                                        "ranges": ranges,
+                                        "zoomSegments": zoom_segments
                                     }),
                                 );
                                 self.record_editor_save_pending = Some(id);
