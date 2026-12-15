@@ -8,8 +8,9 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_capture_canvas::{
     clamp_selection, decode_image, move_selection, new_selection, render, resize_selection,
-    window_bounds, CanvasGeometry, CanvasHandle, CaptureCanvasAction, CaptureCanvasCtx,
-    CaptureCanvasPayload, CaptureCanvasState, MIN_SELECTION_SIZE,
+    window_bounds, AnnotationKind, CanvasAnnotation, CanvasGeometry, CanvasHandle, CanvasTool,
+    CaptureCanvasAction, CaptureCanvasCtx, CaptureCanvasPayload, CaptureCanvasState,
+    DEFAULT_ANNOTATION_COLOR, DEFAULT_ANNOTATION_WIDTH, MIN_ANNOTATION_SIZE, MIN_SELECTION_SIZE,
 };
 use highlighter_gui::aux_long_capture::ScreenRect;
 use highlighter_gui::i18n::{t, Language};
@@ -231,6 +232,7 @@ fn tiny_payload(selection: Option<ScreenRect>) -> CaptureCanvasPayload {
         scale_factor: 1.0,
         image_base64: base64_encode(&png_bytes(&screenshot)),
         image_path: String::new(),
+        annotations: Vec::new(),
     }
 }
 
@@ -243,6 +245,7 @@ fn payload() -> CaptureCanvasPayload {
         scale_factor: 1.0,
         image_base64: base64_encode(&png_bytes(&screenshot)),
         image_path: String::new(),
+        annotations: Vec::new(),
     }
 }
 
@@ -650,4 +653,479 @@ fn all_eight_handles_cover_their_edges_and_declare_a_resize_cursor() {
         CanvasHandle::East.cursor(),
         egui::CursorIcon::ResizeHorizontal
     );
+}
+
+#[test]
+fn payload_annotations_parse_every_kind_and_round_trip_through_json() {
+    let payload = CaptureCanvasPayload::parse(&serde_json::json!({
+        "captureBounds": { "x": 0, "y": 0, "width": 800, "height": 600 },
+        "annotations": [
+            { "kind": "rect", "points": [{ "x": 10, "y": 20 }, { "x": 110, "y": 80 }],
+              "color": "#ff3b30", "width": 4 },
+            { "type": "ellipse", "x": 20, "y": 30, "x2": 120, "y2": 90,
+              "color": "#1687ff", "width": 8 },
+            { "kind": "arrow", "points": [[5, 6], [40, 60]] },
+            { "kind": "line", "points": [[0, 0], [30, 30]], "width": 2 },
+            { "kind": "pen", "points": [[5, 5], [7, 9], [12, 14]], "color": "#34c759" },
+            { "kind": "highlight", "points": [[15, 20], [95, 60]], "color": "#ffcc00" },
+            { "kind": "text", "points": [[30, 40]], "text": "Note", "width": 18 },
+            { "kind": "bogus", "points": [[0, 0], [4, 4]] },
+            { "kind": "rect", "points": [[1, 1]] },
+            "not an annotation"
+        ]
+    }));
+    assert_eq!(payload.annotations.len(), 7);
+    assert_eq!(payload.annotations[0].kind, AnnotationKind::Rect);
+    assert_eq!(
+        payload.annotations[0].points,
+        vec![pos2(10.0, 20.0), pos2(110.0, 80.0)]
+    );
+    assert_eq!(
+        payload.annotations[0].color,
+        Color32::from_rgb(0xff, 0x3b, 0x30)
+    );
+    assert_eq!(payload.annotations[1].kind, AnnotationKind::Ellipse);
+    assert_eq!(
+        payload.annotations[1].points,
+        vec![pos2(20.0, 30.0), pos2(120.0, 90.0)]
+    );
+    assert_eq!(payload.annotations[1].width, 8.0);
+    assert_eq!(payload.annotations[2].kind, AnnotationKind::Arrow);
+    assert_eq!(payload.annotations[2].color, DEFAULT_ANNOTATION_COLOR);
+    assert_eq!(payload.annotations[2].width, DEFAULT_ANNOTATION_WIDTH);
+    assert_eq!(payload.annotations[3].kind, AnnotationKind::Line);
+    assert_eq!(payload.annotations[4].kind, AnnotationKind::Pen);
+    assert_eq!(payload.annotations[4].points.len(), 3);
+    assert_eq!(payload.annotations[5].kind, AnnotationKind::Highlight);
+    assert_eq!(payload.annotations[6].kind, AnnotationKind::Text);
+    assert_eq!(payload.annotations[6].text.as_deref(), Some("Note"));
+    assert_eq!(payload.annotations[6].width, 18.0);
+
+    for annotation in &payload.annotations {
+        assert_eq!(
+            CanvasAnnotation::parse(&annotation.to_json()).as_ref(),
+            Some(annotation)
+        );
+    }
+    let state = CaptureCanvasState::new(&payload);
+    assert_eq!(state.annotations, payload.annotations);
+    assert_eq!(state.tool, CanvasTool::Select);
+    assert!(!state.can_undo());
+    assert!(!state.can_redo());
+}
+
+#[test]
+fn source_pixels_map_through_the_scale_factor_and_letterboxing() {
+    let payload = CaptureCanvasPayload {
+        capture_bounds: ScreenRect::new(0.0, 0.0, 800.0, 600.0),
+        scale_factor: 1.25,
+        ..CaptureCanvasPayload::default()
+    };
+    let viewport = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 800.0));
+    let geometry = CanvasGeometry::new(&payload, viewport);
+    assert_eq!(geometry.scale, 1.0);
+    assert_eq!(geometry.source_scale, 1.25);
+    // 800x600 DIP at 1.25 is 1000x750 source pixels, letterboxed to y 100..700.
+    assert_eq!(geometry.source_size(), vec2(1000.0, 750.0));
+    assert_eq!(geometry.source_to_view(pos2(0.0, 0.0)), pos2(0.0, 100.0));
+    assert_eq!(
+        geometry.source_to_view(pos2(250.0, 375.0)),
+        pos2(200.0, 400.0)
+    );
+    assert_eq!(
+        geometry.view_to_source(pos2(200.0, 400.0)),
+        pos2(250.0, 375.0)
+    );
+    assert_eq!(geometry.source_len_to_view(4.0), 3.2);
+    // A fitted half-size view scales source pixels by 0.5 / 1.25 = 0.4.
+    let small = CanvasGeometry::new(
+        &payload,
+        Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0)),
+    );
+    assert_eq!(small.scale, 0.5);
+    assert_eq!(small.source_to_view(pos2(100.0, 100.0)), pos2(40.0, 40.0));
+}
+
+#[test]
+fn a_shape_tool_drag_creates_an_annotation_in_source_pixels() {
+    let mut payload = payload();
+    payload.scale_factor = 1.25;
+    let mut state = CaptureCanvasState::new(&payload);
+    state.tool = CanvasTool::Rect;
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    drag(&mut harness, pos2(300.0, 200.0), pos2(400.0, 300.0));
+    harness.run();
+
+    let state = &harness.state().state;
+    assert_eq!(state.annotations.len(), 1);
+    let annotation = &state.annotations[0];
+    assert_eq!(annotation.kind, AnnotationKind::Rect);
+    assert_eq!(
+        annotation.points,
+        vec![pos2(375.0, 250.0), pos2(500.0, 375.0)]
+    );
+    assert_eq!(annotation.color, DEFAULT_ANNOTATION_COLOR);
+    assert_eq!(annotation.width, DEFAULT_ANNOTATION_WIDTH);
+    // Drawing does not disturb the selection when a shape tool is active.
+    assert_eq!(state.selection, Some(SELECTION));
+    assert_eq!(state.undo_stack.len(), 1);
+    assert!(state.redo_stack.is_empty());
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::AnnotationAdded(annotation.clone()))
+    );
+    assert!(!harness
+        .state()
+        .actions
+        .iter()
+        .any(|action| matches!(action, CaptureCanvasAction::SelectionChanged(_))));
+}
+
+#[test]
+fn the_pen_tool_accumulates_a_source_pixel_polyline() {
+    let payload = tiny_payload(Some(SELECTION));
+    let mut state = CaptureCanvasState::new(&payload);
+    state.tool = CanvasTool::Pen;
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    move_pointer(&mut harness, pos2(300.0, 200.0));
+    press(&mut harness, pos2(300.0, 200.0), true);
+    for point in [pos2(330.0, 230.0), pos2(360.0, 250.0), pos2(400.0, 300.0)] {
+        move_pointer(&mut harness, point);
+    }
+    press(&mut harness, pos2(400.0, 300.0), false);
+    harness.run();
+
+    let state = &harness.state().state;
+    assert_eq!(state.annotations.len(), 1);
+    let annotation = &state.annotations[0];
+    assert_eq!(annotation.kind, AnnotationKind::Pen);
+    assert!(annotation.points.len() >= 3);
+    assert_eq!(annotation.points[0], pos2(300.0, 200.0));
+    assert_eq!(annotation.points.last(), Some(&pos2(400.0, 300.0)));
+    assert!(annotation.is_meaningful());
+    assert_eq!(state.selection, Some(SELECTION));
+}
+
+#[test]
+fn keyboard_undo_and_redo_step_the_annotation_history() {
+    let payload = tiny_payload(Some(SELECTION));
+    let mut state = CaptureCanvasState::new(&payload);
+    state.tool = CanvasTool::Rect;
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    drag(&mut harness, pos2(300.0, 200.0), pos2(400.0, 300.0));
+    harness.run();
+    let added = harness.state().state.annotations[0].clone();
+    assert_eq!(harness.state().state.undo_stack.len(), 1);
+
+    harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Z);
+    harness.run();
+    assert!(harness.state().state.annotations.is_empty());
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::AnnotationUndone)
+    );
+    assert!(harness.state().state.can_redo());
+
+    harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Y);
+    harness.run();
+    assert_eq!(harness.state().state.annotations, vec![added.clone()]);
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::AnnotationRedone)
+    );
+
+    harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Z);
+    harness.run();
+    assert!(harness.state().state.annotations.is_empty());
+    harness.key_press_modifiers(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Z);
+    harness.run();
+    assert_eq!(harness.state().state.annotations, vec![added]);
+}
+
+#[test]
+fn annotation_history_is_a_snapshot_stack_and_clear_is_undoable() {
+    let payload = tiny_payload(None);
+    let mut state = CaptureCanvasState::new(&payload);
+    assert!(!state.can_undo());
+    assert!(!state.can_redo());
+    assert!(!state.undo());
+    assert!(!state.redo());
+
+    let first = CanvasAnnotation::shape(
+        AnnotationKind::Rect,
+        pos2(10.0, 10.0),
+        pos2(60.0, 40.0),
+        DEFAULT_ANNOTATION_COLOR,
+        4.0,
+    );
+    let second = CanvasAnnotation::shape(
+        AnnotationKind::Line,
+        pos2(20.0, 20.0),
+        pos2(200.0, 120.0),
+        DEFAULT_ANNOTATION_COLOR,
+        4.0,
+    );
+    state.add_annotation(first.clone());
+    state.add_annotation(second.clone());
+    assert_eq!(state.undo_stack.len(), 2);
+    assert_eq!(state.annotations, vec![first.clone(), second.clone()]);
+
+    assert!(state.undo());
+    assert_eq!(state.annotations, vec![first.clone()]);
+    assert_eq!(state.redo_stack.len(), 1);
+    assert!(state.redo());
+    assert_eq!(state.annotations, vec![first.clone(), second.clone()]);
+    assert!(!state.can_redo());
+
+    assert!(state.undo());
+    state.add_annotation(first.clone());
+    assert!(!state.can_redo(), "a new edit clears the redo branch");
+    assert_eq!(state.annotations.len(), 2);
+
+    assert!(state.clear_annotations());
+    assert!(state.annotations.is_empty());
+    assert!(state.undo());
+    assert_eq!(state.annotations.len(), 2);
+    assert!(state.clear_annotations());
+    assert!(!state.clear_annotations());
+
+    assert!(!CanvasAnnotation::shape(
+        AnnotationKind::Rect,
+        pos2(0.0, 0.0),
+        pos2(2.0, 20.0),
+        DEFAULT_ANNOTATION_COLOR,
+        4.0,
+    )
+    .is_meaningful());
+    assert!(CanvasAnnotation::shape(
+        AnnotationKind::Rect,
+        pos2(0.0, 0.0),
+        pos2(MIN_ANNOTATION_SIZE, 20.0),
+        DEFAULT_ANNOTATION_COLOR,
+        4.0,
+    )
+    .is_meaningful());
+    assert!(CanvasAnnotation::shape(
+        AnnotationKind::Arrow,
+        pos2(0.0, 0.0),
+        pos2(0.0, MIN_ANNOTATION_SIZE),
+        DEFAULT_ANNOTATION_COLOR,
+        4.0,
+    )
+    .is_meaningful());
+    assert!(
+        !CanvasAnnotation::freehand(vec![pos2(1.0, 1.0)], DEFAULT_ANNOTATION_COLOR, 4.0)
+            .is_meaningful()
+    );
+}
+
+#[test]
+fn the_canvas_tool_strip_switches_tools_and_drives_undo_redo() {
+    let payload = tiny_payload(Some(SELECTION));
+    let state = CaptureCanvasState::new(&payload);
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    harness
+        .get_by_label(t(Language::ZhCn, "capture.toolbar.ellipse"))
+        .click();
+    harness.run();
+    assert_eq!(harness.state().state.tool, CanvasTool::Ellipse);
+    assert_eq!(harness.state().state.selection, Some(SELECTION));
+
+    drag(&mut harness, pos2(300.0, 200.0), pos2(450.0, 300.0));
+    harness.run();
+    {
+        let state = &harness.state().state;
+        assert_eq!(state.annotations.len(), 1);
+        assert_eq!(state.annotations[0].kind, AnnotationKind::Ellipse);
+        assert!(state.can_undo());
+        assert!(!state.can_redo());
+    }
+
+    harness
+        .get_by_label(t(Language::ZhCn, "capture.toolbar.undo"))
+        .click();
+    harness.run();
+    assert!(harness.state().state.annotations.is_empty());
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::AnnotationUndone)
+    );
+    assert!(harness.state().state.can_redo());
+
+    harness
+        .get_by_label(t(Language::ZhCn, "capture.toolbar.redo"))
+        .click();
+    harness.run();
+    assert_eq!(harness.state().state.annotations.len(), 1);
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::AnnotationRedone)
+    );
+
+    harness.get_by_label("清除标注").click();
+    harness.run();
+    assert!(harness.state().state.annotations.is_empty());
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::AnnotationsCleared)
+    );
+
+    harness
+        .get_by_label(t(Language::ZhCn, "capture.toolbar.select-tip"))
+        .click();
+    harness.run();
+    assert_eq!(harness.state().state.tool, CanvasTool::Select);
+}
+
+#[test]
+fn renders_annotations_above_the_screenshot_and_saves_an_annotation_frame() {
+    let payload = payload();
+    let mut state = CaptureCanvasState::new(&payload);
+    state.tool = CanvasTool::Highlight;
+    let red = Color32::from_rgb(0xff, 0x3b, 0x30);
+    let blue = Color32::from_rgb(0x16, 0x87, 0xff);
+    let green = Color32::from_rgb(0x34, 0xc7, 0x59);
+    let orange = Color32::from_rgb(0xff, 0x95, 0x00);
+    let yellow = Color32::from_rgb(0xff, 0xcc, 0x00);
+    state.add_annotation(CanvasAnnotation::shape(
+        AnnotationKind::Rect,
+        pos2(330.0, 190.0),
+        pos2(570.0, 290.0),
+        red,
+        4.0,
+    ));
+    state.add_annotation(CanvasAnnotation::shape(
+        AnnotationKind::Ellipse,
+        pos2(590.0, 190.0),
+        pos2(750.0, 290.0),
+        blue,
+        4.0,
+    ));
+    state.add_annotation(CanvasAnnotation::shape(
+        AnnotationKind::Arrow,
+        pos2(420.0, 500.0),
+        pos2(620.0, 430.0),
+        blue,
+        4.0,
+    ));
+    state.add_annotation(CanvasAnnotation::shape(
+        AnnotationKind::Line,
+        pos2(300.0, 450.0),
+        pos2(500.0, 490.0),
+        orange,
+        4.0,
+    ));
+    state.add_annotation(CanvasAnnotation::freehand(
+        vec![
+            pos2(560.0, 320.0),
+            pos2(590.0, 350.0),
+            pos2(620.0, 330.0),
+            pos2(650.0, 380.0),
+            pos2(690.0, 360.0),
+        ],
+        green,
+        4.0,
+    ));
+    state.add_annotation(CanvasAnnotation::shape(
+        AnnotationKind::Highlight,
+        pos2(340.0, 300.0),
+        pos2(520.0, 370.0),
+        yellow,
+        4.0,
+    ));
+    state.add_annotation(CanvasAnnotation::label(
+        pos2(350.0, 400.0),
+        "Annotated",
+        Color32::from_rgb(0x11, 0x11, 0x11),
+        20.0,
+    ));
+
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    let image = harness
+        .render()
+        .expect("wgpu renderer should produce an image");
+    assert_eq!((image.width(), image.height()), (WIDTH, HEIGHT));
+
+    let count = |predicate: &dyn Fn(&[u8; 4]) -> bool| {
+        image.pixels().filter(|pixel| predicate(&pixel.0)).count()
+    };
+    assert!(
+        count(&|p| p[0] > 200 && p[1] < 110 && p[2] < 110) > 300,
+        "the red rectangle outline should be visible"
+    );
+    assert!(
+        count(&|p| p[2] > 200 && p[0] < 100) > 300,
+        "the blue ellipse and arrow should be visible"
+    );
+    assert!(
+        count(&|p| p[1] > 150 && p[0] < 110 && p[2] < 140) > 100,
+        "the green pen polyline should be visible"
+    );
+    assert!(
+        count(&|p| p[0] > 210 && p[1] > 110 && p[1] < 190 && p[2] < 80) > 100,
+        "the orange line should be visible"
+    );
+
+    // The highlight lightens/tints the screenshot underneath: its blue channel drops.
+    let original = sample_screenshot(WIDTH, HEIGHT);
+    let before = original.get_pixel(500, 350).0;
+    let after = image.get_pixel(500, 350).0;
+    assert!(
+        after[2] + 20 < before[2],
+        "highlight should tint the screenshot: {after:?} vs {before:?}"
+    );
+
+    save_screenshot(&image, "capture-canvas-annotations");
+}
+
+#[test]
+fn annotation_actions_carry_the_capture_canvas_bridge_payload() {
+    let annotation = CanvasAnnotation::shape(
+        AnnotationKind::Rect,
+        pos2(10.0, 20.0),
+        pos2(110.0, 80.0),
+        Color32::from_rgb(0xff, 0x3b, 0x30),
+        4.0,
+    );
+    let added = CaptureCanvasAction::AnnotationAdded(annotation.clone())
+        .bridge_payload()
+        .expect("annotation action payload");
+    assert_eq!(added["action"], "annotation-added");
+    assert_eq!(added["annotation"]["kind"], "rect");
+    assert_eq!(added["annotation"]["color"], "#ff3b30");
+    assert_eq!(added["annotation"]["width"], 4.0);
+    assert_eq!(added["annotation"]["points"][0][0], 10.0);
+
+    assert_eq!(
+        CaptureCanvasAction::AnnotationUndone
+            .bridge_payload()
+            .unwrap()["action"],
+        "annotation-undone"
+    );
+    assert_eq!(
+        CaptureCanvasAction::AnnotationRedone
+            .bridge_payload()
+            .unwrap()["action"],
+        "annotation-redone"
+    );
+    assert_eq!(
+        CaptureCanvasAction::AnnotationsCleared
+            .bridge_payload()
+            .unwrap()["action"],
+        "annotations-cleared"
+    );
+
+    let selection = CaptureCanvasAction::SelectionChanged(SELECTION)
+        .bridge_payload()
+        .unwrap();
+    assert_eq!(selection["action"], "selection-changed");
+    assert_eq!(selection["selectionBounds"]["width"], 520.0);
+    assert_eq!(selection["selectionBounds"]["height"], 360.0);
+    assert!(CaptureCanvasAction::None.bridge_payload().is_none());
+    assert!(CaptureCanvasAction::Close.bridge_payload().is_none());
 }

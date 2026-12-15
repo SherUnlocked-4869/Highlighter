@@ -1,25 +1,35 @@
-//! Native capture canvas seed (`--window capture-canvas`).
+//! Native capture canvas (`--window capture-canvas`).
 //!
-//! The first native slice of the screenshot editor canvas: decode the screenshot
-//! (base64 PNG or a file path), paint it aspect-fit into the window, dim what lies
-//! outside the selection (the shipped `rgba(0,0,0,.46)` mask), draw the accent
-//! dashed selection border with its eight 8x8 handles and the size badge, and run
-//! a simple selection gesture: drag outside to draw a new rectangle, drag inside
-//! to move it, drag a handle to resize it. A finished gesture emits
+//! The native screenshot editor canvas: decode the screenshot (base64 PNG or a
+//! file path), paint it aspect-fit into the window, dim what lies outside the
+//! selection (the shipped `rgba(0,0,0,.46)` mask), draw the accent dashed
+//! selection border with its eight 8x8 handles and the size badge, and run the
+//! selection gesture: drag outside to draw a new rectangle, drag inside to move
+//! it, drag a handle to resize it. A finished gesture emits
 //! [`CaptureCanvasAction::SelectionChanged`] in screen DIP.
 //!
-//! Still WebView-only: annotations (pen / shapes / text / serial / watermark /
-//! mosaic / magnifier), undo-redo, the document editor, export composition and
-//! the product entry (the capture domain still opens the WebView editor).
+//! Round 30 adds annotation drawing: a [`CanvasAnnotation`] model in source
+//! pixels (rect / ellipse / arrow / line / pen polyline / translucent highlight
+//! / text label), source-to-view geometry mapping, a small in-canvas tool strip
+//! (tools + undo / redo / clear) and Ctrl+Z / Ctrl+Y history. With `Select` the
+//! selection gestures stay active; with a shape tool a drag creates an
+//! annotation; the pen accumulates a polyline. A commit / undo / redo emits the
+//! matching [`CaptureCanvasAction`] for the capture domain.
+//!
+//! Still WebView-only: text / serial / watermark / mosaic / magnifier
+//! composition, export, OCR and the product entry (the capture domain still
+//! opens the WebView editor). The annotation actions are shaped for the future
+//! `capture.canvas-action` handler, which does not exist yet.
 
 use egui::{
-    Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke, StrokeKind,
-    TextureHandle, TextureOptions, Ui, Vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke,
+    StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
 };
 
 use crate::aux_long_capture::ScreenRect;
 use crate::i18n::{pick, t, Language};
 use crate::theme::{display_font, Palette};
+use crate::ui::widgets::{self, ButtonKind};
 
 /// The WebView's shipped selection mask `rgba(0,0,0,.46)` (`capture.js` renderOverlay).
 pub const SELECTION_MASK_ALPHA: u8 = 117;
@@ -32,6 +42,326 @@ pub const MIN_SELECTION_SIZE: f32 = 3.0;
 /// Selection border dash and gap (`capture.js`: `setLineDash([4,3])`).
 pub const BORDER_DASH: f32 = 4.0;
 pub const BORDER_GAP: f32 = 3.0;
+/// Default annotation stroke width in source pixels (the medium preset, 4).
+pub const DEFAULT_ANNOTATION_WIDTH: f32 = 4.0;
+/// The capture toolbar's shipped annotation colour (`#ff3b30`).
+pub const DEFAULT_ANNOTATION_COLOR: Color32 = crate::aux_capture_toolbar::DEFAULT_COLOR;
+/// The WebView medium highlight alpha (0.28) as an alpha byte.
+pub const HIGHLIGHT_FILL_ALPHA: u8 = 71;
+/// A gesture shorter than this (source pixels) does not commit an annotation.
+pub const MIN_ANNOTATION_SIZE: f32 = 3.0;
+
+/// Drawing tools the canvas understands. `Select` keeps the selection gestures;
+/// the rest create annotations in source-pixel coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CanvasTool {
+    #[default]
+    Select,
+    Rect,
+    Ellipse,
+    Arrow,
+    Line,
+    Pen,
+    Highlight,
+}
+
+impl CanvasTool {
+    pub fn all() -> [CanvasTool; 7] {
+        [
+            Self::Select,
+            Self::Rect,
+            Self::Ellipse,
+            Self::Arrow,
+            Self::Line,
+            Self::Pen,
+            Self::Highlight,
+        ]
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "rect" | "rectangle" => Self::Rect,
+            "ellipse" | "oval" => Self::Ellipse,
+            "arrow" => Self::Arrow,
+            "line" => Self::Line,
+            "pen" | "freehand" => Self::Pen,
+            "highlight" => Self::Highlight,
+            _ => Self::Select,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Select => "select",
+            Self::Rect => "rect",
+            Self::Ellipse => "ellipse",
+            Self::Arrow => "arrow",
+            Self::Line => "line",
+            Self::Pen => "pen",
+            Self::Highlight => "highlight",
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Select => "capture.toolbar.select-tip",
+            Self::Rect => "capture.toolbar.rect",
+            Self::Ellipse => "capture.toolbar.ellipse",
+            Self::Arrow => "capture.toolbar.arrow",
+            Self::Line => "capture.toolbar.line",
+            Self::Pen => "capture.toolbar.pen",
+            Self::Highlight => "capture.toolbar.highlight",
+        }
+    }
+
+    /// The annotation kind a drag with this tool creates (`None` for select).
+    pub fn annotation_kind(self) -> Option<AnnotationKind> {
+        match self {
+            Self::Select => None,
+            Self::Rect => Some(AnnotationKind::Rect),
+            Self::Ellipse => Some(AnnotationKind::Ellipse),
+            Self::Arrow => Some(AnnotationKind::Arrow),
+            Self::Line => Some(AnnotationKind::Line),
+            Self::Pen => Some(AnnotationKind::Pen),
+            Self::Highlight => Some(AnnotationKind::Highlight),
+        }
+    }
+}
+
+/// The kinds of annotation the native canvas paints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnnotationKind {
+    Rect,
+    Ellipse,
+    Arrow,
+    Line,
+    Pen,
+    Highlight,
+    Text,
+}
+
+impl AnnotationKind {
+    pub fn parse(value: &str) -> Option<Self> {
+        let name = value.trim().to_ascii_lowercase().replace(['_', '-'], "");
+        match name.as_str() {
+            "rect" | "rectangle" | "box" => Some(Self::Rect),
+            "ellipse" | "oval" | "circle" => Some(Self::Ellipse),
+            "arrow" => Some(Self::Arrow),
+            "line" => Some(Self::Line),
+            "pen" | "freehand" | "polyline" => Some(Self::Pen),
+            "highlight" | "highlighter" => Some(Self::Highlight),
+            "text" | "label" => Some(Self::Text),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Rect => "rect",
+            Self::Ellipse => "ellipse",
+            Self::Arrow => "arrow",
+            Self::Line => "line",
+            Self::Pen => "pen",
+            Self::Highlight => "highlight",
+            Self::Text => "text",
+        }
+    }
+}
+
+/// One annotation in source-screenshot pixels.
+///
+/// `points[0]` is the press anchor and `points[1]` the release pointer for the
+/// two-point kinds; box kinds use their bounding rectangle, while `Arrow` and
+/// `Line` keep the drag direction. `Pen` stores the sampled polyline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanvasAnnotation {
+    pub kind: AnnotationKind,
+    pub points: Vec<Pos2>,
+    pub color: Color32,
+    /// Stroke width in source pixels (font size for `Text`).
+    pub width: f32,
+    pub text: Option<String>,
+}
+
+impl CanvasAnnotation {
+    pub fn shape(
+        kind: AnnotationKind,
+        anchor: Pos2,
+        pointer: Pos2,
+        color: Color32,
+        width: f32,
+    ) -> Self {
+        Self {
+            kind,
+            points: vec![anchor, pointer],
+            color,
+            width,
+            text: None,
+        }
+    }
+
+    pub fn freehand(points: Vec<Pos2>, color: Color32, width: f32) -> Self {
+        Self {
+            kind: AnnotationKind::Pen,
+            points,
+            color,
+            width,
+            text: None,
+        }
+    }
+
+    pub fn label(at: Pos2, text: impl Into<String>, color: Color32, width: f32) -> Self {
+        Self {
+            kind: AnnotationKind::Text,
+            points: vec![at],
+            color,
+            width,
+            text: Some(text.into()),
+        }
+    }
+
+    /// Bounding rectangle in source pixels.
+    pub fn bounds(&self) -> Option<Rect> {
+        let first = *self.points.first()?;
+        let mut min = first;
+        let mut max = first;
+        for point in &self.points {
+            min.x = min.x.min(point.x);
+            min.y = min.y.min(point.y);
+            max.x = max.x.max(point.x);
+            max.y = max.y.max(point.y);
+        }
+        Some(Rect::from_min_max(min, max))
+    }
+
+    /// Whether a finished gesture is large enough to commit.
+    pub fn is_meaningful(&self) -> bool {
+        match self.kind {
+            AnnotationKind::Text => self
+                .text
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty()),
+            AnnotationKind::Pen => {
+                self.points.len() >= 2
+                    && self
+                        .points
+                        .windows(2)
+                        .map(|pair| pair[0].distance(pair[1]))
+                        .sum::<f32>()
+                        >= MIN_ANNOTATION_SIZE
+            }
+            AnnotationKind::Line | AnnotationKind::Arrow => {
+                match (self.points.first(), self.points.get(1)) {
+                    (Some(a), Some(b)) => a.distance(*b) >= MIN_ANNOTATION_SIZE,
+                    _ => false,
+                }
+            }
+            _ => self.bounds().is_some_and(|bounds| {
+                bounds.width() >= MIN_ANNOTATION_SIZE && bounds.height() >= MIN_ANNOTATION_SIZE
+            }),
+        }
+    }
+
+    /// The `capture.canvas-action` annotation object.
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut value = serde_json::json!({
+            "kind": self.kind.id(),
+            "points": self.points.iter().map(|point| [point.x, point.y]).collect::<Vec<_>>(),
+            "color": crate::aux_capture_toolbar::annotation_color_hex(self.color),
+            "width": self.width,
+        });
+        if let Some(text) = &self.text {
+            value["text"] = serde_json::Value::String(text.clone());
+        }
+        value
+    }
+
+    /// Parse one `annotations` entry (our `kind`/`points` schema, also the
+    /// WebView `type` + `x/y/x2/y2` shape object).
+    pub fn parse(value: &serde_json::Value) -> Option<Self> {
+        let object = value.as_object()?;
+        let kind = object
+            .get("kind")
+            .or_else(|| object.get("type"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(AnnotationKind::parse)?;
+        let mut points = object
+            .get("points")
+            .and_then(serde_json::Value::as_array)
+            .map(|list| list.iter().filter_map(parse_point).collect::<Vec<_>>())
+            .unwrap_or_default();
+        if points.is_empty() {
+            if let Some(start) = parse_point(value) {
+                points.push(start);
+                if kind != AnnotationKind::Text {
+                    let end = match (json_number(object, "x2"), json_number(object, "y2")) {
+                        (Some(x2), Some(y2)) => Some(Pos2::new(x2, y2)),
+                        (Some(x2), None) => Some(Pos2::new(x2, start.y)),
+                        (None, Some(y2)) => Some(Pos2::new(start.x, y2)),
+                        (None, None) => {
+                            match (json_number(object, "w"), json_number(object, "h")) {
+                                (Some(w), Some(h)) => Some(Pos2::new(start.x + w, start.y + h)),
+                                _ => None,
+                            }
+                        }
+                    };
+                    points.push(end.unwrap_or(start));
+                }
+            }
+        }
+        match kind {
+            AnnotationKind::Text => points.truncate(1),
+            AnnotationKind::Pen => {
+                if points.is_empty() {
+                    return None;
+                }
+            }
+            _ => {
+                if points.len() < 2 {
+                    return None;
+                }
+                points.truncate(2);
+            }
+        }
+        Some(Self {
+            kind,
+            points,
+            color: object
+                .get("color")
+                .and_then(serde_json::Value::as_str)
+                .and_then(crate::aux_capture_toolbar::parse_annotation_color)
+                .unwrap_or(DEFAULT_ANNOTATION_COLOR),
+            width: json_number(object, "width")
+                .filter(|width| *width > 0.0)
+                .unwrap_or(DEFAULT_ANNOTATION_WIDTH),
+            text: object
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+        })
+    }
+}
+
+fn json_number(object: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<f32> {
+    object
+        .get(key)
+        .and_then(serde_json::Value::as_f64)
+        .filter(|number| number.is_finite())
+        .map(|number| number as f32)
+}
+
+fn parse_point(value: &serde_json::Value) -> Option<Pos2> {
+    if let Some(array) = value.as_array() {
+        let x = array.first()?.as_f64()? as f32;
+        let y = array.get(1)?.as_f64()? as f32;
+        return (x.is_finite() && y.is_finite()).then_some(Pos2::new(x, y));
+    }
+    let object = value.as_object()?;
+    Some(Pos2::new(
+        json_number(object, "x")?,
+        json_number(object, "y")?,
+    ))
+}
 
 /// One of the eight selection resize handles (corners first, then edge midpoints).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +431,8 @@ pub struct CaptureCanvasPayload {
     pub image_base64: String,
     /// Path to a PNG on disk, an alternative to `imageBase64`.
     pub image_path: String,
+    /// Initial annotated shapes in source pixels (`annotations` payload array).
+    pub annotations: Vec<CanvasAnnotation>,
 }
 
 impl Default for CaptureCanvasPayload {
@@ -112,6 +444,7 @@ impl Default for CaptureCanvasPayload {
             scale_factor: 1.0,
             image_base64: String::new(),
             image_path: String::new(),
+            annotations: Vec::new(),
         }
     }
 }
@@ -172,6 +505,16 @@ impl CaptureCanvasPayload {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            annotations: json
+                .get("annotations")
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(CanvasAnnotation::parse)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -230,11 +573,18 @@ pub struct CanvasGeometry {
     pub screen: ScreenRect,
     pub view: Rect,
     pub scale: f32,
+    /// Screenshot source pixels per screen DIP (`payload.scale_factor`).
+    pub source_scale: f32,
 }
 
 impl CanvasGeometry {
     pub fn new(payload: &CaptureCanvasPayload, viewport: Rect) -> Self {
         let screen = payload.image_bounds();
+        let source_scale = if payload.scale_factor.is_finite() && payload.scale_factor > 0.0 {
+            payload.scale_factor
+        } else {
+            1.0
+        };
         let usable = screen.width > 0.0
             && screen.height > 0.0
             && viewport.width() > 0.0
@@ -244,6 +594,7 @@ impl CanvasGeometry {
                 screen,
                 view: viewport,
                 scale: 1.0,
+                source_scale,
             };
         }
         let scale = (viewport.width() / screen.width).min(viewport.height() / screen.height);
@@ -252,6 +603,7 @@ impl CanvasGeometry {
             screen,
             view: Rect::from_center_size(viewport.center(), size),
             scale,
+            source_scale,
         }
     }
 
@@ -278,6 +630,42 @@ impl CanvasGeometry {
 
     pub fn delta_to_screen(&self, delta: Vec2) -> Vec2 {
         delta / self.scale
+    }
+
+    /// Width and height of the screenshot in source pixels.
+    pub fn source_size(&self) -> Vec2 {
+        Vec2::new(
+            self.screen.width * self.source_scale,
+            self.screen.height * self.source_scale,
+        )
+    }
+
+    /// View pixels per source pixel.
+    pub fn view_per_source(&self) -> f32 {
+        self.scale / self.source_scale.max(f32::EPSILON)
+    }
+
+    /// Map a source-pixel annotation point (origin top-left of the screenshot)
+    /// to where the screenshot is painted in the window.
+    pub fn source_to_view(&self, point: Pos2) -> Pos2 {
+        let factor = self.view_per_source();
+        Pos2::new(
+            self.view.min.x + point.x * factor,
+            self.view.min.y + point.y * factor,
+        )
+    }
+
+    /// The inverse: a view point to source-pixel annotation coordinates.
+    pub fn view_to_source(&self, point: Pos2) -> Pos2 {
+        let factor = self.view_per_source().max(f32::EPSILON);
+        Pos2::new(
+            (point.x - self.view.min.x) / factor,
+            (point.y - self.view.min.y) / factor,
+        )
+    }
+
+    pub fn source_len_to_view(&self, length: f32) -> f32 {
+        length * self.view_per_source()
     }
 }
 
@@ -361,12 +749,24 @@ pub fn new_selection(anchor: Pos2, pointer: Pos2, bounds: ScreenRect) -> ScreenR
     ScreenRect::new(ax.min(px), ay.min(py), (ax - px).abs(), (ay - py).abs())
 }
 
-/// Per-window capture canvas state: the selection in screen DIP plus the transient drag.
+/// Per-window capture canvas state: the selection in screen DIP, the annotation
+/// list in source pixels, the active tool and the annotation undo/redo history.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaptureCanvasState {
     /// `None` is the WebView's "nothing selected yet" state: the screenshot stays dimmed.
     pub selection: Option<ScreenRect>,
     drag: Option<DragState>,
+    /// Committed annotations in source pixels, painted in array order (last on top).
+    pub annotations: Vec<CanvasAnnotation>,
+    /// Active drawing tool. `Select` runs the round-29 selection gestures.
+    pub tool: CanvasTool,
+    /// Colour and source-pixel width used by the next annotation.
+    pub color: Color32,
+    pub width: f32,
+    /// Annotation snapshots before each change, oldest first.
+    pub undo_stack: Vec<Vec<CanvasAnnotation>>,
+    pub redo_stack: Vec<Vec<CanvasAnnotation>>,
+    draft: Option<CanvasAnnotation>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -395,11 +795,67 @@ impl CaptureCanvasState {
         Self {
             selection,
             drag: None,
+            annotations: payload.annotations.clone(),
+            tool: CanvasTool::Select,
+            color: DEFAULT_ANNOTATION_COLOR,
+            width: DEFAULT_ANNOTATION_WIDTH,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            draft: None,
         }
     }
 
     pub fn dragging(&self) -> bool {
-        self.drag.is_some()
+        self.drag.is_some() || self.draft.is_some()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    fn snapshot_undo(&mut self) {
+        self.undo_stack.push(self.annotations.clone());
+        self.redo_stack.clear();
+    }
+
+    /// Commit one annotation: a snapshot lands on the undo stack and redo is cleared.
+    pub fn add_annotation(&mut self, annotation: CanvasAnnotation) {
+        self.snapshot_undo();
+        self.annotations.push(annotation);
+    }
+
+    /// Step the annotation list back one snapshot. Returns whether anything changed.
+    pub fn undo(&mut self) -> bool {
+        let Some(previous) = self.undo_stack.pop() else {
+            return false;
+        };
+        self.redo_stack
+            .push(std::mem::replace(&mut self.annotations, previous));
+        true
+    }
+
+    /// Re-apply the newest undone snapshot. Returns whether anything changed.
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        self.undo_stack
+            .push(std::mem::replace(&mut self.annotations, next));
+        true
+    }
+
+    /// Remove every annotation as one undoable step.
+    pub fn clear_annotations(&mut self) -> bool {
+        if self.annotations.is_empty() {
+            return false;
+        }
+        self.snapshot_undo();
+        self.annotations.clear();
+        true
     }
 }
 
@@ -410,8 +866,44 @@ pub enum CaptureCanvasAction {
     None,
     /// A selection gesture finished: the selection in screen DIP (`selectionBounds`).
     SelectionChanged(ScreenRect),
+    /// A drawing gesture committed an annotation (source pixels).
+    AnnotationAdded(CanvasAnnotation),
+    /// Ctrl+Z or the undo button stepped the annotation list back.
+    AnnotationUndone,
+    /// Ctrl+Y / Ctrl+Shift+Z or the redo button re-applied a snapshot.
+    AnnotationRedone,
+    /// The clear button emptied the annotation list as one undoable step.
+    AnnotationsCleared,
     /// Escape: close the canvas (the host also treats Escape globally).
     Close,
+}
+
+impl CaptureCanvasAction {
+    /// The body of a `capture.canvas-action` bridge call (`None` for local
+    /// actions: `None` and `Close`).
+    pub fn bridge_payload(&self) -> Option<serde_json::Value> {
+        Some(match self {
+            Self::None | Self::Close => return None,
+            Self::SelectionChanged(selection) => serde_json::json!({
+                "action": "selection-changed",
+                "selectionBounds": {
+                    "x": selection.x,
+                    "y": selection.y,
+                    "width": selection.width,
+                    "height": selection.height
+                }
+            }),
+            Self::AnnotationAdded(annotation) => serde_json::json!({
+                "action": "annotation-added",
+                "annotation": annotation.to_json(),
+            }),
+            Self::AnnotationUndone => serde_json::json!({ "action": "annotation-undone" }),
+            Self::AnnotationRedone => serde_json::json!({ "action": "annotation-redone" }),
+            Self::AnnotationsCleared => {
+                serde_json::json!({ "action": "annotations-cleared" })
+            }
+        })
+    }
 }
 
 /// Borrowed host services needed by [`render`].
@@ -511,7 +1003,257 @@ fn missing_image(ui: &mut Ui, palette: &Palette, lang: Language, area: Rect) {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
 }
 
-/// Draw one frame of the native capture canvas seed.
+fn annotation_view_rect(annotation: &CanvasAnnotation, geometry: &CanvasGeometry) -> Option<Rect> {
+    let start = *annotation.points.first()?;
+    let end = *annotation.points.get(1)?;
+    Some(Rect::from_two_pos(
+        geometry.source_to_view(start),
+        geometry.source_to_view(end),
+    ))
+}
+
+fn paint_arrow(painter: &egui::Painter, start: Pos2, end: Pos2, stroke: Stroke) {
+    let delta = end - start;
+    let length = delta.length();
+    if length < 1.0 {
+        return;
+    }
+    let direction = delta / length;
+    let normal = Vec2::new(-direction.y, direction.x);
+    let head = (stroke.width * 4.0).clamp(8.0, length * 0.5);
+    let base = end - direction * head;
+    painter.line_segment([start, end], stroke);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            end,
+            base + normal * (head * 0.5),
+            base - normal * (head * 0.5),
+        ],
+        stroke.color,
+        Stroke::NONE,
+    ));
+}
+
+/// Paint one annotation: source-pixel points map through the canvas geometry,
+/// and stroke widths / text size scale with the same source-to-view factor.
+fn paint_annotation(
+    painter: &egui::Painter,
+    geometry: &CanvasGeometry,
+    annotation: &CanvasAnnotation,
+) {
+    let stroke = Stroke::new(
+        geometry.source_len_to_view(annotation.width).max(1.0),
+        annotation.color,
+    );
+    match annotation.kind {
+        AnnotationKind::Rect => {
+            if let Some(rect) = annotation_view_rect(annotation, geometry) {
+                painter.rect_stroke(rect, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            }
+        }
+        AnnotationKind::Ellipse => {
+            if let Some(rect) = annotation_view_rect(annotation, geometry) {
+                painter.add(egui::Shape::ellipse_stroke(
+                    rect.center(),
+                    rect.size() / 2.0,
+                    stroke,
+                ));
+            }
+        }
+        AnnotationKind::Arrow => {
+            if let (Some(start), Some(end)) = (annotation.points.first(), annotation.points.get(1))
+            {
+                paint_arrow(
+                    painter,
+                    geometry.source_to_view(*start),
+                    geometry.source_to_view(*end),
+                    stroke,
+                );
+            }
+        }
+        AnnotationKind::Line => {
+            if let (Some(start), Some(end)) = (annotation.points.first(), annotation.points.get(1))
+            {
+                painter.line_segment(
+                    [
+                        geometry.source_to_view(*start),
+                        geometry.source_to_view(*end),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        AnnotationKind::Pen => {
+            let points: Vec<Pos2> = annotation
+                .points
+                .iter()
+                .map(|point| geometry.source_to_view(*point))
+                .collect();
+            match points.as_slice() {
+                [] => {}
+                [only] => {
+                    painter.circle_filled(*only, (stroke.width / 2.0).max(1.0), stroke.color);
+                }
+                _ => {
+                    painter.add(egui::Shape::line(points, stroke));
+                }
+            }
+        }
+        AnnotationKind::Highlight => {
+            if let Some(rect) = annotation_view_rect(annotation, geometry) {
+                let color = annotation.color;
+                painter.rect_filled(
+                    rect,
+                    CornerRadius::same(2),
+                    Color32::from_rgba_unmultiplied(
+                        color.r(),
+                        color.g(),
+                        color.b(),
+                        HIGHLIGHT_FILL_ALPHA,
+                    ),
+                );
+            }
+        }
+        AnnotationKind::Text => {
+            if let (Some(at), Some(text)) = (annotation.points.first(), annotation.text.as_deref())
+            {
+                if !text.is_empty() {
+                    let size = geometry.source_len_to_view(annotation.width).max(12.0);
+                    painter.text(
+                        geometry.source_to_view(*at),
+                        Align2::LEFT_TOP,
+                        text,
+                        FontId::proportional(size),
+                        annotation.color,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn undo_shortcut_pressed(ui: &Ui) -> bool {
+    ui.input_mut(|input| {
+        input.consume_shortcut(&egui::KeyboardShortcut::new(
+            egui::Modifiers::COMMAND,
+            egui::Key::Z,
+        )) || input.consume_shortcut(&egui::KeyboardShortcut::new(
+            egui::Modifiers::CTRL,
+            egui::Key::Z,
+        ))
+    })
+}
+
+fn redo_shortcut_pressed(ui: &Ui) -> bool {
+    ui.input_mut(|input| {
+        [
+            egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::Z,
+            ),
+            egui::KeyboardShortcut::new(
+                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                egui::Key::Z,
+            ),
+            egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Y),
+            egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::Y),
+        ]
+        .iter()
+        .any(|shortcut| input.consume_shortcut(shortcut))
+    })
+}
+
+fn clamp_to_rect(point: Pos2, rect: Rect) -> Pos2 {
+    Pos2::new(
+        point.x.clamp(rect.min.x, rect.max.x),
+        point.y.clamp(rect.min.y, rect.max.y),
+    )
+}
+
+/// In-canvas tool strip: the seven tools plus undo / redo / clear. It lives on
+/// the foreground layer above the stage interaction.
+fn draw_tool_strip(
+    ui: &mut Ui,
+    state: &mut CaptureCanvasState,
+    palette: &Palette,
+    lang: Language,
+) -> CaptureCanvasAction {
+    let mut action = CaptureCanvasAction::None;
+    let ctx = ui.ctx().clone();
+    egui::Area::new(egui::Id::new("capture-canvas-tool-strip"))
+        .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -12.0))
+        .order(egui::Order::Foreground)
+        .movable(false)
+        .show(&ctx, |ui| {
+            egui::Frame::new()
+                .fill(palette.surface)
+                .stroke(Stroke::new(1.0_f32, palette.line_2))
+                .corner_radius(CornerRadius::same(palette.radius_lg))
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for tool in CanvasTool::all() {
+                            let kind = if state.tool == tool {
+                                ButtonKind::Primary
+                            } else {
+                                ButtonKind::Subtle
+                            };
+                            if widgets::button(ui, palette, t(lang, tool.label_key()), kind)
+                                .clicked()
+                                && state.tool != tool
+                            {
+                                state.tool = tool;
+                                state.draft = None;
+                            }
+                        }
+                        ui.separator();
+                        ui.add_enabled_ui(state.can_undo(), |ui| {
+                            if widgets::button(
+                                ui,
+                                palette,
+                                t(lang, "capture.toolbar.undo"),
+                                ButtonKind::Subtle,
+                            )
+                            .clicked()
+                                && state.undo()
+                            {
+                                action = CaptureCanvasAction::AnnotationUndone;
+                            }
+                        });
+                        ui.add_enabled_ui(state.can_redo(), |ui| {
+                            if widgets::button(
+                                ui,
+                                palette,
+                                t(lang, "capture.toolbar.redo"),
+                                ButtonKind::Subtle,
+                            )
+                            .clicked()
+                                && state.redo()
+                            {
+                                action = CaptureCanvasAction::AnnotationRedone;
+                            }
+                        });
+                        ui.add_enabled_ui(!state.annotations.is_empty(), |ui| {
+                            if widgets::button(
+                                ui,
+                                palette,
+                                pick(lang, "清除标注", "Clear"),
+                                ButtonKind::Subtle,
+                            )
+                            .clicked()
+                                && state.clear_annotations()
+                            {
+                                action = CaptureCanvasAction::AnnotationsCleared;
+                            }
+                        });
+                    });
+                });
+        });
+    action
+}
+
+/// Draw one frame of the native capture canvas.
 pub fn render(
     ui: &mut Ui,
     payload: &CaptureCanvasPayload,
@@ -524,6 +1266,11 @@ pub fn render(
     let viewport = ui.max_rect();
     let geometry = CanvasGeometry::new(payload, viewport);
     let bounds = geometry.screen;
+    if redo_shortcut_pressed(ui) && state.redo() {
+        action = CaptureCanvasAction::AnnotationRedone;
+    } else if undo_shortcut_pressed(ui) && state.undo() {
+        action = CaptureCanvasAction::AnnotationUndone;
+    }
 
     ui.painter()
         .rect_filled(viewport, CornerRadius::ZERO, palette.bg);
@@ -548,6 +1295,13 @@ pub fn render(
                 Color32::from_rgba_premultiplied(0, 0, 0, SELECTION_MASK_ALPHA),
             );
         }
+    }
+
+    for annotation in &state.annotations {
+        paint_annotation(ui.painter(), &geometry, annotation);
+    }
+    if let Some(draft) = &state.draft {
+        paint_annotation(ui.painter(), &geometry, draft);
     }
 
     if let Some(selection) = selection_view {
@@ -605,8 +1359,12 @@ pub fn render(
         });
     }
 
-    if state.drag.is_none() {
-        let hint = t(lang, "capture.tip.drag");
+    if state.drag.is_none() && state.draft.is_none() {
+        let hint = if state.tool == CanvasTool::Select {
+            t(lang, "capture.tip.drag")
+        } else {
+            pick(lang, "拖动绘制标注", "Drag to draw")
+        };
         let galley =
             ui.painter()
                 .layout_no_wrap(hint.to_owned(), display_font(12.0), Color32::WHITE);
@@ -635,85 +1393,148 @@ pub fn render(
         Sense::click_and_drag(),
     );
     if let Some(pointer) = stage.hover_pos() {
-        let cursor = match state.selection {
-            Some(selection) => {
-                let sel = geometry.to_view(selection);
-                if let Some(handle) = hit_handle(sel, pointer) {
-                    handle.cursor()
-                } else if sel.contains(pointer) {
-                    CursorIcon::Move
-                } else {
-                    CursorIcon::Crosshair
+        let cursor = if state.tool == CanvasTool::Select {
+            match state.selection {
+                Some(selection) => {
+                    let sel = geometry.to_view(selection);
+                    if let Some(handle) = hit_handle(sel, pointer) {
+                        handle.cursor()
+                    } else if sel.contains(pointer) {
+                        CursorIcon::Move
+                    } else {
+                        CursorIcon::Crosshair
+                    }
                 }
+                None => CursorIcon::Crosshair,
             }
-            None => CursorIcon::Crosshair,
+        } else {
+            CursorIcon::Crosshair
         };
         ui.ctx().set_cursor_icon(cursor);
     }
 
-    if stage.drag_started() {
-        if let Some(pointer_view) = stage.interact_pointer_pos() {
-            let press_view = ui
-                .input(|input| input.pointer.press_origin())
-                .unwrap_or(pointer_view);
-            let press = geometry.point_to_screen(press_view);
-            let pointer = geometry.point_to_screen(pointer_view);
-            let kind = match state.selection {
-                Some(selection) => {
-                    let sel = geometry.to_view(selection);
-                    if let Some(handle) = hit_handle(sel, press_view) {
-                        DragKind::Resize(handle)
-                    } else if sel.contains(press_view) {
-                        DragKind::Move
-                    } else {
-                        DragKind::New { anchor: press }
+    if state.tool == CanvasTool::Select {
+        if stage.drag_started() {
+            if let Some(pointer_view) = stage.interact_pointer_pos() {
+                let press_view = ui
+                    .input(|input| input.pointer.press_origin())
+                    .unwrap_or(pointer_view);
+                let press = geometry.point_to_screen(press_view);
+                let pointer = geometry.point_to_screen(pointer_view);
+                let kind = match state.selection {
+                    Some(selection) => {
+                        let sel = geometry.to_view(selection);
+                        if let Some(handle) = hit_handle(sel, press_view) {
+                            DragKind::Resize(handle)
+                        } else if sel.contains(press_view) {
+                            DragKind::Move
+                        } else {
+                            DragKind::New { anchor: press }
+                        }
+                    }
+                    None => DragKind::New { anchor: press },
+                };
+                if matches!(kind, DragKind::New { .. }) {
+                    state.selection = None;
+                }
+                state.drag = Some(DragState {
+                    kind,
+                    last_pointer: pointer - geometry.delta_to_screen(stage.drag_delta()),
+                    start_selection: state.selection,
+                });
+            }
+        }
+
+        if stage.dragged() {
+            if let (Some(pointer_view), Some(drag)) = (stage.interact_pointer_pos(), state.drag) {
+                let pointer = geometry.point_to_screen(pointer_view);
+                let delta = pointer - drag.last_pointer;
+                if let Some(active) = state.drag.as_mut() {
+                    active.last_pointer = pointer;
+                }
+                let current = state.selection.unwrap_or_default();
+                state.selection = Some(match drag.kind {
+                    DragKind::New { anchor } => new_selection(anchor, pointer, bounds),
+                    DragKind::Move => move_selection(current, bounds, delta.x, delta.y),
+                    DragKind::Resize(handle) => {
+                        resize_selection(current, bounds, handle, delta.x, delta.y)
+                    }
+                });
+            }
+        }
+
+        if stage.drag_stopped() {
+            if let Some(drag) = state.drag.take() {
+                let mut selection = state.selection;
+                if matches!(drag.kind, DragKind::New { .. })
+                    && selection.is_some_and(|selection| {
+                        selection.width < MIN_SELECTION_SIZE
+                            || selection.height < MIN_SELECTION_SIZE
+                    })
+                {
+                    selection = None;
+                    state.selection = None;
+                }
+                if let Some(selection) = selection {
+                    if state.selection != drag.start_selection {
+                        action = CaptureCanvasAction::SelectionChanged(selection);
                     }
                 }
-                None => DragKind::New { anchor: press },
-            };
-            if matches!(kind, DragKind::New { .. }) {
-                state.selection = None;
             }
-            state.drag = Some(DragState {
-                kind,
-                last_pointer: pointer - geometry.delta_to_screen(stage.drag_delta()),
-                start_selection: state.selection,
-            });
         }
-    }
-
-    if stage.dragged() {
-        if let (Some(pointer_view), Some(drag)) = (stage.interact_pointer_pos(), state.drag) {
-            let pointer = geometry.point_to_screen(pointer_view);
-            let delta = pointer - drag.last_pointer;
-            if let Some(active) = state.drag.as_mut() {
-                active.last_pointer = pointer;
-            }
-            let current = state.selection.unwrap_or_default();
-            state.selection = Some(match drag.kind {
-                DragKind::New { anchor } => new_selection(anchor, pointer, bounds),
-                DragKind::Move => move_selection(current, bounds, delta.x, delta.y),
-                DragKind::Resize(handle) => {
-                    resize_selection(current, bounds, handle, delta.x, delta.y)
+    } else if let Some(kind) = state.tool.annotation_kind() {
+        let clip_view = state
+            .selection
+            .map(|selection| geometry.to_view(selection))
+            .unwrap_or(geometry.view);
+        if stage.drag_started() {
+            if let Some(pointer_view) = stage.interact_pointer_pos() {
+                let press_view = ui
+                    .input(|input| input.pointer.press_origin())
+                    .unwrap_or(pointer_view);
+                let anchor = geometry.view_to_source(clamp_to_rect(press_view, clip_view));
+                let pointer = geometry.view_to_source(clamp_to_rect(pointer_view, clip_view));
+                if kind == AnnotationKind::Pen {
+                    let mut points = vec![anchor];
+                    if anchor.distance(pointer) > 0.5 {
+                        points.push(pointer);
+                    }
+                    state.draft =
+                        Some(CanvasAnnotation::freehand(points, state.color, state.width));
+                } else {
+                    state.draft = Some(CanvasAnnotation::shape(
+                        kind,
+                        anchor,
+                        pointer,
+                        state.color,
+                        state.width,
+                    ));
                 }
-            });
-        }
-    }
-
-    if stage.drag_stopped() {
-        if let Some(drag) = state.drag.take() {
-            let mut selection = state.selection;
-            if matches!(drag.kind, DragKind::New { .. })
-                && selection.is_some_and(|selection| {
-                    selection.width < MIN_SELECTION_SIZE || selection.height < MIN_SELECTION_SIZE
-                })
-            {
-                selection = None;
-                state.selection = None;
             }
-            if let Some(selection) = selection {
-                if state.selection != drag.start_selection {
-                    action = CaptureCanvasAction::SelectionChanged(selection);
+        }
+        if stage.dragged() {
+            if let (Some(pointer_view), Some(draft)) =
+                (stage.interact_pointer_pos(), state.draft.as_mut())
+            {
+                let pointer = geometry.view_to_source(clamp_to_rect(pointer_view, clip_view));
+                if draft.kind == AnnotationKind::Pen {
+                    if draft
+                        .points
+                        .last()
+                        .is_none_or(|last| last.distance(pointer) >= 1.0)
+                    {
+                        draft.points.push(pointer);
+                    }
+                } else if let Some(end) = draft.points.get_mut(1) {
+                    *end = pointer;
+                }
+            }
+        }
+        if stage.drag_stopped() {
+            if let Some(draft) = state.draft.take() {
+                if draft.is_meaningful() {
+                    state.add_annotation(draft.clone());
+                    action = CaptureCanvasAction::AnnotationAdded(draft);
                 }
             }
         }
@@ -722,6 +1543,11 @@ pub fn render(
     if action == CaptureCanvasAction::None && ui.input(|input| input.key_pressed(egui::Key::Escape))
     {
         action = CaptureCanvasAction::Close;
+    }
+
+    let strip_action = draw_tool_strip(ui, state, palette, lang);
+    if strip_action != CaptureCanvasAction::None {
+        action = strip_action;
     }
 
     action

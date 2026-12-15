@@ -2418,31 +2418,19 @@ impl eframe::App for AuxApp {
                             lang: self.lang,
                             image: image.as_ref(),
                         };
-                        match aux_capture_canvas::render(
+                        let action = aux_capture_canvas::render(
                             ui,
                             &payload,
                             &mut self.capture_canvas_state,
                             &canvas_ctx,
-                        ) {
-                            CaptureCanvasAction::None => {}
-                            CaptureCanvasAction::Close => close = true,
-                            CaptureCanvasAction::SelectionChanged(selection) => {
-                                // No main-process handler exists yet (seed round): the host
-                                // emits the shape the capture domain will read.
-                                if self.bridge.online() {
-                                    self.bridge.call(
-                                        "capture.canvas-action",
-                                        serde_json::json!({
-                                            "action": "selection-changed",
-                                            "selectionBounds": {
-                                                "x": selection.x,
-                                                "y": selection.y,
-                                                "width": selection.width,
-                                                "height": selection.height
-                                            }
-                                        }),
-                                    );
-                                }
+                        );
+                        if action == CaptureCanvasAction::Close {
+                            close = true;
+                        } else if self.bridge.online() {
+                            // No main-process handler exists yet (seed round): the host
+                            // emits the shape the capture domain will read.
+                            if let Some(payload) = action.bridge_payload() {
+                                self.bridge.call("capture.canvas-action", payload);
                             }
                         }
                     });
