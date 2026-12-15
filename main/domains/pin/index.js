@@ -1967,11 +1967,12 @@ function createPinDomain(deps) {
     const bounds = readPinBounds(win)
     if (!bounds) return false
     // The native toolbar's annotate entry. Long captures keep it off (the strip
-    // is not re-annotated through the capture editor), as do editable snapshots
-    // and OCR text layers (the eligibility gate above already keeps those off
-    // this host); a native live pin is eligible because the annotate action
-    // freezes its live session first, like the WebView context menu does.
-    const annotate = !data.longCapture && !data.pinEditable && !data.textAnnotations
+    // is not re-annotated through the capture editor), as do editable snapshots;
+    // the shared eligibility helper keeps editable text layers off this host, while
+    // an ocrSupplement-only layer is read-only and stays annotatable (round 31).
+    // A native live pin is eligible because the annotate action freezes its live
+    // session first, like the WebView context menu does.
+    const annotate = !data.longCapture && !data.pinEditable && !nativeTextLayerNeedsWebView(data.textAnnotations)
     const payload = {
       pinId,
       imageBase64: image.bytes.toString('base64'),
