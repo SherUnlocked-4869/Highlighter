@@ -703,3 +703,56 @@ delta so no pointer movement is lost.
 - `cargo fmt --check` / clippy / `npm run check` ok；`npm run build:gui` → 10,312,704 bytes；7 条 --smoke（含 capture-canvas）exit 0。
 - gui-* node tests 32 passed。
 
+
+## 第 31 轮（2026-12-15 上午）：long 引擎默认+预览 / canvas 桥+opt-in 接管 / pin OCR 文字层 / record 多段 timeline
+
+四条支线从 bf29fe3 并行：1453bad → 64a50e7 → 3380c6d → 61977e1。
+
+### long-capture 原生引擎默认 + 主进程预览（1453bad）
+- native engine 默认启用（native controller active 时）；HIGHLIGHTER_NATIVE_LONG_ENGINE=0/false/no/off 回滚 WebView engine。
+  attach 失败（无 getDisplayCapture 等）→ 不发 native-engine passive 命令，WebView engine 继续；runtime frame error →
+  paused/confidence 0/controllerSnapshot().error，toggle 重试清错。
+- 新 main/services/long-capture-preview.js（226 行）：LongCapturePreviewReporter + buildLongCapturePreview /
+  planLongCapturePreview——从 session.strips[].filePath 用 sharp extract/resize/composite 合成 trimmed stitched extent，
+  max edge 360，base64 ≤320KiB，400ms coalescing single-flight，dispose 清理，过期结果丢弃；engine onStrip + domain
+  trim/addStrip 失效；写 state.controllerPreview，controllerSnapshot 恢复 previewBase64/W/H。
+- tests：long-capture-native-engine 25 + 新 long-capture-native-preview 15；long-capture node 88 passed；c8 行覆盖 99.1%/97.6%。
+  仍：主线程计算；无真实 Electron 抓帧验证；预览每次全量重算。
+
+### capture canvas 桥 + opt-in 接管（64a50e7）
+- gui-commands + capture 域：capture.canvas-state（{selection,annotations,canUndo,canRedo}）与 capture.canvas-action
+  （selection-changed / annotation-added/undone/redone/cleared；参数校验；selection clamp 到 captureBounds；annotations
+  ≤200、≤10000 点、undo/redo 快照栈）；状态在 win._captureCanvasState。
+- HIGHLIGHTER_NATIVE_CAPTURE_CANVAS=1 + guiHost.enabled：普通截图 init 后 openNativeCanvasForCapture 打开
+  --window capture-canvas（displayBounds/captureBounds/selectionBounds:null/scaleFactor/imageBase64/annotations:[]）；
+  capture:init.nativeCanvas=true → body.native-canvas 隐藏 #backgroundStage/#stage/#sizeBadge/#tip；selectState manual；
+  canvas exit → capture:native-canvas false 恢复 WebView stage（owner 守卫）；main.js 加 deps（移 4 空行仍 1245 行）。
+- tests：新 test/capture-canvas-bridge.test.js 17；capture-* + gui-* 559。**未默认**；导出未合成 native annotations
+  （只同步 selection）；toolbar 点击仍只命令 WebView canvas；无 Rust state poller。
+
+### pin OCR 文字层 + ocr 识别动作（3380c6d）
+- aux_pin：payload ocrBlocks（textAnnotations.ocrSupplement 的有界 copy，≤200 block、text≤400、4 角）；图片 mesh 之后
+  按 zoom/pan/rotation 映射画只读 OCR 框+文字；右键 隐藏/显示文字层、复制识别文字、识别文字（OCR）；toolbar 识别文字。
+- ocr-blocks / ocr-status pin-session 命令（auxiliary.rs）；PinAction::RecognizeText / CopyOcrText；状态徽标
+  recognizing/empty/failed；图像替换清层。
+- main：仅 ocrSupplement 的 textAnnotations 不再强制 WebView（layers/ranges 仍 WebView）；pinFromCapture('ocr') 改走
+  原生 pin，ready 后 runPinRecognition('ocr')；publishNative 发 ocr-blocks（箱坐标按 image width 缩放）+ ocr-status；
+  afterAction copy/copy-and-close 照旧。
+- tests：新 test/pin-native-ocr-layer.test.js 5；all pin 357；aux_pin 45 ktest（+7）；pin-ocr-layer-{light,dark}.png。
+  仍 WebView：translate/annotate 动作、可编辑 text-annotation layers/ranges；export 不含 OCR 框。
+
+### record editor 多段 timeline（61977e1）
+- Rust：RecordEditorPayload 解析全部 project.edit.keepRanges → keep_ranges/active_range（normalize：丢无效、sort、去重叠）；
+  trim_start/end = active range，duration = total kept；段块渲染（active 高亮 + 手柄）、段 chip 选择、边界邻段 clamp、
+  在播放头拆分（≥100ms/段、≤20 段）、删除当前段（>1 才显示）、reset 回整段、播放跳过空段。
+- SaveDraft 带 ranges（bridge 校验 1–20 段/≥100ms/不重叠，CAS 写入）；Export 带 segments → bridgeEditorExport →
+  request.segments（共享 normalizer 支持）；nativeEditorEditCompatible 接受合法多段（zoom/demo/audio 仍 WebView）。
+- tests：aux_record_editor 42 ktest（+9）；新 test/record-editor-multirange.test.js 6；record-editor-multirange.png；
+  记录域 309 + recording 402 passed。仍：zoom/demo/audio、Alt+F4 flush、timeline undo、last segment 不可删。
+
+### 合并后全量门禁（第 31 轮）
+- `cargo test` → 375 passed / 0 failed / 2 ignored（44 lib + 331 集成）。
+- `npm test` 首跑 4101 tests：4099 pass / 2 fail（clipboard lease round 95 已知 flake + u02-pin-renderer-runtime 的
+  latin-i glyph parity 在与 cargo 并行的高负载下失败）；两者 standalone 通过 → 全量复跑 **4101 passed / 0 failed**。
+- `cargo fmt --check` / clippy / `npm run check` ok；`npm run build:gui` → 10,348,544 bytes；7 条 --smoke exit 0。
+- gui-* node tests 32 passed。
