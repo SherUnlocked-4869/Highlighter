@@ -756,3 +756,42 @@ delta so no pointer movement is lost.
   latin-i glyph parity 在与 cargo 并行的高负载下失败）；两者 standalone 通过 → 全量复跑 **4101 passed / 0 failed**。
 - `cargo fmt --check` / clippy / `npm run check` ok；`npm run build:gui` → 10,348,544 bytes；7 条 --smoke exit 0。
 - gui-* node tests 32 passed。
+
+## 第 32 轮（2026-12-15 上午晚些）：canvas 导出合成 / pin OCR 导出 / record undo+close / QA 修复
+
+四条支线从 f060672 并行：QA 修复 cf6a43a → canvas 合成 1a005c7 → pin OCR 导出 dfc5f72 → record undo/close fa1ff4d。
+
+### 原生 capture canvas 导出合成（1a005c7）
+- 新 main/services/capture-canvas-compose.js：captureSourcePixelRect、planCaptureCanvasExport、buildCaptureCanvasOverlaySvg、
+  composeCaptureCanvasExport（sharp metadata→extract→SVG overlay→PNG）；返回 {bytes,width,height,crop,annotationCount}，80MP 预算。
+- 坐标：annotations 绝对源截图像素；selection screen DIP → crop 同 WebView getSourcePixelRect（逐字节一致，100/125% DPI）。
+- 渲染 mirror aux_capture_canvas：rect 内描边/圆角、ellipse、line、round-cap pen、arrow 实心头、highlight alpha 0.28、text（多行 XML escape）。
+- capture 域：canvas 打开时保留 win._nativeCanvasSource；copy/save/pin/exportPdf 在 native canvas 有 selection/annotations 时用 composed PNG，失败回退 WebView buffer；exportPdf 丢 stale dataUrl。
+- tests：新 capture-canvas-compose.test.js 21（像素级、clipping、125% DPI、四路径集成、fallback）。**仍 opt-in**。
+  仍缺：text/serial/watermark/mosaic/magnifier、text 编辑、toolbar↔canvas 联动、Rust state poller、output-style/cursor overlay 合成。
+
+### 原生 pin OCR 层纳入导出（dfc5f72）
+- planNativePinView 增 ocrBlocks 映射（zoom/rotation/pan/scaleFactor/clip；<1pt 丢弃、showText ≥10×10pt、font 62% box height clamp 8–22pt、
+  radius 2pt、stroke 1pt）；composeNativePinView 增 SVG OCR overlay（fill #e9f3ff alpha 235、stroke #1686e5、text #143658、wrap/clip 200 block/400 char）；
+  exportPinView/PDF 均含，返回 ocrBlocks/ocrOverlay。
+- pin 域镜像 win._pinOcrBlocks/_pinOcrVisible；native ocr-visibility 动作；aux_pin PinAction::OcrVisibility → pin.action ocr-visibility。
+- tests：新 pin-native-export-ocr.test.js 10；aux_pin 45 ktest。仍：translate 动作、可编辑 layers/ranges、annotation scan。
+
+### record editor timeline undo/redo + close flush（fa1ff4d）
+- RecordEditorState：undo_stack/redo_stack（limit 50）+ per-gesture snapshot；split/delete/reset/边界拖动入栈（一次拖动一步、no-op 不入栈、新编辑清 redo）；
+  undo/redo clamp active_range 并停播放。UI Undo/Redo 按钮 + Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z（rename 输入框打开时不抢）；undo 标脏 → debounce 草稿保存。
+- OS close / Alt+F4：viewport close_requested → request_close → CancelClose + 强制 debounce SaveDraft → 保存 reply 后关窗；record-editor 不再 quit_on_blur；
+  Back/Rerecord/OpenWebView 前 flush（defer_action_when_dirty）。
+- tests：aux_record_editor 50 ktest（+8）；新 record-editor-undo-close.test.js 6。仍缺：zoom segments、demo/event track、audio gain/silence；Electron quit 的 kill 未 flush。
+
+### QA 复核（cf6a43a）
+- 确认并修复：ocrSupplement-only 的原生 pin 在 round 31 后 annotate 被 false（startNativePinWindow 仍判 !data.textAnnotations）→ 改用
+  !nativeTextLayerNeedsWebView(...)；新 test/pin-native-ocr-annotate.test.js 2。
+- QA 低置信观察（未修）：native long engine error 未在 Rust state 渲染；LongCaptureNativeEngine.reset() 不 bump generation（极窄 race）；
+  capture canvas 过小选区清空本地但 no selection-changed；main.js 1245 满额。
+
+### 合并后全量门禁（第 32 轮）
+- `cargo test` → 383 passed / 0 failed / 2 ignored（44 lib + 339 集成）。
+- `npm test` → 4140 passed / 0 failed（单跑、未与 cargo 并行）。
+- `cargo fmt --check` / clippy / `npm run check` ok；`npm run build:gui` → 10,359,808 bytes；7 条 --smoke exit 0。
+- gui-* node tests 32 passed。
