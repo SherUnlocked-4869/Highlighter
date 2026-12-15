@@ -34,6 +34,8 @@ const {
   DEFAULT_WIDTH: CAPTURE_TOOLBAR_DEFAULT_WIDTH,
   TOOL_STYLE_TOOLS: CAPTURE_TOOLBAR_STYLE_TOOLS
 } = require('../../../capture/annotation-style')
+// Round 32: compose the native capture-canvas annotations into the exported pixels.
+const { composeCaptureCanvasExport } = require('../../services/capture-canvas-compose')
 
 const NATIVE_CAPTURE_TIMEOUT_MS = 5000
 const ELECTRON_CAPTURE_TIMEOUT_MS = 4000
@@ -438,7 +440,9 @@ function createCaptureDomain(deps) {
     // guiHost injection as the toolbar; absent/disabled keeps the WebView stage.
     canOpenNativeCaptureCanvas = null,
     openNativeCaptureCanvas = null,
-    closeNativeCaptureCanvas = null
+    closeNativeCaptureCanvas = null,
+    // Round 32: optional seam for tests; the real composer lives in capture-canvas-compose.js.
+    composeCaptureCanvas = composeCaptureCanvasExport
   } = deps
 
   function exportResultService() {
@@ -1143,6 +1147,9 @@ function createCaptureDomain(deps) {
     if (!opened) return false
     win._nativeCaptureCanvas = true
     win._captureCanvasState = { selection: null, annotations: [], undoStack: [], redoStack: [] }
+    // Round 32: keep the original screenshot for export composition. renderReady nulls
+    // `_captureInit.imageBuffer`; the composer needs the full source until the canvas exits.
+    win._nativeCanvasSource = buffer
     nativeCaptureCanvasOwner = win
     init.nativeCanvas = true
     return true
@@ -1156,6 +1163,7 @@ function createCaptureDomain(deps) {
     if (!win || win._nativeCaptureCanvas !== true) return
     win._nativeCaptureCanvas = false
     win._captureCanvasState = null
+    win._nativeCanvasSource = null
     if (nativeCaptureCanvasOwner === win) nativeCaptureCanvasOwner = null
     if (win.isDestroyed()) return
     if (win._captureInit) win._captureInit.nativeCanvas = false
@@ -1168,6 +1176,7 @@ function createCaptureDomain(deps) {
     if (!win || win._nativeCaptureCanvas !== true) return false
     win._nativeCaptureCanvas = false
     win._captureCanvasState = null
+    win._nativeCanvasSource = null
     if (win._captureInit) win._captureInit.nativeCanvas = false
     if (nativeCaptureCanvasOwner !== win) return false
     nativeCaptureCanvasOwner = null
@@ -1177,6 +1186,56 @@ function createCaptureDomain(deps) {
       log('Native capture canvas close failed:', error?.message || String(error))
     }
     return true
+  }
+
+  // ---- Native capture canvas export composition (round 32) --------------------------
+  // The WebView capture page never receives the native annotations, so its copy/save/
+  // pin buffer is the bare screenshot crop. When the opt-in native canvas is active,
+  // snapshot the source screenshot + selection + annotations BEFORE any close clears
+  // them, then compose the same export in the main process (capture-canvas-compose.js).
+  // Returns null when the canvas is not active or has neither a selection nor an
+  // annotation: every non-canvas capture keeps the renderer-supplied buffer unchanged.
+  function nativeCanvasComposeJob(win, meta) {
+    if (!win || win._nativeCaptureCanvas !== true) return null
+    const state = win._captureCanvasState
+    const source = win._nativeCanvasSource
+    if (!state || !Buffer.isBuffer(source) || source.length === 0) return null
+    const hasAnnotations = Array.isArray(state.annotations) && state.annotations.length > 0
+    const fallbackSelection = meta && meta.selectionBounds && typeof meta.selectionBounds === 'object'
+      ? meta.selectionBounds
+      : null
+    const selection = state.selection || fallbackSelection
+    if (!state.selection && !hasAnnotations) return null
+    if (!selection) return null
+    const init = win._captureInit || {}
+    return {
+      source,
+      captureBounds: init.captureBounds || init.displayBounds || null,
+      selection: {
+        x: Number(selection.x) || 0,
+        y: Number(selection.y) || 0,
+        width: Number(selection.width ?? selection.w) || 0,
+        height: Number(selection.height ?? selection.h) || 0
+      },
+      annotations: cloneCanvasAnnotations(state.annotations || []),
+      scaleFactor: Number(init.scaleFactor) || 1
+    }
+  }
+
+  async function composeNativeCanvasBuffer(job) {
+    if (!job) return null
+    try {
+      const composed = await composeCaptureCanvas(job.source, {
+        captureBounds: job.captureBounds,
+        selection: job.selection,
+        annotations: job.annotations,
+        scaleFactor: job.scaleFactor
+      })
+      if (composed && Buffer.isBuffer(composed.bytes) && composed.bytes.length) return composed.bytes
+    } catch (error) {
+      log('Native capture canvas export composition failed:', error?.message || String(error))
+    }
+    return null
   }
 
   async function createSmartSelectSession() {
@@ -2057,10 +2116,12 @@ function createCaptureDomain(deps) {
       copy: async (_event, { imageBuffer, dataUrl, meta } = {}) => {
         // 复制同样消耗已落的序号（Enter 走的就是这条路径）—— 与 save/pin/... 同一回报口径。
         reportCaptureSerial(meta)
-        const buffer = imageDataToBuffer(imageBuffer ?? dataUrl)
+        let buffer = imageDataToBuffer(imageBuffer ?? dataUrl)
         if (!buffer.length) throw new Error('截图图片数据为空')
-        const image = nativeImage.createFromBuffer(buffer)
         const captureWindow = BrowserWindow.fromWebContents(_event.sender)
+        const canvasJob = nativeCanvasComposeJob(captureWindow, meta)
+        if (canvasJob) buffer = (await composeNativeCanvasBuffer(canvasJob)) || buffer
+        const image = nativeImage.createFromBuffer(buffer)
         const skipHistory = resolveSkipHistory(captureWindow, meta)
         // B01 (plan items 05/12): the private publication is awaited and its receipt is
         // reported as-is. The history/auto-save decisions below are computed from the
@@ -2101,7 +2162,9 @@ function createCaptureDomain(deps) {
       save: (event, { imageBuffer, dataUrl, meta, fast } = {}) => {
         reportCaptureSerial(meta)
         const captureWindow = BrowserWindow.fromWebContents(event.sender)
-        const buffer = imageDataToBuffer(imageBuffer ?? dataUrl)
+        let buffer = imageDataToBuffer(imageBuffer ?? dataUrl)
+        // Snapshot before close() clears the native canvas state.
+        const canvasJob = nativeCanvasComposeJob(captureWindow, meta)
         const skipHistory = resolveSkipHistory(captureWindow, meta)
         // B01: an explicit save is the user's own file and is ALWAYS written; only the
         // history row is suppressed. The plan is frozen here, before the window closes,
@@ -2110,6 +2173,7 @@ function createCaptureDomain(deps) {
         if (captureWindow && !captureWindow.isDestroyed()) captureWindow.close()
         setImmediate(async () => {
           try {
+            if (canvasJob) buffer = (await composeNativeCanvasBuffer(canvasJob)) || buffer
             if (!buffer.length) throw new Error('截图图片数据为空')
             const filePath = await saveImageBuffer(buffer, { fast: !!fast })
             if (filePath) scheduleHistoryWrite(captureWindow, plan, buffer, meta)
@@ -2128,9 +2192,11 @@ function createCaptureDomain(deps) {
       },
       pin: async (event, { imageBuffer, dataUrl, meta, copy, retry } = {}) => {
         reportCaptureSerial(meta)
-        const buffer = imageDataToBuffer(imageBuffer ?? dataUrl)
+        let buffer = imageDataToBuffer(imageBuffer ?? dataUrl)
         if (!buffer.length) throw new Error('截图图片数据为空')
         const captureWindow = BrowserWindow.fromWebContents(event.sender)
+        const canvasJob = nativeCanvasComposeJob(captureWindow, meta)
+        if (canvasJob) buffer = (await composeNativeCanvasBuffer(canvasJob)) || buffer
         const skipHistory = resolveSkipHistory(captureWindow, meta)
         // U02 / DEV-01: strip the editable snapshot from the meta ONCE, before the retry
         // receipt, the history write or the pin window copies meta anywhere.
@@ -2235,8 +2301,19 @@ function createCaptureDomain(deps) {
       },
       exportPdf: async (event, { imageBuffer, dataUrl, meta, mode } = {}) => {
         reportCaptureSerial(meta)
-        const buffer = imageDataToBuffer(imageBuffer ?? dataUrl)
+        let buffer = imageDataToBuffer(imageBuffer ?? dataUrl)
         if (!buffer.length) throw new Error('截图图片数据为空')
+        const captureWindow = BrowserWindow.fromWebContents(event.sender)
+        const canvasJob = nativeCanvasComposeJob(captureWindow, meta)
+        let pdfDataUrl = dataUrl
+        if (canvasJob) {
+          const composed = await composeNativeCanvasBuffer(canvasJob)
+          if (composed) {
+            buffer = composed
+            // The renderer's data URL is the bare crop: never let the PDF reuse it.
+            pdfDataUrl = undefined
+          }
+        }
         // 以 PNG 头部为准：meta.width/height 属于导出坐标系，PNG 才是真正要打印的像素。
         const pngSize = readPngSize(buffer)
         const pxW = pngSize?.width || Number(meta?.width)
@@ -2248,7 +2325,7 @@ function createCaptureDomain(deps) {
           rootDirectory,
           pxW,
           pxH,
-          dataUrl: typeof dataUrl === 'string' && dataUrl.startsWith('data:') ? dataUrl : undefined,
+          dataUrl: typeof pdfDataUrl === 'string' && pdfDataUrl.startsWith('data:') ? pdfDataUrl : undefined,
           // 截图是物理像素：96 × scaleFactor 还原 1:1 的 CSS 尺寸，避免 DPI 尺寸偏差（§4.3 风险②）。
           dpi: DEFAULT_IMAGE_DPI * Math.max(1, Number(meta?.scaleFactor) || 1),
           mode,
