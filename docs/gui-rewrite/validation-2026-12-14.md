@@ -648,3 +648,58 @@ delta so no pointer movement is lost.
 - `cargo fmt --check` / clippy / `npm run check` ok；`npm run build:gui` → 10,266,112 bytes；6 条 --smoke exit 0。
 - gui-* node tests 32 passed。
 
+
+## 第 30 轮（2026-12-15 早晨）：canvas 标注 / record 剩余动作 / long 原生引擎 / long 贴图
+
+四条支线从 8b66f1a 并行：880bb6a long engine → 32376c0 record parity → 5829d2a canvas annotation → 7dc8dfa long-capture pin。
+
+### capture canvas 标注（5829d2a）
+- aux_capture_canvas.rs 增 CanvasTool (Select/Rect/Ellipse/Arrow/Line/Pen/Highlight)、AnnotationKind (+Text)、
+  CanvasAnnotation {kind, points, color, width, text}、payload annotations 解析与 JSON round-trip。
+- CanvasGeometry source_scale/source_to_view/view_to_source/source_len_to_view/source_size（scaleFactor + letterbox）。
+- 渲染：rect/ellipse/arrow(实心头)/line/pen/highlight(28% alpha)/text + draft；选区框手柄仍在上层。
+- 状态：annotations、tool、color、width、undo_stack/redo_stack 快照、draft、add/undo/redo/clear；工具条
+  （7 工具 + undo/redo/clear，复用 capture toolbar locale），Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z。
+- 形状工具拖动在源像素坐标建 annotation（clamp 到选区，<3px 丢弃）；Select 仍走选区手势；
+  actions AnnotationAdded/Undone/Redone/Cleared → `capture.canvas-action`（annotation-added 等；主进程未实现）。
+- tests：aux_capture_canvas 23 ktest（+9）+ capture-canvas-annotations.png；仍无产品入口；text/mosaic/serial/watermark 合成/导出/OCR 仍缺。
+
+### record editor 剩余 parity（32376c0）
+- recovery salvage UI：payload 读 recovery.errorCode（映射文案）；Retry reading（Reload）/ Salvage the playable part →
+  `record.editor-salvage` / 取消 → `record.editor-cancel-salvage`；状态 running/cancelling/cancelled/done/reused/disk-full/no-playable/
+  unavailable/failed；成功按 reload 采纳 init payload；晚到的 salvage 回执忽略。
+- GIF/fps 选项：gif_edge(1280/960/640/480)、gif_fps(10/15/20)、video_fps(Source/30/60，受 source fps 限制)；
+  export payload → videoFps/gifFps/gifEdge → request.gif {edge,fps} / request.video.fps；GIF 预算（60s/1200帧）显示帧数并禁用。
+  修了此前原生 GIF 请求无 fps 被 normalizer 拒（gif-invalid-fps）的问题。
+- record again / back：`record.editor-rerecord` / `record.editor-back` → bridgeEditorRerecord（抽取 ireeccordProject 共享）/ bridgeEditorBack。
+- tests：aux_record_editor 33 ktest（+5）；新 test/record-editor-parity-rest.test.js 9；record-editor-recovery-{light,dark}.png。
+  仍缺：multi-range timeline/cuts、zoom、demo/event track、audio gain/silence、OS Alt+F4 flush。
+
+### 原生 long-capture 引擎（880bb6a，opt-in）
+- 新 main/services/long-capture-native-engine.js（376 行）：注入 captureFrame → sharp decode (srgb+alpha raw) →
+  selection crop → analysis resize（vertical: analysisWidth=min(96,cropW)；horizontal 对称）→ matcher.js toGrayscale/
+  findBestShift → matcher-worker 语义（extendExtent/maxPosition、sticky stripCutRect、append/prepend）→ full-res crop →
+  sharp PNG → session.addStrip(png,{width,height,position,axis})；周期 84–1000ms + 1.25× headroom；pause generation 防 in-flight；
+  error → paused；reset/dispose 支持。
+- domain：仅 native controller 打开且 HIGHLIGHTER_NATIVE_LONG_ENGINE=1 时 attach；toggle 驱动 engine.toggle；set-axis → reset；
+  adjust-selection/edit/finish/close → pause/dispose；onState 更新 controllerStatus/confidence/overlayActive；engine 活跃时忽略
+  WebView longState/longOverlayActive。long-capture.js 收到 native-engine 命令后 stop stream/worker/timers 并 passive。
+- tests：新 test/long-capture-native-engine.test.js 23（synthetic scrolling frames 全流程、sticky、horizontal、pause、domain、VM）；
+  行覆盖 96.8%；long-capture-* + tests/long-capture.test.js 62 passed。默认关闭；原生预览未接；主线程计算。
+
+### 原生 long-capture 贴图 + DPI 修正（7dc8dfa）
+- createPinWindow：长截图在预算内走原生 pin：max edge ≤16384、≤24MP、source bytes ≤32MiB（nativeLongCaptureEligible）；
+  payload 增 longCapture；annotate 仍 false；rotate 对 long capture no-op；新 split 动作。
+- aux_pin：Payload.long_capture；顶 anchored（同 WebView scrollTop 0）、wheel 滚动 clamp、width-fit 拖动移窗（zoom 后 pan）、
+  rotate hidden；long capture 纹理上限 8192（受 max_texture_side），普通 pin 仍 2048；PinAction::Split + 右键「拆分图片」。
+- DPI 修正：aux_pin 用 native_pixels_per_point（display size = pixelWidth×zoom/ppp），fit_zoom/width_fit_zoom 按 ppp；
+  pin-native-view-export.js 同步（baseWidth = pixelWidth×zoom physical）。
+- tests：新 test/pin-native-long-capture.test.js 9；aux_pin 38 ktest（+6）；更新 pin-native-export / session / recovery 期望。
+  说明：超过预算仍回退 WebView；>8192 显示纹理采样略软；re-annotation/OCR 文本层等仍不可用。
+
+### 合并后全量门禁（第 30 轮）
+- `cargo test` → 359 passed / 0 failed / 2 ignored（44 lib + 315 集成）。
+- `npm test` → 4054 passed / 0 failed。
+- `cargo fmt --check` / clippy / `npm run check` ok；`npm run build:gui` → 10,312,704 bytes；7 条 --smoke（含 capture-canvas）exit 0。
+- gui-* node tests 32 passed。
+
