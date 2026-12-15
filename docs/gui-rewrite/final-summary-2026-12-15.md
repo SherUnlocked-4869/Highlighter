@@ -53,4 +53,4 @@
 3. pin annotate recognition / 可编辑文字图层 / annotation scan。
 4. 可见副屏真机验收与完整打包验证。
 
-> 后续全量重写计划见 [`next-full-rewrite-plan.md`](next-full-rewrite-plan.md)。
+> 后续 UI 剩余计划见 [`next-full-rewrite-plan.md`](next-full-rewrite-plan.md)；**前后端全量（含 Electron 后端迁出到 Rust）计划见 [`full-stack-rust-rewrite-plan.md`](full-stack-rust-rewrite-plan.md)**。

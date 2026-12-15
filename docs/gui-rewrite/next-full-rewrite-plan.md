@@ -1,4 +1,6 @@
-# Highlighter Rust GUI 重写 — 后续全量重写计划
+# Highlighter Rust GUI 重写 — 后续全量重写计划（仅 UI 渲染层）
+
+> **本文只覆盖前端（WebView UI）剩余。包含 Electron 后端迁出的前后端全量计划见 [`full-stack-rust-rewrite-plan.md`](full-stack-rust-rewrite-plan.md)。**
 
 > 基线：2026-12-15 第 34 轮收尾（goal complete）。本文件是「下一段」的总计划：把仍由 WebView 渲染的界面与各自剩余 parity 全部原生化，并列出顺序、验收、风险与文件地图。
 > 相关：`docs/rust-gui-rewrite.md`（架构 / §4.2 / §5.1 / §6）、`docs/gui-rewrite/final-summary-2026-12-15.md`（已交付 + 已知限制）、`docs/gui-rewrite/validation-2026-12-14.md`（第 26–34 轮逐轮证据）、`docs/gui-rewrite/handoff-next-session.md`。
