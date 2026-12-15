@@ -1,5 +1,6 @@
 # Highlighter Rust GUI 重写 — 新会话交接（2026-12-15 第 33 轮后）
 
+> **2026-12-15 第 34 轮：最终收尾已完成，goal complete。** 见 `docs/gui-rewrite/final-summary-2026-12-15.md`（交付清单 / 最终门禁 / 仍 WebView 回退限制）。本文件下方为第 33 轮状态快照。
 > 新会话从这里开始。更详细的历史见 `docs/gui-rewrite/handoff-2026-12-14.md`（0.1 追加日志 / 0.2 快照）、`docs/rust-gui-rewrite.md`（§4.2 窗口表 / §5.1 门禁 / §6 限制）与 `docs/gui-rewrite/validation-2026-12-14.md`（最后有「第 26–33 轮」节）。
 
 ## 0. 一眼状态

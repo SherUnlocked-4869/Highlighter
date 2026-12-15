@@ -836,3 +836,11 @@ delta so no pointer movement is lost.
 - `npm test` → 4167 passed / 0 failed（单跑，未与 cargo 并行）。
 - `cargo fmt --check` / clippy / `npm run check` ok；`npm run build:gui` → 10,397,696 bytes；7 条 --smoke exit 0。
 - gui-* node tests 32 passed。
+
+## 第 34 轮（2026-12-15 上午）：最终收尾
+
+- 重新按序（先 cargo 后 npm，不并行）执行最终门禁，全部通过：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`、`npm test`、`npm run check`、`npm run build:gui`、7 条 `--demo --smoke`、`git diff --check`。
+- `cargo test` 401 passed / 2 ignored（44 lib + 357 集成，29 targets）；`npm test` 4167 passed / 0 failed；build HighlighterGui.exe 10,397,696 bytes；gui-* 32 passed。
+- 新增 `docs/gui-rewrite/final-summary-2026-12-15.md`（收尾总结：交付清单、最终门禁、仍为 WebView 回退的限制、后续可做）。
+- Timeline：`capture-toolbar-canvas`、`rec-editor-parity-rest`、`pin-advanced-remaining`、`final-closeout` 标 done；goal 标 complete。
+- 仍 WebView 回退（诚实清单）：native capture canvas opt-in（serial/watermark/magnifier、多行 text、toolbar↔canvas、poller、default）；record demo/audio/demo track、Electron quit flush、zoom 参数编辑器；pin annotate recognition/可编辑文字图层/annotation scan；无真机可见窗口与打包重跑。

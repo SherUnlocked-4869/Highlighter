@@ -211,6 +211,8 @@ npm run check      ok
 可复现的证据记录（命令、真实数据前后 size/mtime、安装包大小、签名状态）见
 [`gui-rewrite/validation-2026-12-14.md`](gui-rewrite/validation-2026-12-14.md)。
 
+本轮（第 26–34 轮）的收尾总结见 [`gui-rewrite/final-summary-2026-12-15.md`](gui-rewrite/final-summary-2026-12-15.md)，剩余 WebView 回退限制见该文。
+
 ### 5.2 证据截图
 
 全部页面亮/暗截图由 `tests/gallery.rs` 生成并写入 `docs/gui-rewrite/screenshots/`：
