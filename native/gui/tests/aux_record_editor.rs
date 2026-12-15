@@ -3,14 +3,14 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use egui::Color32;
-use egui_kittest::kittest::Queryable;
+use egui::{Color32, Key, Modifiers};
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use highlighter_gui::aux_record_editor::{
     available_export_fps, frame_step_ms, gif_frames, recovery_message_key, render,
     salvage_status_text, DraftStatus, ExportFormat, ExportFps, ExportQuality, ExportResolution,
     ExportStatus, KeepRange, RecordEditorAction, RecordEditorCtx, RecordEditorPayload,
-    RecordEditorState, SalvageStatus, TrimEdge,
+    RecordEditorState, SalvageStatus, TrimEdge, HISTORY_LIMIT,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::theme::{Mode, Theme};
@@ -1776,5 +1776,367 @@ fn export_uses_every_kept_segment_and_budgets_the_total_kept_duration() {
     assert!(
         harness.state().actions.is_empty(),
         "an over-budget multi-range GIF must not submit an export"
+    );
+}
+
+// ---------------------------------------------------------------- timeline undo / redo
+
+#[test]
+fn undo_and_redo_step_through_split_and_delete_snapshots() {
+    let p = multi_payload();
+    let mut state = RecordEditorState::new(&p);
+    let initial = state.keep_ranges.clone();
+    assert!(!state.can_undo());
+    assert!(!state.can_redo());
+    state.cursor_ms = 2500;
+    assert!(state.split_at_cursor());
+    let after_split = state.keep_ranges.clone();
+    assert_eq!(after_split.len(), 3);
+    assert!(state.delete_active_range());
+    assert_eq!(state.keep_ranges.len(), 2);
+    assert!(state.undo());
+    assert_eq!(
+        state.keep_ranges, after_split,
+        "undo restores the deleted segment"
+    );
+    assert!(state.can_redo());
+    assert!(state.undo());
+    assert_eq!(
+        state.keep_ranges, initial,
+        "undo again restores the pre-split ranges"
+    );
+    assert!(!state.can_undo());
+    assert!(state.redo());
+    assert_eq!(state.keep_ranges, after_split);
+    assert!(state.redo());
+    assert_eq!(state.keep_ranges.len(), 2);
+    assert!(!state.can_redo());
+
+    // A fresh edit drops the redo branch, like the WebView trim controller.
+    assert!(state.undo());
+    assert!(state.can_redo());
+    state.cursor_ms = 2250;
+    assert!(state.split_at_cursor());
+    assert!(!state.can_redo());
+    assert_eq!(state.keep_ranges.len(), 4);
+}
+
+#[test]
+fn a_boundary_drag_is_one_undo_step_and_records_nothing_when_unchanged() {
+    let p = multi_payload();
+    let mut state = RecordEditorState::new(&p);
+    let initial = state.keep_ranges.clone();
+    state.begin_edit();
+    state.move_boundary(&p, 0, TrimEdge::End, 2500);
+    state.move_boundary(&p, 0, TrimEdge::End, 2800);
+    state.move_boundary(&p, 0, TrimEdge::End, 2900);
+    assert!(
+        !state.can_undo(),
+        "moves inside the drag gesture are transient"
+    );
+    assert!(state.commit_edit());
+    assert!(state.can_undo());
+    assert!(state.undo());
+    assert_eq!(
+        state.keep_ranges, initial,
+        "the whole drag undoes in one step"
+    );
+    assert!(!state.can_undo());
+    assert!(!state.commit_edit(), "no pending gesture is left over");
+
+    // An unchanged drag adds no undo step.
+    state.begin_edit();
+    state.move_boundary(&p, 0, TrimEdge::End, 3000);
+    state.move_boundary(&p, 0, TrimEdge::End, 3000);
+    assert!(!state.commit_edit(), "no-op drags must not push a snapshot");
+    assert!(!state.can_undo());
+
+    // A direct boundary move (no gesture) is its own undo step.
+    state.move_boundary(&p, 0, TrimEdge::End, 2800);
+    state.move_boundary(&p, 0, TrimEdge::End, 2600);
+    assert!(state.can_undo());
+    assert!(state.undo());
+    assert_eq!(state.keep_ranges[0].end_ms, 2800);
+    assert!(state.undo());
+    assert_eq!(state.keep_ranges, initial);
+
+    // A junction drag wraps both adjacent segments into the same one-step undo.
+    state.move_boundary(&p, 0, TrimEdge::End, 5000);
+    let joined = state.keep_ranges.clone();
+    state.begin_edit();
+    assert!(state.move_junction(&p, 1, 4000));
+    assert!(state.move_junction(&p, 1, 3500));
+    assert!(state.commit_edit());
+    assert_eq!(state.keep_ranges[0].end_ms, 3500);
+    assert_eq!(state.keep_ranges[1].start_ms, 3500);
+    assert!(state.undo());
+    assert_eq!(state.keep_ranges, joined);
+}
+
+#[test]
+fn reset_range_is_undoable_and_a_full_range_reset_adds_no_history() {
+    let mut p = payload();
+    p.keep_ranges = vec![KeepRange::new("keep-1", 1000, 5000)];
+    let mut state = RecordEditorState::new(&p);
+    let trimmed = state.keep_ranges.clone();
+    state.reset_range(&p);
+    assert_eq!(state.keep_ranges, vec![KeepRange::new("keep-1", 0, 15000)]);
+    assert!(state.can_undo());
+    assert!(state.undo());
+    assert_eq!(state.keep_ranges, trimmed);
+    assert!(state.can_redo());
+    state.reset_range(&p);
+    assert_eq!(state.keep_ranges, vec![KeepRange::new("keep-1", 0, 15000)]);
+
+    let full = payload();
+    let mut state = RecordEditorState::new(&full);
+    state.reset_range(&full);
+    assert!(
+        !state.can_undo(),
+        "resetting an already full range is not an edit"
+    );
+}
+
+#[test]
+fn the_timeline_history_is_bounded_to_the_webview_limit() {
+    let p = payload();
+    let mut state = RecordEditorState::new(&p);
+    for index in 0..(HISTORY_LIMIT as u64 + 7) {
+        let target = if index % 2 == 0 { 9000 } else { 8000 };
+        state.move_boundary(&p, 0, TrimEdge::End, target);
+    }
+    let mut count = 0;
+    while state.undo() {
+        count += 1;
+    }
+    assert_eq!(count, HISTORY_LIMIT);
+    assert!(!state.can_undo());
+    assert!(state.can_redo());
+}
+
+#[test]
+fn undo_buttons_and_shortcuts_restore_ranges_and_resave_the_draft() {
+    let p = multi_payload();
+    let mut state = RecordEditorState::new(&p);
+    state.cursor_ms = 2500;
+    let initial = state.keep_ranges.clone();
+
+    let mut harness = build_playback_harness(p.clone(), state);
+    harness.run();
+    assert!(
+        harness.get_by_label("撤销").accesskit_node().is_disabled(),
+        "nothing to undo before the first edit"
+    );
+    assert!(
+        harness.get_by_label("重做").accesskit_node().is_disabled(),
+        "nothing to redo yet"
+    );
+
+    // Split through the timeline, then let the debounced save land.
+    harness.get_by_label("在播放头拆分").click();
+    harness.step();
+    let split = harness.state().state.keep_ranges.clone();
+    assert_eq!(split.len(), 3);
+    assert_eq!(harness.state().state.draft_status, DraftStatus::Dirty);
+    let mut saved = None;
+    for _ in 0..200 {
+        harness.step();
+        if let Some(action) = harness
+            .state()
+            .actions
+            .iter()
+            .rev()
+            .find(|action| matches!(action, RecordEditorAction::SaveDraft { .. }))
+        {
+            saved = Some(action.clone());
+            break;
+        }
+    }
+    assert_eq!(
+        saved,
+        Some(RecordEditorAction::SaveDraft {
+            expected_revision: 1,
+            ranges: split.clone(),
+        })
+    );
+    harness.state_mut().state.apply_draft_saved(2);
+    harness.state_mut().actions.clear();
+
+    // Undo button: back to the saved initial ranges; the autosave persists the undo.
+    assert!(!harness.get_by_label("撤销").accesskit_node().is_disabled());
+    harness.get_by_label("撤销").click();
+    harness.step();
+    assert_eq!(harness.state().state.keep_ranges, initial);
+    assert_eq!(harness.state().state.draft_status, DraftStatus::Dirty);
+    assert!(harness.state().state.can_redo());
+    let mut undone = None;
+    for _ in 0..200 {
+        harness.step();
+        if let Some(action) = harness
+            .state()
+            .actions
+            .iter()
+            .rev()
+            .find(|action| matches!(action, RecordEditorAction::SaveDraft { .. }))
+        {
+            undone = Some(action.clone());
+            break;
+        }
+    }
+    assert_eq!(
+        undone,
+        Some(RecordEditorAction::SaveDraft {
+            expected_revision: 2,
+            ranges: initial.clone(),
+        }),
+        "undo goes through the same draft autosave"
+    );
+    harness.state_mut().state.apply_draft_saved(3);
+    harness.state_mut().actions.clear();
+
+    // Ctrl+Y redoes the split and schedules another save.
+    harness.key_press_modifiers(Modifiers::CTRL, Key::Y);
+    harness.step();
+    assert_eq!(harness.state().state.keep_ranges, split);
+    let mut redone = None;
+    for _ in 0..200 {
+        harness.step();
+        if let Some(action) = harness
+            .state()
+            .actions
+            .iter()
+            .rev()
+            .find(|action| matches!(action, RecordEditorAction::SaveDraft { .. }))
+        {
+            redone = Some(action.clone());
+            break;
+        }
+    }
+    assert_eq!(
+        redone,
+        Some(RecordEditorAction::SaveDraft {
+            expected_revision: 3,
+            ranges: split.clone(),
+        })
+    );
+    harness.state_mut().state.apply_draft_saved(4);
+
+    // Ctrl+Z undoes again; Ctrl+Shift+Z redoes.
+    harness.key_press_modifiers(Modifiers::CTRL, Key::Z);
+    harness.step();
+    assert_eq!(harness.state().state.keep_ranges, initial);
+    harness.key_press_modifiers(Modifiers::CTRL | Modifiers::SHIFT, Key::Z);
+    harness.step();
+    assert_eq!(harness.state().state.keep_ranges, split);
+
+    // The redo branch was consumed: the redo button is disabled again.
+    assert!(harness.get_by_label("重做").accesskit_node().is_disabled());
+}
+
+#[test]
+fn an_os_close_request_marks_close_after_save_and_saves_immediately() {
+    let mut p = payload();
+    p.keep_ranges = vec![KeepRange::new("keep-1", 1000, 5000)];
+    let mut state = RecordEditorState::new(&p);
+    state.set_trim_range(0, 15000);
+    let mut harness = build_playback_harness(p, state);
+    harness.run();
+    let now_s = harness.input().time.unwrap_or(0.0);
+    assert!(
+        !harness.state_mut().state.request_close(now_s),
+        "the host cancels the OS close request while the draft is still dirty"
+    );
+    harness.step();
+    assert!(
+        harness
+            .state()
+            .actions
+            .contains(&RecordEditorAction::SaveDraft {
+                expected_revision: 1,
+                ranges: vec![KeepRange::new("keep-1", 0, 15000)],
+            }),
+        "the cancelled close request flushes the draft immediately, not after the debounce"
+    );
+    assert!(harness.state().state.close_after_save);
+    harness.state_mut().state.apply_draft_saved(2);
+    assert!(harness.state_mut().state.take_close_after_save());
+    assert!(
+        harness.state_mut().state.request_close(now_s),
+        "the second close request is allowed once the saved ranges match"
+    );
+}
+
+#[test]
+fn back_rerecord_and_open_webview_flush_a_dirty_draft_before_the_action() {
+    for (label, expected) in [
+        ("返回录屏记录", RecordEditorAction::Back),
+        ("重新录制", RecordEditorAction::Rerecord),
+        ("在网页编辑器中打开", RecordEditorAction::OpenWebView),
+    ] {
+        let mut p = payload();
+        p.keep_ranges = vec![KeepRange::new("keep-1", 1000, 5000)];
+        let mut state = RecordEditorState::new(&p);
+        state.set_trim_range(0, 15000);
+        let mut harness = build_playback_harness(p.clone(), state);
+        harness.run();
+        harness.get_by_label(label).click();
+        harness.step();
+        assert!(
+            !harness.state().actions.contains(&expected),
+            "{label} must not be emitted before the dirty draft is saved"
+        );
+        assert_eq!(
+            harness.state().state.pending_after_save,
+            Some(expected.clone())
+        );
+        assert!(
+            harness
+                .state()
+                .actions
+                .contains(&RecordEditorAction::SaveDraft {
+                    expected_revision: 1,
+                    ranges: vec![KeepRange::new("keep-1", 0, 15000)],
+                }),
+            "{label} queues an immediate draft flush"
+        );
+        assert_eq!(harness.state().state.draft_status, DraftStatus::Saving);
+        harness.state_mut().state.apply_draft_saved(2);
+        assert!(
+            harness.state_mut().state.take_close_after_save(),
+            "the queued close is ready after the save reply"
+        );
+        assert_eq!(
+            harness.state().state.pending_after_save,
+            Some(expected.clone()),
+            "the host stays open for the deferred action instead of closing"
+        );
+        harness.step();
+        assert!(
+            harness.state().actions.contains(&expected),
+            "{label} is emitted after the save reply"
+        );
+        assert!(harness.state().state.pending_after_save.is_none());
+        assert!(harness.state().state.draft_status == DraftStatus::Saved);
+    }
+}
+
+#[test]
+fn undo_is_ignored_while_the_inline_rename_field_is_open() {
+    let p = multi_payload();
+    let mut state = RecordEditorState::new(&p);
+    state.cursor_ms = 2500;
+    assert!(state.split_at_cursor());
+    let split = state.keep_ranges.clone();
+    let mut harness = build_harness(p.clone(), state, Mode::Light, Language::ZhCn);
+    harness.run();
+    harness.get_by_label("重命名").click();
+    harness.run();
+    assert!(harness.state().state.rename_active);
+    harness.key_press_modifiers(Modifiers::CTRL, Key::Z);
+    harness.step();
+    assert_eq!(
+        harness.state().state.keep_ranges,
+        split,
+        "the rename text field keeps Ctrl+Z for its own text undo"
     );
 }

@@ -600,6 +600,9 @@ impl AuxApp {
         // The capture canvas shares the toolbar's focus story: clicking the separate
         // native toolbar window takes focus away and must not close the canvas.
         let quit_on_blur = quit_on_blur && kind != "capture-canvas";
+        // The record editor is an ordinary document window (the WebView editor never
+        // closes on blur): an Alt+Tab or a modal export dialog must not drop the edit.
+        let quit_on_blur = quit_on_blur && kind != "record-editor";
         Self {
             kind,
             quit_on_blur,
@@ -1105,6 +1108,18 @@ impl eframe::App for AuxApp {
             }
         }
         let mut close = false;
+        // OS close (Alt+F4 / taskbar Close): winit asks to close the window without going
+        // through the custom Close button. Flush a dirty trim through the same
+        // request_close path (cancel this close; the save reply handler closes for real).
+        if self.kind == "record-editor"
+            && ctx.input(|input| input.viewport().close_requested())
+            && !self
+                .record_editor_state
+                .request_close(ctx.input(|input| input.time))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.request_repaint();
+        }
         if self.kind == "pin" && !self.pin_id.is_empty() && self.bridge.online() {
             if let Some(id) = self.pin_poll_pending {
                 if let Some(reply) = self.bridge.take(id) {
@@ -1278,7 +1293,9 @@ impl eframe::App for AuxApp {
                                     .and_then(serde_json::Value::as_u64)
                                     .unwrap_or(0);
                                 self.record_editor_state.apply_draft_saved(revision);
-                                if self.record_editor_state.take_close_after_save() {
+                                if self.record_editor_state.take_close_after_save()
+                                    && self.record_editor_state.pending_after_save.is_none()
+                                {
                                     close = true;
                                 }
                             } else {

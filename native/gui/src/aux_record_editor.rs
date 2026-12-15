@@ -71,6 +71,10 @@ impl KeepRange {
 /// Maximum kept segments the export normaliser accepts (`MAX_SEGMENTS`).
 pub const MAX_KEEP_RANGES: usize = 20;
 
+/// Maximum snapshot count in the timeline undo/redo stacks (mirrors the WebView
+/// trim controller's `HISTORY_LIMIT`).
+pub const HISTORY_LIMIT: usize = 50;
+
 /// Static project summary as sent by the record domain's `editorInitPayload`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecordEditorPayload {
@@ -462,6 +466,9 @@ pub struct RecordEditorState {
     pub draft_error: String,
     /// Set while the window must stay open until the queued draft save lands.
     pub close_after_save: bool,
+    /// A Back / Rerecord / Open-in-web-editor click while the draft was dirty: the click
+    /// queues an immediate save and the render returns this action once the reply lands.
+    pub pending_after_save: Option<RecordEditorAction>,
     /// Playhead in source time; independent of `trim_start_ms`.
     pub cursor_ms: u64,
     /// True while the still-frame playback clock is running.
@@ -484,6 +491,12 @@ pub struct RecordEditorState {
     draft_dirty_since_s: Option<f64>,
     saved_ranges: Vec<KeepRange>,
     inflight_ranges: Option<Vec<KeepRange>>,
+    /// Kept-range snapshots before each edit (bounded by HISTORY_LIMIT).
+    undo_stack: Vec<Vec<KeepRange>>,
+    redo_stack: Vec<Vec<KeepRange>>,
+    /// Snapshot taken at the start of a boundary drag; committed as ONE undo step
+    /// when the drag ends (mirrors the WebView trim controller's beginEdit/commitEdit).
+    edit_snapshot: Option<Vec<KeepRange>>,
 }
 
 impl RecordEditorState {
@@ -510,6 +523,7 @@ impl RecordEditorState {
             draft_status: DraftStatus::Idle,
             draft_error: String::new(),
             close_after_save: false,
+            pending_after_save: None,
             cursor_ms: 0,
             playing: false,
             webview_error: String::new(),
@@ -525,6 +539,9 @@ impl RecordEditorState {
             draft_dirty_since_s: None,
             saved_ranges,
             inflight_ranges: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            edit_snapshot: None,
         }
     }
 
@@ -585,6 +602,7 @@ impl RecordEditorState {
         let Some(segment) = self.keep_ranges.get(index).cloned() else {
             return;
         };
+        let before = self.snapshot_for_edit();
         if edge == TrimEdge::Start {
             let minimum = if index > 0 {
                 self.keep_ranges[index - 1].end_ms
@@ -603,6 +621,99 @@ impl RecordEditorState {
             .max(minimum);
             self.keep_ranges[index].end_ms = target_ms.clamp(minimum, maximum);
         }
+        self.finish_edit_snapshot(before);
+    }
+
+    /// A single (non-gesture) boundary move records its own undo step; a drag keeps
+    /// the once-per-gesture snapshot taken by `begin_edit` instead.
+    fn snapshot_for_edit(&self) -> Option<Vec<KeepRange>> {
+        if self.edit_snapshot.is_some() {
+            None
+        } else {
+            Some(self.keep_ranges.clone())
+        }
+    }
+
+    fn finish_edit_snapshot(&mut self, before: Option<Vec<KeepRange>>) {
+        if let Some(before) = before {
+            self.push_undo(before);
+        }
+    }
+
+    /// Push one kept-range snapshot on the undo stack (no-op when nothing changed).
+    fn push_undo(&mut self, before: Vec<KeepRange>) {
+        if before == self.keep_ranges {
+            return;
+        }
+        self.undo_stack.push(before);
+        if self.undo_stack.len() > HISTORY_LIMIT {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
+    /// True when a kept-range snapshot is waiting on the undo stack.
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    /// Begin a multi-step timeline gesture (a boundary drag): every move until
+    /// `commit_edit` belongs to one undo step.
+    pub fn begin_edit(&mut self) {
+        if self.edit_snapshot.is_none() {
+            self.edit_snapshot = Some(self.keep_ranges.clone());
+        }
+    }
+
+    /// Finish the gesture; pushes the snapshot when the ranges actually changed.
+    pub fn commit_edit(&mut self) -> bool {
+        let Some(before) = self.edit_snapshot.take() else {
+            return false;
+        };
+        if before == self.keep_ranges {
+            return false;
+        }
+        self.undo_stack.push(before);
+        if self.undo_stack.len() > HISTORY_LIMIT {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+        true
+    }
+
+    /// Undo the newest kept-range edit (Ctrl+Z / the Undo button). The caller
+    /// marks the draft dirty so the normal autosave debounce persists it.
+    pub fn undo(&mut self) -> bool {
+        let Some(previous) = self.undo_stack.pop() else {
+            return false;
+        };
+        self.redo_stack.push(self.keep_ranges.clone());
+        self.keep_ranges = previous;
+        self.clamp_active_range();
+        self.stop_playback();
+        true
+    }
+
+    /// Re-apply the newest undone kept-range snapshot (Ctrl+Y / Ctrl+Shift+Z).
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        self.undo_stack.push(self.keep_ranges.clone());
+        self.keep_ranges = next;
+        self.clamp_active_range();
+        self.stop_playback();
+        true
+    }
+
+    fn clamp_active_range(&mut self) {
+        self.active_range = self
+            .active_range
+            .min(self.keep_ranges.len().saturating_sub(1));
     }
 
     /// When the boundary at `(index, edge)` meets the neighbouring segment exactly (a
@@ -643,9 +754,11 @@ impl RecordEditorState {
             .end_ms
             .saturating_sub(MIN_TRIM_MS)
             .max(minimum);
+        let before = self.snapshot_for_edit();
         let split_ms = target_ms.clamp(minimum, maximum);
         self.keep_ranges[right - 1].end_ms = split_ms;
         self.keep_ranges[right].start_ms = split_ms;
+        self.finish_edit_snapshot(before);
         true
     }
 
@@ -681,10 +794,12 @@ impl RecordEditorState {
         let at = self.cursor_ms;
         let range = self.keep_ranges[index].clone();
         let right = KeepRange::new(self.next_keep_id(), at, range.end_ms);
+        let before = self.keep_ranges.clone();
         self.keep_ranges[index].end_ms = at;
         self.keep_ranges.insert(index + 1, right);
         self.active_range = index + 1;
         self.stop_playback();
+        self.push_undo(before);
         true
     }
 
@@ -694,10 +809,12 @@ impl RecordEditorState {
             return false;
         }
         let index = self.active_range.min(self.keep_ranges.len() - 1);
+        let before = self.keep_ranges.clone();
         self.keep_ranges.remove(index);
         self.active_range = index.min(self.keep_ranges.len() - 1);
         self.cursor_ms = self.trim_start_ms();
         self.stop_playback();
+        self.push_undo(before);
         true
     }
 
@@ -814,10 +931,12 @@ impl RecordEditorState {
     }
 
     pub fn reset_range(&mut self, payload: &RecordEditorPayload) {
+        let before = self.keep_ranges.clone();
         self.keep_ranges = vec![KeepRange::new("keep-1", 0, payload.duration_ms)];
         self.active_range = 0;
         self.cursor_ms = 0;
         self.stop_playback();
+        self.push_undo(before);
     }
 
     /// True while a trim handle is being dragged (the host delays preview refreshes).
@@ -1178,6 +1297,56 @@ fn trim_from_x(x: f32, track: Rect, duration_ms: u64) -> u64 {
     (ratio as f64 * duration_ms as f64).round() as u64
 }
 
+/// Back / Rerecord / Open in web editor must not drop an unsaved trim: when the draft
+/// is dirty the click flushes it first (the same request_close path as Esc/Close) and
+/// the action is returned from render once the save reply lands.
+fn defer_action_when_dirty(
+    state: &mut RecordEditorState,
+    now_s: f64,
+    action: RecordEditorAction,
+) -> RecordEditorAction {
+    if state.pending_after_save.is_some() {
+        return RecordEditorAction::None;
+    }
+    if state.request_close(now_s) {
+        action
+    } else {
+        state.pending_after_save = Some(action);
+        RecordEditorAction::None
+    }
+}
+
+fn undo_shortcut_pressed(ui: &Ui) -> bool {
+    ui.input_mut(|input| {
+        input.consume_shortcut(&egui::KeyboardShortcut::new(
+            egui::Modifiers::COMMAND,
+            egui::Key::Z,
+        )) || input.consume_shortcut(&egui::KeyboardShortcut::new(
+            egui::Modifiers::CTRL,
+            egui::Key::Z,
+        ))
+    })
+}
+
+fn redo_shortcut_pressed(ui: &Ui) -> bool {
+    ui.input_mut(|input| {
+        [
+            egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::Z,
+            ),
+            egui::KeyboardShortcut::new(
+                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                egui::Key::Z,
+            ),
+            egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Y),
+            egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::Y),
+        ]
+        .iter()
+        .any(|shortcut| input.consume_shortcut(shortcut))
+    })
+}
+
 /// Draw one frame of the native record editor seed.
 pub fn render(
     ui: &mut Ui,
@@ -1189,6 +1358,28 @@ pub fn render(
     let lang = ctx.lang;
     let mut action = RecordEditorAction::None;
     let now_s = ui.input(|input| input.time);
+    // Back / Rerecord / Open in web editor clicked while the draft was dirty: the click
+    // queued an immediate save instead of the action. Once the reply confirms the flush,
+    // return that deferred action (the window outlives the save either way).
+    if state.pending_after_save.is_some()
+        && !state.has_unsaved_trim()
+        && state.draft_status != DraftStatus::Saving
+    {
+        return state.pending_after_save.take().unwrap_or_default();
+    }
+    // Timeline undo/redo (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z). Never intercepted while the
+    // inline rename field is open, so that text field keeps its own undo.
+    if !state.rename_active {
+        if redo_shortcut_pressed(ui) {
+            if state.redo() {
+                state.mark_draft_dirty(now_s);
+                ui.ctx().request_repaint();
+            }
+        } else if undo_shortcut_pressed(ui) && state.undo() {
+            state.mark_draft_dirty(now_s);
+            ui.ctx().request_repaint();
+        }
+    }
     if state.playing {
         let delta_ms = state
             .play_clock_s
@@ -1279,7 +1470,7 @@ pub fn render(
             .clicked()
             {
                 state.webview_error.clear();
-                action = RecordEditorAction::OpenWebView;
+                action = defer_action_when_dirty(state, now_s, RecordEditorAction::OpenWebView);
             }
         });
     });
@@ -1586,6 +1777,8 @@ pub fn render(
             state.dragging = target;
             if state.dragging.is_some() {
                 state.stop_playback();
+                // The whole drag (many boundary moves) is ONE undo step.
+                state.begin_edit();
             }
             state.drag_pointer_x = origin.x;
         }
@@ -1634,6 +1827,7 @@ pub fn render(
             body.ctx().request_repaint();
             // The drag changed the persisted trim: start the autosave debounce.
             state.mark_draft_dirty(now_s);
+            state.commit_edit();
         }
         state.dragging = None;
     }
@@ -1690,6 +1884,34 @@ pub fn render(
     }
     body.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add_enabled_ui(state.can_undo(), |ui| {
+            if widgets::button(
+                ui,
+                palette,
+                t(lang, "recording.editor.timeline.undo"),
+                ButtonKind::Subtle,
+            )
+            .clicked()
+                && state.undo()
+            {
+                state.mark_draft_dirty(now_s);
+                ui.ctx().request_repaint();
+            }
+        });
+        ui.add_enabled_ui(state.can_redo(), |ui| {
+            if widgets::button(
+                ui,
+                palette,
+                t(lang, "recording.editor.timeline.redo"),
+                ButtonKind::Subtle,
+            )
+            .clicked()
+                && state.redo()
+            {
+                state.mark_draft_dirty(now_s);
+                ui.ctx().request_repaint();
+            }
+        });
         if widgets::button(
             ui,
             palette,
@@ -2109,7 +2331,7 @@ pub fn render(
         )
         .clicked()
         {
-            action = RecordEditorAction::Rerecord;
+            action = defer_action_when_dirty(state, now_s, RecordEditorAction::Rerecord);
         }
         if widgets::button(
             ui,
@@ -2119,7 +2341,7 @@ pub fn render(
         )
         .clicked()
         {
-            action = RecordEditorAction::Back;
+            action = defer_action_when_dirty(state, now_s, RecordEditorAction::Back);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let export = widgets::button(
