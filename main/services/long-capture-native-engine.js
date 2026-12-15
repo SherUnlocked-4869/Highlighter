@@ -191,6 +191,14 @@ class LongCaptureNativeEngine {
   }
 
   reset() {
+    // A frame already awaiting capture/decode is superseded by the reset: bumping the
+    // generation makes it bail at its next checkpoint instead of seeding a strip against
+    // the cleared reference state (the set-axis race).
+    this._generation += 1
+    if (this._timer !== null) {
+      try { this.clearTimeout(this._timer) } catch {}
+      this._timer = null
+    }
     this._previous = null
     this._frameWidth = 0
     this._frameHeight = 0
@@ -201,6 +209,9 @@ class LongCaptureNativeEngine {
     this.confidence = 0
     this.error = ''
     this._emitState()
+    // The superseded frame no longer reschedules (its generation is stale), so a
+    // capture that is still running restarts here with the cleared reference state.
+    if (this.capturing) this._schedule(0)
   }
 
   dispose() {

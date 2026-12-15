@@ -260,7 +260,8 @@ fn payload_and_state_parse_the_long_capture_init_shape() {
         "trimEnd": 20,
         "previewBase64": "aGVsbG8=",
         "previewWidth": 96,
-        "previewHeight": 240
+        "previewHeight": 240,
+        "error": "screen grab failed"
     }));
     assert_eq!(state.status, LongCaptureStatus::Capturing);
     assert_eq!(state.axis, StitchAxis::Horizontal);
@@ -271,10 +272,43 @@ fn payload_and_state_parse_the_long_capture_init_shape() {
     assert_eq!((state.trim_start, state.trim_end), (10, 20));
     assert_eq!(state.preview_base64, "aGVsbG8=");
     assert_eq!((state.preview_width, state.preview_height), (96, 240));
+    assert_eq!(state.error, "screen grab failed");
     assert_eq!(LongCaptureControllerState::default().preview_base64, "");
+    assert_eq!(LongCaptureControllerState::default().error, "");
     assert_eq!(
         LongCaptureStatus::parse("bogus"),
         LongCaptureStatus::Preparing
+    );
+}
+
+#[test]
+fn native_engine_error_is_shown_in_the_status_area_and_clears_when_it_goes_away() {
+    let failed = LongCaptureControllerState::parse(&serde_json::json!({
+        "status": "paused",
+        "error": "screen grab failed"
+    }));
+    assert_eq!(failed.error, "screen grab failed");
+    let mut harness = build_harness(payload(), failed, Mode::Light, Language::EnUs);
+    harness.run();
+    assert_eq!(
+        harness
+            .get_all_by_label("Screen capture failed: screen grab failed")
+            .count(),
+        1,
+        "the engine error is rendered in the controller status area"
+    );
+    assert!(harness.get_all_by_label("Paused").count() >= 1);
+
+    // The polled snapshot adopts the whole state: a snapshot without an error clears it.
+    let cleared = LongCaptureControllerState::parse(&serde_json::json!({ "status": "paused" }));
+    assert_eq!(cleared.error, "");
+    assert!(harness.state_mut().state.adopt(cleared));
+    harness.run();
+    assert_eq!(
+        harness
+            .query_all_by_label("Screen capture failed: screen grab failed")
+            .count(),
+        0
     );
 }
 

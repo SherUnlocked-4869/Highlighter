@@ -604,7 +604,25 @@ fn pulling_a_new_selection_back_to_the_anchor_discards_it() {
     press(&mut harness, pos2(100.0, 100.0), false);
     harness.run();
     assert_eq!(harness.state().state.selection, None);
-    assert!(harness.state().actions.is_empty());
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::SelectionCleared)
+    );
+}
+
+#[test]
+fn a_tiny_new_drag_over_an_existing_selection_clears_it_and_emits_selection_cleared() {
+    let payload = tiny_payload(Some(SELECTION));
+    let state = CaptureCanvasState::new(&payload);
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    drag(&mut harness, pos2(100.0, 100.0), pos2(110.0, 101.0));
+    harness.run();
+    assert_eq!(harness.state().state.selection, None);
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::SelectionCleared)
+    );
 }
 
 #[test]
@@ -1149,6 +1167,12 @@ fn annotation_actions_carry_the_capture_canvas_bridge_payload() {
     assert_eq!(selection["action"], "selection-changed");
     assert_eq!(selection["selectionBounds"]["width"], 520.0);
     assert_eq!(selection["selectionBounds"]["height"], 360.0);
+    assert_eq!(
+        CaptureCanvasAction::SelectionCleared
+            .bridge_payload()
+            .unwrap()["action"],
+        "selection-cleared"
+    );
     assert!(CaptureCanvasAction::None.bridge_payload().is_none());
     assert!(CaptureCanvasAction::Close.bridge_payload().is_none());
 }

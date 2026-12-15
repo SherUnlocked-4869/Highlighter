@@ -115,7 +115,7 @@ function normalizeCaptureToolbarState(payload) {
 // the annotation shape mirror CaptureCanvasAction::bridge_payload() in
 // native/gui/src/aux_capture_canvas.rs.
 const CAPTURE_CANVAS_ACTIONS = Object.freeze([
-  'selection-changed', 'annotation-added', 'annotation-undone', 'annotation-redone', 'annotations-cleared'
+  'selection-changed', 'selection-cleared', 'annotation-added', 'annotation-undone', 'annotation-redone', 'annotations-cleared'
 ])
 const CAPTURE_CANVAS_ANNOTATION_KINDS = Object.freeze([
   'rect', 'ellipse', 'arrow', 'line', 'pen', 'highlight', 'text', 'mosaic'
@@ -1052,6 +1052,10 @@ function createCaptureDomain(deps) {
   function sendCanvasSelection(win, selection) {
     if (!win || win.isDestroyed() || win.webContents?.isDestroyed?.() === true) return false
     if (typeof win.webContents?.send !== 'function') return false
+    if (!selection) {
+      win.webContents.send('capture:native-canvas-selection', null)
+      return true
+    }
     const origin = win._captureInit?.captureBounds || { x: 0, y: 0 }
     const local = {
       x: selection.x - (Number(origin.x) || 0),
@@ -1077,6 +1081,14 @@ function createCaptureDomain(deps) {
       state.selection = selection
       sendCanvasSelection(win, selection)
       return { ok: true, action, selection: { ...selection } }
+    }
+
+    // The native canvas discarded a too-small new selection: drop ours too so the
+    // snapshot and the WebView selection stop claiming a selection that no longer exists.
+    if (action === 'selection-cleared') {
+      state.selection = null
+      sendCanvasSelection(win, null)
+      return { ok: true, action, selection: null }
     }
 
     if (action === 'annotation-added') {

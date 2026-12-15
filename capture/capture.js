@@ -5425,7 +5425,18 @@ window.captureAPI.onNativeCanvasChange?.((enabled) => applyNativeCanvasMode(enab
 
 // Native selection, converted to the stage's local CSS pixels by the main process.
 function applyNativeCanvasSelection(bounds) {
-  if (!nativeCanvasActive() || !bounds) return
+  if (!nativeCanvasActive()) return
+  if (!bounds) {
+    // The native canvas discarded a too-small selection: clear the mirrored WebView
+    // selection so hasSelection and the export geometry cannot stay stale.
+    selection = null
+    selectState = 'manual'
+    pointerDownPoint = null
+    tip.style.display = 'none'
+    render()
+    syncRegionInputs()
+    return
+  }
   const x = Number(bounds.x)
   const y = Number(bounds.y)
   const w = Number(bounds.w)

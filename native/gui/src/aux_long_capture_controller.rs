@@ -120,6 +120,8 @@ pub struct LongCaptureControllerState {
     pub preview_base64: String,
     pub preview_width: u32,
     pub preview_height: u32,
+    /// Native long-capture engine error from the polled snapshot (empty when none).
+    pub error: String,
 }
 
 impl Default for LongCaptureControllerState {
@@ -138,6 +140,7 @@ impl Default for LongCaptureControllerState {
             preview_base64: String::new(),
             preview_width: 0,
             preview_height: 0,
+            error: String::new(),
         }
     }
 }
@@ -183,6 +186,11 @@ impl LongCaptureControllerState {
                 .to_owned(),
             preview_width: number("previewWidth"),
             preview_height: number("previewHeight"),
+            error: json
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
         }
     }
 
@@ -339,6 +347,19 @@ pub fn render(
             .size(11.0)
             .color(palette.muted),
     ));
+    if !state.error.is_empty() {
+        body.add(
+            Label::new(
+                RichText::new(
+                    t(lang, "long-capture.status.capture-failed")
+                        .replace("{detail}", state.error.trim()),
+                )
+                .size(11.0)
+                .color(palette.danger),
+            )
+            .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+    }
 
     body.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;

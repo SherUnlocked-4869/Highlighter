@@ -162,7 +162,7 @@ function sentInit(win) {
 
 test('canvas vocabulary, env gate and eligibility are pure contracts', () => {
   assert.deepEqual([...CAPTURE_CANVAS_ACTIONS], [
-    'selection-changed', 'annotation-added', 'annotation-undone', 'annotation-redone', 'annotations-cleared'
+    'selection-changed', 'selection-cleared', 'annotation-added', 'annotation-undone', 'annotation-redone', 'annotations-cleared'
   ])
   assert.deepEqual([...CAPTURE_CANVAS_ANNOTATION_KINDS], [
     'rect', 'ellipse', 'arrow', 'line', 'pen', 'highlight', 'text', 'mosaic'

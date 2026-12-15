@@ -953,6 +953,8 @@ pub enum CaptureCanvasAction {
     None,
     /// A selection gesture finished: the selection in screen DIP (`selectionBounds`).
     SelectionChanged(ScreenRect),
+    /// A new selection drag ended below [`MIN_SELECTION_SIZE`] and was discarded.
+    SelectionCleared,
     /// A drawing gesture committed an annotation (source pixels).
     AnnotationAdded(CanvasAnnotation),
     /// Ctrl+Z or the undo button stepped the annotation list back.
@@ -980,6 +982,7 @@ impl CaptureCanvasAction {
                     "height": selection.height
                 }
             }),
+            Self::SelectionCleared => serde_json::json!({ "action": "selection-cleared" }),
             Self::AnnotationAdded(annotation) => serde_json::json!({
                 "action": "annotation-added",
                 "annotation": annotation.to_json(),
@@ -1733,6 +1736,7 @@ pub fn render(
         if stage.drag_stopped() {
             if let Some(drag) = state.drag.take() {
                 let mut selection = state.selection;
+                let mut cleared = false;
                 if matches!(drag.kind, DragKind::New { .. })
                     && selection.is_some_and(|selection| {
                         selection.width < MIN_SELECTION_SIZE
@@ -1741,11 +1745,16 @@ pub fn render(
                 {
                     selection = None;
                     state.selection = None;
+                    cleared = true;
                 }
                 if let Some(selection) = selection {
                     if state.selection != drag.start_selection {
                         action = CaptureCanvasAction::SelectionChanged(selection);
                     }
+                } else if cleared {
+                    // The discard dropped the local selection: tell the domain so its
+                    // snapshot and the WebView selection are cleared too.
+                    action = CaptureCanvasAction::SelectionCleared;
                 }
             }
         }
