@@ -795,3 +795,44 @@ delta so no pointer movement is lost.
 - `npm test` → 4140 passed / 0 failed（单跑、未与 cargo 并行）。
 - `cargo fmt --check` / clippy / `npm run check` ok；`npm run build:gui` → 10,359,808 bytes；7 条 --smoke exit 0。
 - gui-* node tests 32 passed。
+
+## 第 33 轮（2026-12-15 上午晚二）：pin translate / canvas 文字+马赛克 / record zoom / QA 修复
+
+四条支线从 1273801 并行：6b25f83 pin translate → aa2be47 canvas text+mosaic → f15c33d QA 修复 → d91f18a record zoom。
+
+### pin translate 走原生（6b25f83）
+- pinFromCapture 放行 translate 到原生 pin（ready 后 _pendingRecognition → runPinRecognition('translate')）。
+- runPinRecognition 通过 pin session 发布：ocr-status recognizing/translating/empty/failed/translation-failed；结果为 ocr-blocks。
+  nativeTranslatedBlocksFromResult 镜像 WebView OcrTextOverlay 译文模式（paragraph.quad、未译段回退 source lines、缩放、≤200 blocks）；
+  onParagraphProgress 流式；win._pinOcrText = 译文（copy-ocr-text 用）；_pinOcrBlocks 镜像给 export；native action translate；
+  PinAction::TranslateText 右键 翻译文字；OcrStatus::{Translating, TranslationFailed} badge。
+- tests：新 test/pin-native-translate.test.js 8；aux_pin 47 ktest。仍 WebView：annotate recognition、可编辑 layers/ranges、annotation scan。
+
+### canvas 文字 + 马赛克（aa2be47）
+- CanvasTool Text + Mosaic（9 tools）。Text：click/drag 放锚点 → inline egui TextEdit（Enter/blur commit，Esc cancel），
+  font size = max(14, width*5) source px，走现有 text 渲染路径；Mosaic：AnnotationKind::Mosaic（parse mosaic/blur/pixelate），
+  paint_mosaic 以 12 source px 块平均原图像素（不采样注释）；CaptureCanvasCtx.pixels，auxiliary 解码一次。
+- capture 域 CAPTURE_CANVAS_ANNOTATION_KINDS += mosaic；capture-canvas-compose.js 加 applyMosaicPixels/composeMosaicCapture（ANNOTATION 顺序分层）。
+- tests：aux_capture_canvas 31 ktest（+8）；新 test/capture-canvas-mosaic.test.js 6；截图 mosaic/text-inline/text-committed/text-mosaic。
+  仍缺 serial/watermark/magnifier、多行 text、toolbar↔canvas 联动、Rust state poller、默认启用。
+
+### QA 低置信问题修复（f15c33d）
+- LongCaptureControllerState 增 error 字段（parse）；状态区显示本地化 capture-failed + detail（palette.danger），清空消失。
+- LongCaptureNativeEngine.reset() bump generation、清 timer、重新调度；in-flight frame 失效。
+- CaptureCanvasAction::SelectionCleared → bridge {action:'selection-cleared'}；capture 域清 selection、forward null；capture.js 清 selection/selectState。
+- 新 test/qa-r33-followups.test.js 4；相关 tests 120 passed。
+
+### record editor zoom segments（d91f18a）
+- ZoomSegment 解析 + normalize（≤8、≥600ms、scale 1.25–3、focus 0–1、排序去重叠）；add_zoom_at_cursor（2.0×/1.2s/focus .5/ease-in-out，clamp）、
+  remove_zoom；timeline 琥珀带 + summary/删除按钮；Add zoom at playhead 行；draft dirty/saved 快照/close flush 包含 zoom；
+  SaveDraft 带 zoomSegments；Export 带 zoomSegments → request.demo {style, zooms, clicks: []}（video 格式）。
+- main：nativeZoomSegments 校验；SaveDraft 持久化；nativeEditorEditCompatible 放行 canonical zoom（其余仍 WebView）；
+  SaveDraft 缺 key 不动原 plan、[] 清空、malformed → invalid-zoom。
+- tests：aux_record_editor 56 ktest（+6）；新 test/record-editor-zoom.test.js 6；record-editor-zoom(-multirange).png；
+  仍缺 demo/event track、audio gain/silence、Electron quit flush；zoom 无 scale/focus 编辑器、不在 undo 栈。
+
+### 合并后全量门禁（第 33 轮）
+- `cargo test` → 401 passed / 0 failed / 2 ignored（44 lib + 357 集成）。
+- `npm test` → 4167 passed / 0 failed（单跑，未与 cargo 并行）。
+- `cargo fmt --check` / clippy / `npm run check` ok；`npm run build:gui` → 10,397,696 bytes；7 条 --smoke exit 0。
+- gui-* node tests 32 passed。

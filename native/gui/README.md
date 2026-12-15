@@ -87,7 +87,7 @@ npm run test:gui
 - 文档画廊（ignored）：`cargo test --manifest-path native/gui/Cargo.toml --test gallery -- --ignored`，同时写入 `docs/gui-rewrite/screenshots/`。
 - 启动冒烟：`native\gui\bin\HighlighterGui.exe --demo --smoke`；辅助窗：`--window clipboard --demo --smoke`、`--window search --demo --smoke`。
 - 发布包检查：`npm run verify:gui` 校验 `native/gui/bin` 与安装包副本的 SHA-256 一致、`app.asar` 含桥模块；`--require-signature` 在无证书时按预期失败。
-- 最近门禁（2026-12-15 上午，第 32 轮后）：`cargo test` 全绿（383 passed，44 lib + 339 集成，2 ignored；`RUST_TEST_THREADS=1`）；`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 全绿；`npm run check` 通过；`npm run build:gui` ok（10,359,808 bytes）且 main / capture-toolbar / long-capture-controller / record-editor / pin / long-capture-overlay / capture-canvas 的 `--demo --smoke` 均 exit 0；仓库 `npm test` 4140 passed。
+- 最近门禁（2026-12-15 上午，第 33 轮后）：`cargo test` 全绿（401 passed，44 lib + 357 集成，2 ignored；`RUST_TEST_THREADS=1`）；`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 全绿；`npm run check` 通过；`npm run build:gui` ok（10,397,696 bytes）且 7 条 `--demo --smoke` 均 exit 0；仓库 `npm test` 4167 passed。
 
 ## 目录
 
