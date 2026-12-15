@@ -165,7 +165,7 @@ test('canvas vocabulary, env gate and eligibility are pure contracts', () => {
     'selection-changed', 'annotation-added', 'annotation-undone', 'annotation-redone', 'annotations-cleared'
   ])
   assert.deepEqual([...CAPTURE_CANVAS_ANNOTATION_KINDS], [
-    'rect', 'ellipse', 'arrow', 'line', 'pen', 'highlight', 'text'
+    'rect', 'ellipse', 'arrow', 'line', 'pen', 'highlight', 'text', 'mosaic'
   ])
   assert.equal(nativeCaptureCanvasEnabled({ HIGHLIGHTER_NATIVE_CAPTURE_CANVAS: '1' }), true)
   assert.equal(nativeCaptureCanvasEnabled({ HIGHLIGHTER_NATIVE_CAPTURE_CANVAS: ' 1 ' }), true)

@@ -418,6 +418,7 @@ struct AuxApp {
     capture_canvas_payload: CaptureCanvasPayload,
     capture_canvas_state: CaptureCanvasState,
     capture_canvas_texture: Option<egui::TextureHandle>,
+    capture_canvas_pixels: Option<std::sync::Arc<image::RgbaImage>>,
     long_controller_payload: LongCaptureControllerPayload,
     long_controller_state: LongCaptureControllerState,
     long_controller_poll_pending: Option<u64>,
@@ -561,11 +562,14 @@ impl AuxApp {
             CaptureCanvasPayload::default()
         };
         let capture_canvas_state = CaptureCanvasState::new(&capture_canvas_payload);
-        let capture_canvas_texture = if kind == "capture-canvas" {
-            aux_capture_canvas::load_texture(&cc.egui_ctx, &capture_canvas_payload)
+        let capture_canvas_pixels = if kind == "capture-canvas" {
+            aux_capture_canvas::decode_image(&capture_canvas_payload).map(std::sync::Arc::new)
         } else {
             None
         };
+        let capture_canvas_texture = capture_canvas_pixels
+            .as_deref()
+            .map(|pixels| aux_capture_canvas::texture_from_image(&cc.egui_ctx, pixels));
         let long_controller_payload = options
             .payload
             .as_deref()
@@ -669,6 +673,7 @@ impl AuxApp {
             capture_canvas_payload,
             capture_canvas_state,
             capture_canvas_texture,
+            capture_canvas_pixels,
             long_controller_payload,
             long_controller_state,
             long_controller_poll_pending: None,
@@ -2486,6 +2491,7 @@ impl eframe::App for AuxApp {
             "capture-canvas" => {
                 let payload = self.capture_canvas_payload.clone();
                 let image = self.capture_canvas_texture.clone();
+                let pixels = self.capture_canvas_pixels.clone();
                 egui::CentralPanel::default()
                     .frame(Frame::new().fill(palette.bg))
                     .show(ctx, |ui| {
@@ -2493,6 +2499,7 @@ impl eframe::App for AuxApp {
                             palette: &palette,
                             lang: self.lang,
                             image: image.as_ref(),
+                            pixels: pixels.as_deref(),
                         };
                         let action = aux_capture_canvas::render(
                             ui,

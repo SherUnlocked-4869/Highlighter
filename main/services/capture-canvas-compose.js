@@ -26,6 +26,12 @@
 // filled arrow head, round-capped pen polyline, the 28% translucent highlight rectangle
 // and top-left text. `HIGHLIGHT_ALPHA` is the WebView's shipped FILL_ALPHA (0.28); the
 // native HIGHLIGHT_FILL_ALPHA byte is 71/255 = 0.278.
+//
+// Round 33 adds mosaic: the mosaic rects are applied to the extracted crop before
+// the SVG overlay, in annotation order, as 12 source-pixel blocks whose colour is
+// the average of the same block in the ORIGINAL screenshot (aux_capture_canvas::
+// paint_mosaic). A mosaic therefore covers earlier annotations but never samples
+// their pixels; later annotations are composited on top of it.
 
 // Same ceiling the rest of the capture pipeline uses for finished captures (shared/
 // capture-output-style.js MAX_OUTPUT_PIXELS / region presets): an 8K screen still fits.
@@ -34,6 +40,7 @@ const MAX_INPUT_PIXELS = 80000000
 const HIGHLIGHT_ALPHA = 0.28
 const TEXT_LINE_HEIGHT_RATIO = 1.2
 const TEXT_FONT_FAMILY = "'Microsoft YaHei', 'Segoe UI', Arial, sans-serif"
+const MOSAIC_CELL = 12
 
 function clamp(value, minimum, maximum) {
   return Math.max(minimum, Math.min(maximum, value))
@@ -257,12 +264,71 @@ function annotationFragment(annotation, sourceScale) {
 function buildCaptureCanvasOverlaySvg(plan) {
   if (!plan || !(plan.width > 0) || !(plan.height > 0)) return ''
   const shapes = plan.annotations.map((annotation) => annotationFragment(annotation, plan.sourceScale))
+  return wrapOverlaySvg(shapes.join(''), plan.width, plan.height)
+}
+
+function wrapOverlaySvg(shapes, width, height) {
+  if (!shapes) return ''
   return [
-    '<svg xmlns="http://www.w3.org/2000/svg" width="' + plan.width + '" height="' + plan.height +
-      '" viewBox="0 0 ' + plan.width + ' ' + plan.height + '">',
-    shapes.join(''),
+    '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height +
+      '" viewBox="0 0 ' + width + ' ' + height + '">',
+    shapes,
     '</svg>'
   ].join('')
+}
+
+// The integer pixel box a mosaic rectangle covers inside the crop (points are
+// already crop-local in a plan / planned annotation).
+function clipMosaicBox(points, width, height) {
+  const box = rectPair(points)
+  if (!box) return null
+  const left = Math.max(0, Math.floor(box.left))
+  const top = Math.max(0, Math.floor(box.top))
+  const right = Math.min(width, Math.ceil(box.right))
+  const bottom = Math.min(height, Math.ceil(box.bottom))
+  if (right <= left || bottom <= top) return null
+  return { left, top, right, bottom }
+}
+
+// Pixelate one mosaic rectangle on the RGBA raster: blocks of MOSAIC_CELL source
+// pixels anchored at the rectangle's top-left, each filled with the average of
+// that block in `source` (the untouched crop). Mirrors aux_capture_canvas::
+// paint_mosaic / average_block byte for byte.
+function applyMosaicPixels(raster, source, width, height, annotation) {
+  const points = Array.isArray(annotation?.points) ? annotation.points : []
+  const box = clipMosaicBox(points, width, height)
+  if (!box) return
+  for (let y0 = box.top; y0 < box.bottom; y0 += MOSAIC_CELL) {
+    const y1 = Math.min(y0 + MOSAIC_CELL, box.bottom)
+    for (let x0 = box.left; x0 < box.right; x0 += MOSAIC_CELL) {
+      const x1 = Math.min(x0 + MOSAIC_CELL, box.right)
+      let r = 0
+      let g = 0
+      let b = 0
+      let count = 0
+      for (let y = y0; y < y1; y += 1) {
+        for (let x = x0; x < x1; x += 1) {
+          const index = (y * width + x) * 4
+          r += source[index]
+          g += source[index + 1]
+          b += source[index + 2]
+          count += 1
+        }
+      }
+      const red = Math.round(r / count)
+      const green = Math.round(g / count)
+      const blue = Math.round(b / count)
+      for (let y = y0; y < y1; y += 1) {
+        for (let x = x0; x < x1; x += 1) {
+          const index = (y * width + x) * 4
+          raster[index] = red
+          raster[index + 1] = green
+          raster[index + 2] = blue
+          raster[index + 3] = 255
+        }
+      }
+    }
+  }
 }
 
 // Compose the native-canvas export: extract the selection crop from the screenshot and
@@ -293,6 +359,9 @@ async function composeCaptureCanvasExport(imageBuffer, options = {}) {
     error.code = 'invalid-selection'
     throw error
   }
+  if (plan.annotations.some((annotation) => annotation.kind === 'mosaic')) {
+    return composeMosaicCapture(imageBuffer, plan, options)
+  }
   let pipeline = sharpImpl(imageBuffer, { limitInputPixels: MAX_INPUT_PIXELS }).extract({
     left: plan.crop.left,
     top: plan.crop.top,
@@ -313,11 +382,66 @@ async function composeCaptureCanvasExport(imageBuffer, options = {}) {
   }
 }
 
+// The mosaic path: extract the crop to raw RGBA, then walk the annotations in order.
+// Vector fragments accumulate into an SVG overlay; a mosaic flushes that overlay onto
+// the raster (so earlier shapes sit underneath) and then pixelates from the untouched
+// source copy. Later vectors are composited on top of the mosaic, like the Rust painter.
+async function composeMosaicCapture(imageBuffer, plan, options = {}) {
+  const sharpImpl = typeof options.sharp === 'function' ? options.sharp : require('sharp')
+  const extracted = sharpImpl(imageBuffer, { limitInputPixels: MAX_INPUT_PIXELS })
+    .extract({
+      left: plan.crop.left,
+      top: plan.crop.top,
+      width: plan.width,
+      height: plan.height
+    })
+    .ensureAlpha()
+  const { data, info } = await extracted.raw().toBuffer({ resolveWithObject: true })
+  const channels = info.channels
+  if (channels !== 4) throw new Error('capture canvas mosaic compose expects RGBA pixels')
+  const width = plan.width
+  const height = plan.height
+  const source = Buffer.from(data)
+  let current = data
+  let pending = []
+  const flush = async () => {
+    if (!pending.length) return
+    const svg = wrapOverlaySvg(pending.join(''), width, height)
+    pending = []
+    if (!svg) return
+    const result = await sharpImpl(current, { raw: { width, height, channels } })
+      .composite([{ input: Buffer.from(svg) }])
+      .raw()
+      .toBuffer({ resolveWithObject: true })
+    current = result.data
+  }
+  for (const annotation of plan.annotations) {
+    if (annotation.kind === 'mosaic') {
+      await flush()
+      applyMosaicPixels(current, source, width, height, annotation)
+    } else {
+      const fragment = annotationFragment(annotation, plan.sourceScale)
+      if (fragment) pending.push(fragment)
+    }
+  }
+  await flush()
+  const bytes = await sharpImpl(current, { raw: { width, height, channels } }).png().toBuffer()
+  return {
+    bytes,
+    width,
+    height,
+    crop: plan.crop,
+    annotationCount: plan.annotations.length
+  }
+}
+
 module.exports = {
   MAX_COMPOSE_PIXELS,
   HIGHLIGHT_ALPHA,
+  MOSAIC_CELL,
   captureSourcePixelRect,
   planCaptureCanvasExport,
   buildCaptureCanvasOverlaySvg,
+  applyMosaicPixels,
   composeCaptureCanvasExport
 }

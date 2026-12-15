@@ -16,10 +16,16 @@
 //! annotation; the pen accumulates a polyline. A commit / undo / redo emits the
 //! matching [`CaptureCanvasAction`] for the capture domain.
 //!
-//! Still WebView-only: text / serial / watermark / mosaic / magnifier
-//! composition, export, OCR and the product entry (the capture domain still
-//! opens the WebView editor). The annotation actions are shaped for the future
-//! `capture.canvas-action` handler, which does not exist yet.
+//! Round 33 adds the Text and Mosaic tools: a Text-tool click or drag opens an
+//! inline `egui::TextEdit` at the anchor (Enter or blur commits, Escape
+//! cancels without closing the canvas) and commits a text annotation; the
+//! Mosaic tool drags a rectangle whose source pixels are averaged in 12px
+//! blocks and painted back over the screenshot.
+//!
+//! Still WebView-only: serial / watermark / magnifier composition, OCR and the
+//! product entry (the capture domain still opens the WebView editor). The
+//! annotation actions are forwarded through the `capture.canvas-action` bridge
+//! handler.
 
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke,
@@ -50,6 +56,18 @@ pub const DEFAULT_ANNOTATION_COLOR: Color32 = crate::aux_capture_toolbar::DEFAUL
 pub const HIGHLIGHT_FILL_ALPHA: u8 = 71;
 /// A gesture shorter than this (source pixels) does not commit an annotation.
 pub const MIN_ANNOTATION_SIZE: f32 = 3.0;
+/// Mosaic block edge in source pixels (the WebView `MOSAIC_CELL` is 12).
+pub const MOSAIC_CELL: f32 = 12.0;
+/// The WebView's text font-size formula: `max(14, width * 5)` source pixels.
+pub const TEXT_FONT_SCALE: f32 = 5.0;
+pub const MIN_TEXT_SIZE: f32 = 14.0;
+pub const MAX_TEXT_SIZE: f32 = 200.0;
+
+/// Font size (source pixels) for a text annotation created at the given stroke
+/// width: mirrors the WebView `textFontSize` helper (annotation-style.js).
+pub fn text_font_size(width: f32) -> f32 {
+    (width.max(0.0) * TEXT_FONT_SCALE).clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE)
+}
 
 /// Drawing tools the canvas understands. `Select` keeps the selection gestures;
 /// the rest create annotations in source-pixel coordinates.
@@ -63,10 +81,12 @@ pub enum CanvasTool {
     Line,
     Pen,
     Highlight,
+    Mosaic,
+    Text,
 }
 
 impl CanvasTool {
-    pub fn all() -> [CanvasTool; 7] {
+    pub fn all() -> [CanvasTool; 9] {
         [
             Self::Select,
             Self::Rect,
@@ -75,6 +95,8 @@ impl CanvasTool {
             Self::Line,
             Self::Pen,
             Self::Highlight,
+            Self::Mosaic,
+            Self::Text,
         ]
     }
 
@@ -86,6 +108,8 @@ impl CanvasTool {
             "line" => Self::Line,
             "pen" | "freehand" => Self::Pen,
             "highlight" => Self::Highlight,
+            "mosaic" | "blur" | "pixelate" => Self::Mosaic,
+            "text" | "label" => Self::Text,
             _ => Self::Select,
         }
     }
@@ -99,6 +123,8 @@ impl CanvasTool {
             Self::Line => "line",
             Self::Pen => "pen",
             Self::Highlight => "highlight",
+            Self::Mosaic => "mosaic",
+            Self::Text => "text",
         }
     }
 
@@ -111,6 +137,8 @@ impl CanvasTool {
             Self::Line => "capture.toolbar.line",
             Self::Pen => "capture.toolbar.pen",
             Self::Highlight => "capture.toolbar.highlight",
+            Self::Mosaic => "capture.toolbar.blur",
+            Self::Text => "capture.toolbar.text",
         }
     }
 
@@ -124,6 +152,8 @@ impl CanvasTool {
             Self::Line => Some(AnnotationKind::Line),
             Self::Pen => Some(AnnotationKind::Pen),
             Self::Highlight => Some(AnnotationKind::Highlight),
+            Self::Mosaic => Some(AnnotationKind::Mosaic),
+            Self::Text => Some(AnnotationKind::Text),
         }
     }
 }
@@ -138,6 +168,7 @@ pub enum AnnotationKind {
     Pen,
     Highlight,
     Text,
+    Mosaic,
 }
 
 impl AnnotationKind {
@@ -151,6 +182,7 @@ impl AnnotationKind {
             "pen" | "freehand" | "polyline" => Some(Self::Pen),
             "highlight" | "highlighter" => Some(Self::Highlight),
             "text" | "label" => Some(Self::Text),
+            "mosaic" | "blur" | "pixelate" => Some(Self::Mosaic),
             _ => None,
         }
     }
@@ -164,6 +196,7 @@ impl AnnotationKind {
             Self::Pen => "pen",
             Self::Highlight => "highlight",
             Self::Text => "text",
+            Self::Mosaic => "mosaic",
         }
     }
 }
@@ -767,6 +800,25 @@ pub struct CaptureCanvasState {
     pub undo_stack: Vec<Vec<CanvasAnnotation>>,
     pub redo_stack: Vec<Vec<CanvasAnnotation>>,
     draft: Option<CanvasAnnotation>,
+    /// Inline text editor opened by the Text tool (None when no text is being edited).
+    pub text_editor: Option<TextEditorState>,
+}
+
+/// The inline text editor a Text-tool click or drag opens at its anchor.
+///
+/// The text is committed as a [`CanvasAnnotation::label`] on Enter or focus loss;
+/// Escape cancels without touching the annotation history.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextEditorState {
+    /// Top-left anchor of the text in source pixels.
+    pub anchor: Pos2,
+    /// The text being typed (still a draft until it commits).
+    pub text: String,
+    /// Font size in source pixels, stored as `CanvasAnnotation::width` on commit.
+    pub font_size: f32,
+    pub color: Color32,
+    /// Whether the editor already asked for keyboard focus (first-frame request).
+    pub focus_requested: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -802,6 +854,7 @@ impl CaptureCanvasState {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             draft: None,
+            text_editor: None,
         }
     }
 
@@ -856,6 +909,40 @@ impl CaptureCanvasState {
         self.snapshot_undo();
         self.annotations.clear();
         true
+    }
+
+    /// Open the inline text editor at a source-pixel anchor. The font size follows
+    /// the WebView text tool: `max(14, width * 5)` source pixels for the active width.
+    pub fn begin_text_editor(&mut self, anchor: Pos2) {
+        self.text_editor = Some(TextEditorState {
+            anchor,
+            text: String::new(),
+            font_size: text_font_size(self.width),
+            color: self.color,
+            focus_requested: false,
+        });
+    }
+
+    /// Close the text editor without touching the history or the annotation list.
+    pub fn cancel_text_editor(&mut self) -> bool {
+        self.text_editor.take().is_some()
+    }
+
+    /// Commit the text editor's text as a Text annotation (one undoable step). An
+    /// empty draft just closes the editor. Returns the annotation that was added.
+    pub fn commit_text_editor(&mut self) -> Option<CanvasAnnotation> {
+        let session = self.text_editor.take()?;
+        if session.text.trim().is_empty() {
+            return None;
+        }
+        let annotation = CanvasAnnotation::label(
+            session.anchor,
+            session.text,
+            session.color,
+            session.font_size,
+        );
+        self.add_annotation(annotation.clone());
+        Some(annotation)
     }
 }
 
@@ -912,6 +999,9 @@ pub struct CaptureCanvasCtx<'a> {
     pub lang: Language,
     /// Decoded screenshot texture (host: [`load_texture`]).
     pub image: Option<&'a TextureHandle>,
+    /// The screenshot's source pixels: the mosaic painter averages blocks from
+    /// here instead of the already-composited texture.
+    pub pixels: Option<&'a image::RgbaImage>,
 }
 
 /// Decode the payload's PNG bytes: `imageBase64` first, else `imagePath`.
@@ -935,11 +1025,17 @@ pub fn decode_image(payload: &CaptureCanvasPayload) -> Option<image::RgbaImage> 
 /// Decode the payload image and upload it once as an egui texture.
 pub fn load_texture(ctx: &egui::Context, payload: &CaptureCanvasPayload) -> Option<TextureHandle> {
     let image = decode_image(payload)?;
+    Some(texture_from_image(ctx, &image))
+}
+
+/// Upload already-decoded screenshot pixels as the canvas texture (the host keeps
+/// the same image for mosaic sampling, so it only decodes the PNG once).
+pub fn texture_from_image(ctx: &egui::Context, image: &image::RgbaImage) -> TextureHandle {
     let color = egui::ColorImage::from_rgba_unmultiplied(
         [image.width() as usize, image.height() as usize],
         image.as_raw(),
     );
-    Some(ctx.load_texture("capture-canvas-image", color, TextureOptions::LINEAR))
+    ctx.load_texture("capture-canvas-image", color, TextureOptions::LINEAR)
 }
 
 fn handle_center(handle: CanvasHandle, rect: Rect) -> Pos2 {
@@ -1040,6 +1136,7 @@ fn paint_annotation(
     painter: &egui::Painter,
     geometry: &CanvasGeometry,
     annotation: &CanvasAnnotation,
+    source: Option<&image::RgbaImage>,
 ) {
     let stroke = Stroke::new(
         geometry.source_len_to_view(annotation.width).max(1.0),
@@ -1129,6 +1226,81 @@ fn paint_annotation(
                 }
             }
         }
+        AnnotationKind::Mosaic => {
+            if let Some(source) = source {
+                paint_mosaic(painter, geometry, annotation, source);
+            }
+        }
+    }
+}
+
+/// Average colour of the source pixels in `[left,right) x [top,bottom)`.
+fn average_block(
+    source: &image::RgbaImage,
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+) -> Color32 {
+    let width = source.width() as usize;
+    let raw = source.as_raw();
+    let mut sums = [0u64; 3];
+    let mut count = 0u64;
+    for y in top..bottom {
+        let row = y as usize * width;
+        for x in left..right {
+            let index = (row + x as usize) * 4;
+            sums[0] += u64::from(raw[index]);
+            sums[1] += u64::from(raw[index + 1]);
+            sums[2] += u64::from(raw[index + 2]);
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return Color32::TRANSPARENT;
+    }
+    let channel = |sum: u64| ((sum + count / 2) / count).min(255) as u8;
+    Color32::from_rgb(channel(sums[0]), channel(sums[1]), channel(sums[2]))
+}
+
+/// Pixelate the annotation rectangle in place: blocks of [`MOSAIC_CELL`] source
+/// pixels, each filled with the average colour of that block in the original
+/// screenshot (the WebView mosaics the source, so a mosaic covers earlier
+/// annotations without sampling their pixels).
+fn paint_mosaic(
+    painter: &egui::Painter,
+    geometry: &CanvasGeometry,
+    annotation: &CanvasAnnotation,
+    source: &image::RgbaImage,
+) {
+    let Some(bounds) = annotation.bounds() else {
+        return;
+    };
+    let image_width = source.width() as i32;
+    let image_height = source.height() as i32;
+    let left = (bounds.min.x.floor() as i32).clamp(0, image_width);
+    let top = (bounds.min.y.floor() as i32).clamp(0, image_height);
+    let right = (bounds.max.x.ceil() as i32).clamp(0, image_width);
+    let bottom = (bounds.max.y.ceil() as i32).clamp(0, image_height);
+    if right <= left || bottom <= top {
+        return;
+    }
+    let cell = MOSAIC_CELL.round().max(1.0) as i32;
+    let mut y = top;
+    while y < bottom {
+        let y1 = (y + cell).min(bottom);
+        let mut x = left;
+        while x < right {
+            let x1 = (x + cell).min(right);
+            let color = average_block(source, x as u32, y as u32, x1 as u32, y1 as u32);
+            let view = Rect::from_min_max(
+                geometry.source_to_view(Pos2::new(x as f32, y as f32)),
+                geometry.source_to_view(Pos2::new(x1 as f32, y1 as f32)),
+            );
+            painter.rect_filled(view, CornerRadius::ZERO, color);
+            x = x1;
+        }
+        y = y1;
     }
 }
 
@@ -1253,6 +1425,84 @@ fn draw_tool_strip(
     action
 }
 
+/// What `text_editor_overlay` decided for this frame.
+enum TextEditorOutcome {
+    None,
+    Cancelled,
+    Committed(CanvasAnnotation),
+}
+
+/// The inline text field floating above the stage at the Text tool's anchor.
+///
+/// Enter commits, losing focus (a click elsewhere or a toolbar button) commits,
+/// and Escape cancels without emitting the canvas Close. Focus is requested on
+/// the first frame so typing goes straight into the field.
+fn text_editor_overlay(
+    ui: &mut Ui,
+    state: &mut CaptureCanvasState,
+    geometry: &CanvasGeometry,
+    palette: &Palette,
+    lang: Language,
+) -> TextEditorOutcome {
+    let Some(session) = state.text_editor.as_ref() else {
+        return TextEditorOutcome::None;
+    };
+    let anchor_view = geometry.source_to_view(session.anchor);
+    let font_size = geometry.source_len_to_view(session.font_size).max(12.0);
+    let ctx = ui.ctx().clone();
+    let mut request_focus = false;
+    let response = {
+        let session = state
+            .text_editor
+            .as_mut()
+            .expect("text_editor checked above");
+        let response = egui::Area::new(egui::Id::new("capture-canvas-text-editor"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(anchor_view)
+            .movable(false)
+            .show(&ctx, |ui| {
+                egui::Frame::new()
+                    .fill(palette.surface)
+                    .stroke(Stroke::new(1.0_f32, palette.primary))
+                    .corner_radius(CornerRadius::same(palette.radius_sm))
+                    .inner_margin(egui::Margin::symmetric(4, 2))
+                    .show(ui, |ui| {
+                        let desired = (session.text.chars().count() as f32 * font_size * 0.6)
+                            .clamp(120.0, 520.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut session.text)
+                                .font(FontId::proportional(font_size))
+                                .text_color(session.color)
+                                .desired_width(desired)
+                                .hint_text(pick(lang, "输入文字…", "Type text…"))
+                                .margin(egui::Margin::symmetric(2, 0)),
+                        )
+                    })
+                    .inner
+            })
+            .inner;
+        if !session.focus_requested {
+            session.focus_requested = true;
+            request_focus = true;
+        }
+        response
+    };
+    if request_focus {
+        response.request_focus();
+    }
+    if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        state.text_editor = None;
+        return TextEditorOutcome::Cancelled;
+    }
+    if ui.input(|input| input.key_pressed(egui::Key::Enter)) || response.lost_focus() {
+        return match state.commit_text_editor() {
+            Some(annotation) => TextEditorOutcome::Committed(annotation),
+            None => TextEditorOutcome::None,
+        };
+    }
+    TextEditorOutcome::None
+}
+
 /// Draw one frame of the native capture canvas.
 pub fn render(
     ui: &mut Ui,
@@ -1266,10 +1516,23 @@ pub fn render(
     let viewport = ui.max_rect();
     let geometry = CanvasGeometry::new(payload, viewport);
     let bounds = geometry.screen;
-    if redo_shortcut_pressed(ui) && state.redo() {
-        action = CaptureCanvasAction::AnnotationRedone;
-    } else if undo_shortcut_pressed(ui) && state.undo() {
-        action = CaptureCanvasAction::AnnotationUndone;
+
+    // The inline text editor runs first: a click elsewhere must commit the pending
+    // text before the stage sees that same press and replaces the editor.
+    let mut escape_consumed = false;
+    match text_editor_overlay(ui, state, &geometry, palette, lang) {
+        TextEditorOutcome::None => {}
+        TextEditorOutcome::Cancelled => escape_consumed = true,
+        TextEditorOutcome::Committed(annotation) => {
+            action = CaptureCanvasAction::AnnotationAdded(annotation);
+        }
+    }
+    if action == CaptureCanvasAction::None && state.text_editor.is_none() {
+        if redo_shortcut_pressed(ui) && state.redo() {
+            action = CaptureCanvasAction::AnnotationRedone;
+        } else if undo_shortcut_pressed(ui) && state.undo() {
+            action = CaptureCanvasAction::AnnotationUndone;
+        }
     }
 
     ui.painter()
@@ -1298,10 +1561,10 @@ pub fn render(
     }
 
     for annotation in &state.annotations {
-        paint_annotation(ui.painter(), &geometry, annotation);
+        paint_annotation(ui.painter(), &geometry, annotation, ctx.pixels);
     }
     if let Some(draft) = &state.draft {
-        paint_annotation(ui.painter(), &geometry, draft);
+        paint_annotation(ui.painter(), &geometry, draft, ctx.pixels);
     }
 
     if let Some(selection) = selection_view {
@@ -1362,6 +1625,10 @@ pub fn render(
     if state.drag.is_none() && state.draft.is_none() {
         let hint = if state.tool == CanvasTool::Select {
             t(lang, "capture.tip.drag")
+        } else if state.tool == CanvasTool::Text {
+            pick(lang, "点击或拖动添加文字", "Click or drag to add text")
+        } else if state.tool == CanvasTool::Mosaic {
+            pick(lang, "拖动打码", "Drag to pixelate")
         } else {
             pick(lang, "拖动绘制标注", "Drag to draw")
         };
@@ -1482,6 +1749,52 @@ pub fn render(
                 }
             }
         }
+    } else if state.tool == CanvasTool::Text {
+        // Text tool: a click (or a drag, anchored at its press point) opens the
+        // inline editor at that source-pixel position.
+        let clip_view = state
+            .selection
+            .map(|selection| geometry.to_view(selection))
+            .unwrap_or(geometry.view);
+        let font_size = text_font_size(state.width);
+        if stage.drag_started() {
+            if let Some(pointer_view) = stage.interact_pointer_pos() {
+                let press_view = ui
+                    .input(|input| input.pointer.press_origin())
+                    .unwrap_or(pointer_view);
+                let anchor = geometry.view_to_source(clamp_to_rect(press_view, clip_view));
+                state.draft = Some(CanvasAnnotation::shape(
+                    AnnotationKind::Text,
+                    anchor,
+                    anchor,
+                    state.color,
+                    font_size,
+                ));
+            }
+        }
+        if stage.dragged() {
+            if let (Some(pointer_view), Some(draft)) =
+                (stage.interact_pointer_pos(), state.draft.as_mut())
+            {
+                let pointer = geometry.view_to_source(clamp_to_rect(pointer_view, clip_view));
+                if let Some(end) = draft.points.get_mut(1) {
+                    *end = pointer;
+                }
+            }
+        }
+        if stage.drag_stopped() {
+            if let Some(draft) = state.draft.take() {
+                if let Some(anchor) = draft.points.first().copied() {
+                    state.begin_text_editor(anchor);
+                }
+            }
+        }
+        if stage.clicked() {
+            if let Some(pointer_view) = stage.interact_pointer_pos() {
+                let anchor = geometry.view_to_source(clamp_to_rect(pointer_view, clip_view));
+                state.begin_text_editor(anchor);
+            }
+        }
     } else if let Some(kind) = state.tool.annotation_kind() {
         let clip_view = state
             .selection
@@ -1540,7 +1853,10 @@ pub fn render(
         }
     }
 
-    if action == CaptureCanvasAction::None && ui.input(|input| input.key_pressed(egui::Key::Escape))
+    if action == CaptureCanvasAction::None
+        && !escape_consumed
+        && state.text_editor.is_none()
+        && ui.input(|input| input.key_pressed(egui::Key::Escape))
     {
         action = CaptureCanvasAction::Close;
     }

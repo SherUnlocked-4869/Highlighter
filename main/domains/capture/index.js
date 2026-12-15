@@ -118,7 +118,7 @@ const CAPTURE_CANVAS_ACTIONS = Object.freeze([
   'selection-changed', 'annotation-added', 'annotation-undone', 'annotation-redone', 'annotations-cleared'
 ])
 const CAPTURE_CANVAS_ANNOTATION_KINDS = Object.freeze([
-  'rect', 'ellipse', 'arrow', 'line', 'pen', 'highlight', 'text'
+  'rect', 'ellipse', 'arrow', 'line', 'pen', 'highlight', 'text', 'mosaic'
 ])
 const CAPTURE_CANVAS_MAX_ANNOTATIONS = 200
 const CAPTURE_CANVAS_MAX_POINTS = 10000

@@ -8,9 +8,10 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_capture_canvas::{
     clamp_selection, decode_image, move_selection, new_selection, render, resize_selection,
-    window_bounds, AnnotationKind, CanvasAnnotation, CanvasGeometry, CanvasHandle, CanvasTool,
-    CaptureCanvasAction, CaptureCanvasCtx, CaptureCanvasPayload, CaptureCanvasState,
-    DEFAULT_ANNOTATION_COLOR, DEFAULT_ANNOTATION_WIDTH, MIN_ANNOTATION_SIZE, MIN_SELECTION_SIZE,
+    text_font_size, texture_from_image, window_bounds, AnnotationKind, CanvasAnnotation,
+    CanvasGeometry, CanvasHandle, CanvasTool, CaptureCanvasAction, CaptureCanvasCtx,
+    CaptureCanvasPayload, CaptureCanvasState, DEFAULT_ANNOTATION_COLOR, DEFAULT_ANNOTATION_WIDTH,
+    MIN_ANNOTATION_SIZE, MIN_SELECTION_SIZE, MOSAIC_CELL,
 };
 use highlighter_gui::aux_long_capture::ScreenRect;
 use highlighter_gui::i18n::{t, Language};
@@ -32,6 +33,7 @@ struct CanvasWindow {
     theme: Theme,
     lang: Language,
     image: Option<egui::TextureHandle>,
+    pixels: Option<image::RgbaImage>,
     actions: Vec<CaptureCanvasAction>,
 }
 
@@ -46,13 +48,17 @@ impl CanvasWindow {
         highlighter_gui::fonts::install(&cc.egui_ctx);
         let theme = Theme::new(mode, ACCENT, 13.0);
         theme.apply(&cc.egui_ctx);
-        let image = highlighter_gui::aux_capture_canvas::load_texture(&cc.egui_ctx, &payload);
+        let pixels = decode_image(&payload);
+        let image = pixels
+            .as_ref()
+            .map(|pixels| texture_from_image(&cc.egui_ctx, pixels));
         Self {
             payload,
             state,
             theme,
             lang,
             image,
+            pixels,
             actions: Vec::new(),
         }
     }
@@ -68,6 +74,7 @@ impl eframe::App for CanvasWindow {
                         palette: &self.theme.palette,
                         lang: self.lang,
                         image: self.image.as_ref(),
+                        pixels: self.pixels.as_ref(),
                     };
                     render(ui, &self.payload, &mut self.state, &canvas_ctx)
                 };
@@ -669,12 +676,14 @@ fn payload_annotations_parse_every_kind_and_round_trip_through_json() {
             { "kind": "pen", "points": [[5, 5], [7, 9], [12, 14]], "color": "#34c759" },
             { "kind": "highlight", "points": [[15, 20], [95, 60]], "color": "#ffcc00" },
             { "kind": "text", "points": [[30, 40]], "text": "Note", "width": 18 },
+            { "kind": "mosaic", "points": [[60, 70], [180, 130]], "color": "#1687ff", "width": 4 },
+            { "type": "blur", "x": 10, "y": 20, "x2": 110, "y2": 80 },
             { "kind": "bogus", "points": [[0, 0], [4, 4]] },
             { "kind": "rect", "points": [[1, 1]] },
             "not an annotation"
         ]
     }));
-    assert_eq!(payload.annotations.len(), 7);
+    assert_eq!(payload.annotations.len(), 9);
     assert_eq!(payload.annotations[0].kind, AnnotationKind::Rect);
     assert_eq!(
         payload.annotations[0].points,
@@ -700,6 +709,20 @@ fn payload_annotations_parse_every_kind_and_round_trip_through_json() {
     assert_eq!(payload.annotations[6].kind, AnnotationKind::Text);
     assert_eq!(payload.annotations[6].text.as_deref(), Some("Note"));
     assert_eq!(payload.annotations[6].width, 18.0);
+    assert_eq!(payload.annotations[7].kind, AnnotationKind::Mosaic);
+    assert_eq!(
+        payload.annotations[7].points,
+        vec![pos2(60.0, 70.0), pos2(180.0, 130.0)]
+    );
+    assert_eq!(
+        payload.annotations[7].color,
+        Color32::from_rgb(0x16, 0x87, 0xff)
+    );
+    assert_eq!(payload.annotations[8].kind, AnnotationKind::Mosaic);
+    assert_eq!(
+        payload.annotations[8].points,
+        vec![pos2(10.0, 20.0), pos2(110.0, 80.0)]
+    );
 
     for annotation in &payload.annotations {
         assert_eq!(
@@ -1128,4 +1151,509 @@ fn annotation_actions_carry_the_capture_canvas_bridge_payload() {
     assert_eq!(selection["selectionBounds"]["height"], 360.0);
     assert!(CaptureCanvasAction::None.bridge_payload().is_none());
     assert!(CaptureCanvasAction::Close.bridge_payload().is_none());
+}
+
+#[test]
+fn text_tool_click_opens_an_inline_editor_and_enter_commits_text_pixels() {
+    let payload = payload();
+    let mut state = CaptureCanvasState::new(&payload);
+    state.tool = CanvasTool::Text;
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+
+    move_pointer(&mut harness, pos2(300.0, 200.0));
+    press(&mut harness, pos2(300.0, 200.0), true);
+    press(&mut harness, pos2(300.0, 200.0), false);
+    harness.run();
+
+    let editor = harness
+        .state()
+        .state
+        .text_editor
+        .as_ref()
+        .expect("a Text-tool click opens the inline editor");
+    assert_eq!(editor.anchor, pos2(300.0, 200.0));
+    assert_eq!(editor.font_size, text_font_size(DEFAULT_ANNOTATION_WIDTH));
+    assert_eq!(editor.font_size, 20.0);
+    assert!(
+        harness
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .count()
+            >= 1
+    );
+    assert!(harness.state().state.annotations.is_empty());
+
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("Hello");
+    harness.run();
+    assert_eq!(
+        harness
+            .state()
+            .state
+            .text_editor
+            .as_ref()
+            .map(|editor| editor.text.as_str()),
+        Some("Hello")
+    );
+
+    let inline = harness
+        .render()
+        .expect("wgpu renderer should produce an image while editing");
+    save_screenshot(&inline, "capture-canvas-text-inline");
+
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+
+    let state = &harness.state().state;
+    assert!(state.text_editor.is_none(), "Enter closes the editor");
+    assert_eq!(state.annotations.len(), 1);
+    let annotation = &state.annotations[0];
+    assert_eq!(annotation.kind, AnnotationKind::Text);
+    assert_eq!(annotation.text.as_deref(), Some("Hello"));
+    assert_eq!(annotation.points, vec![pos2(300.0, 200.0)]);
+    assert_eq!(annotation.width, 20.0);
+    assert_eq!(annotation.color, DEFAULT_ANNOTATION_COLOR);
+    assert_eq!(state.undo_stack.len(), 1);
+    assert!(state.can_undo());
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::AnnotationAdded(annotation.clone()))
+    );
+
+    // The committed text paints through the existing annotation text renderer.
+    let image = harness
+        .render()
+        .expect("wgpu renderer should produce an image");
+    let mut red = 0;
+    for y in 198..235 {
+        for x in 298..420 {
+            let pixel = image.get_pixel(x, y).0;
+            if pixel[0] > 170 && pixel[1] < 110 && pixel[2] < 110 {
+                red += 1;
+            }
+        }
+    }
+    assert!(
+        red > 40,
+        "committed text should paint red pixels (got {red})"
+    );
+    save_screenshot(&image, "capture-canvas-text-committed");
+
+    // The committed text is one undoable annotation step, like every other tool.
+    harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Z);
+    harness.run();
+    assert!(harness.state().state.annotations.is_empty());
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::AnnotationUndone)
+    );
+    harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Y);
+    harness.run();
+    assert_eq!(harness.state().state.annotations.len(), 1);
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::AnnotationRedone)
+    );
+}
+
+#[test]
+fn the_tool_strip_text_button_switches_to_text_without_opening_an_editor() {
+    let payload = payload();
+    let state = CaptureCanvasState::new(&payload);
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    harness
+        .get_by_label(t(Language::ZhCn, "capture.toolbar.text"))
+        .click();
+    harness.run();
+    assert_eq!(harness.state().state.tool, CanvasTool::Text);
+    assert!(
+        harness.state().state.text_editor.is_none(),
+        "switching tools must not open an editor at the strip button"
+    );
+
+    move_pointer(&mut harness, pos2(300.0, 200.0));
+    press(&mut harness, pos2(300.0, 200.0), true);
+    press(&mut harness, pos2(300.0, 200.0), false);
+    harness.run();
+    assert_eq!(
+        harness
+            .state()
+            .state
+            .text_editor
+            .as_ref()
+            .map(|editor| editor.anchor),
+        Some(pos2(300.0, 200.0))
+    );
+
+    // Clicking the Text strip button again (it overlaps the stage) must only blur
+    // and close the empty editor, not place a new one under the strip.
+    harness
+        .get_by_label(t(Language::ZhCn, "capture.toolbar.text"))
+        .click();
+    harness.run();
+    assert!(harness.state().state.text_editor.is_none());
+    assert!(harness.state().state.annotations.is_empty());
+
+    harness
+        .get_by_label(t(Language::ZhCn, "capture.toolbar.blur"))
+        .click();
+    harness.run();
+    assert_eq!(harness.state().state.tool, CanvasTool::Mosaic);
+}
+
+fn block_average(
+    image: &image::RgbaImage,
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+) -> [u8; 3] {
+    let mut sums = [0u64; 3];
+    let mut count = 0u64;
+    for y in top..bottom {
+        for x in left..right {
+            let pixel = image.get_pixel(x, y).0;
+            sums[0] += u64::from(pixel[0]);
+            sums[1] += u64::from(pixel[1]);
+            sums[2] += u64::from(pixel[2]);
+            count += 1;
+        }
+    }
+    [
+        ((sums[0] + count / 2) / count) as u8,
+        ((sums[1] + count / 2) / count) as u8,
+        ((sums[2] + count / 2) / count) as u8,
+    ]
+}
+
+fn assert_pixel_near(actual: [u8; 4], expected: [u8; 3], tolerance: i32, what: &str) {
+    for channel in 0..3 {
+        let diff = i32::from(actual[channel]) - i32::from(expected[channel]);
+        assert!(
+            diff.abs() <= tolerance,
+            "{what}: channel {channel} {actual:?} vs {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn text_tool_drag_places_the_editor_and_escape_cancels_without_closing() {
+    let payload = payload();
+    let mut state = CaptureCanvasState::new(&payload);
+    state.tool = CanvasTool::Text;
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+
+    drag(&mut harness, pos2(300.0, 200.0), pos2(420.0, 280.0));
+    harness.run();
+    assert_eq!(
+        harness
+            .state()
+            .state
+            .text_editor
+            .as_ref()
+            .map(|editor| editor.anchor),
+        Some(pos2(300.0, 200.0)),
+        "a Text-tool drag opens the editor at its press anchor"
+    );
+
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("discard");
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+
+    let state = &harness.state().state;
+    assert!(state.text_editor.is_none());
+    assert!(state.annotations.is_empty());
+    assert!(!state.can_undo());
+    assert!(
+        !harness.state().actions.iter().any(|action| matches!(
+            action,
+            CaptureCanvasAction::Close | CaptureCanvasAction::AnnotationAdded(_)
+        )),
+        "Escape cancels the editor, it must not close the canvas"
+    );
+}
+
+#[test]
+fn text_editor_commits_on_blur_and_a_click_continues_with_the_next_text() {
+    let payload = payload();
+    let mut state = CaptureCanvasState::new(&payload);
+    state.tool = CanvasTool::Text;
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+
+    move_pointer(&mut harness, pos2(300.0, 200.0));
+    press(&mut harness, pos2(300.0, 200.0), true);
+    press(&mut harness, pos2(300.0, 200.0), false);
+    harness.run();
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("Blurred");
+    harness.run();
+
+    // Clicking a different stage point blurs the field (commit) and starts the next editor.
+    move_pointer(&mut harness, pos2(500.0, 300.0));
+    press(&mut harness, pos2(500.0, 300.0), true);
+    press(&mut harness, pos2(500.0, 300.0), false);
+    harness.run();
+
+    let state = &harness.state().state;
+    assert_eq!(state.annotations.len(), 1);
+    assert_eq!(state.annotations[0].kind, AnnotationKind::Text);
+    assert_eq!(state.annotations[0].text.as_deref(), Some("Blurred"));
+    assert_eq!(state.annotations[0].points, vec![pos2(300.0, 200.0)]);
+    assert!(harness.state().actions.iter().any(|action| matches!(
+        action,
+        CaptureCanvasAction::AnnotationAdded(annotation) if annotation.text.as_deref() == Some("Blurred")
+    )));
+    assert_eq!(
+        harness
+            .state()
+            .state
+            .text_editor
+            .as_ref()
+            .map(|editor| editor.anchor),
+        Some(pos2(500.0, 300.0))
+    );
+
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().state.text_editor.is_none());
+    assert_eq!(harness.state().state.annotations.len(), 1);
+}
+
+#[test]
+fn clicking_inside_the_inline_text_field_keeps_the_same_editor() {
+    let payload = payload();
+    let mut state = CaptureCanvasState::new(&payload);
+    state.tool = CanvasTool::Text;
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    move_pointer(&mut harness, pos2(300.0, 200.0));
+    press(&mut harness, pos2(300.0, 200.0), true);
+    press(&mut harness, pos2(300.0, 200.0), false);
+    harness.run();
+    let anchor = harness
+        .state()
+        .state
+        .text_editor
+        .as_ref()
+        .map(|editor| editor.anchor);
+    assert_eq!(anchor, Some(pos2(300.0, 200.0)));
+
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .click();
+    harness.run();
+    assert_eq!(
+        harness
+            .state()
+            .state
+            .text_editor
+            .as_ref()
+            .map(|editor| editor.anchor),
+        anchor,
+        "clicking inside the text field must not be a stage click"
+    );
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("abc");
+    harness.run();
+    assert_eq!(
+        harness
+            .state()
+            .state
+            .text_editor
+            .as_ref()
+            .map(|editor| editor.text.as_str()),
+        Some("abc")
+    );
+}
+
+#[test]
+fn mosaic_tool_drag_pixelates_source_blocks_and_undo_restores_them() {
+    let payload = payload();
+    let source = sample_screenshot(WIDTH, HEIGHT);
+    let mut state = CaptureCanvasState::new(&payload);
+    state.tool = CanvasTool::Mosaic;
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    drag(&mut harness, pos2(350.0, 190.0), pos2(560.0, 380.0));
+    harness.run();
+
+    let state = &harness.state().state;
+    assert_eq!(state.annotations.len(), 1);
+    let annotation = &state.annotations[0];
+    assert_eq!(annotation.kind, AnnotationKind::Mosaic);
+    assert_eq!(
+        annotation.points,
+        vec![pos2(350.0, 190.0), pos2(560.0, 380.0)]
+    );
+    assert_eq!(state.undo_stack.len(), 1);
+    assert_eq!(
+        harness.state().actions.last(),
+        Some(&CaptureCanvasAction::AnnotationAdded(annotation.clone()))
+    );
+
+    let image = harness
+        .render()
+        .expect("wgpu renderer should produce an image");
+    let cell = MOSAIC_CELL as u32;
+    assert_eq!(cell, 12);
+    // Block (0, 0): spans the cream panel and the tan card boundary, so its
+    // average colour differs from the source pixel in the middle of the block.
+    let (x0, y0) = (350, 190);
+    let (x1, y1) = (x0 + cell, y0 + cell);
+    let expected = block_average(&source, x0, y0, x1, y1);
+    let actual = image.get_pixel((x0 + x1) / 2, (y0 + y1) / 2).0;
+    assert_pixel_near(actual, expected, 2, "mosaic block average");
+    let source_pixel = source.get_pixel((x0 + x1) / 2, (y0 + y1) / 2).0;
+    assert!(
+        expected
+            .iter()
+            .zip(source_pixel.iter())
+            .any(|(avg, original)| (i32::from(*avg) - i32::from(*original)).abs() > 8),
+        "the averaged block must differ from the original pixel: {expected:?} vs {source_pixel:?}"
+    );
+    // The whole block is one flat colour, not the original gradient.
+    assert_pixel_near(
+        image.get_pixel(x0, (y0 + y1) / 2).0,
+        expected,
+        2,
+        "block left",
+    );
+    assert_pixel_near(
+        image.get_pixel(x1 - 1, (y0 + y1) / 2).0,
+        expected,
+        2,
+        "block right",
+    );
+    assert_eq!(
+        image.get_pixel(x0, (y0 + y1) / 2).0[..3],
+        image.get_pixel(x1 - 1, (y0 + y1) / 2).0[..3],
+        "a block is one flat colour"
+    );
+    // Outside the mosaic rectangle the screenshot is untouched.
+    assert_pixel_near(
+        image.get_pixel(340, 270).0,
+        source.get_pixel(340, 270).0[..3].try_into().unwrap(),
+        2,
+        "outside the mosaic",
+    );
+    save_screenshot(&image, "capture-canvas-mosaic");
+
+    harness.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Z);
+    harness.run();
+    assert!(harness.state().state.annotations.is_empty());
+    assert!(harness.state().state.can_redo());
+    let restored = harness
+        .render()
+        .expect("wgpu renderer should produce an image after undo");
+    assert_pixel_near(
+        restored.get_pixel((x0 + x1) / 2, (y0 + y1) / 2).0,
+        source.get_pixel((x0 + x1) / 2, (y0 + y1) / 2).0[..3]
+            .try_into()
+            .unwrap(),
+        2,
+        "undo restores the source pixels",
+    );
+}
+
+#[test]
+fn text_and_mosaic_tools_parse_size_and_round_trip_their_payloads() {
+    assert_eq!(CanvasTool::parse("text"), CanvasTool::Text);
+    assert_eq!(CanvasTool::parse("mosaic"), CanvasTool::Mosaic);
+    assert_eq!(CanvasTool::parse("blur"), CanvasTool::Mosaic);
+    assert_eq!(CanvasTool::Text.id(), "text");
+    assert_eq!(CanvasTool::Mosaic.id(), "mosaic");
+    assert_eq!(CanvasTool::Text.label_key(), "capture.toolbar.text");
+    assert_eq!(CanvasTool::Mosaic.label_key(), "capture.toolbar.blur");
+    assert_eq!(
+        CanvasTool::Text.annotation_kind(),
+        Some(AnnotationKind::Text)
+    );
+    assert_eq!(
+        CanvasTool::Mosaic.annotation_kind(),
+        Some(AnnotationKind::Mosaic)
+    );
+    assert_eq!(CanvasTool::all().len(), 9);
+    assert!(CanvasTool::all().contains(&CanvasTool::Text));
+    assert!(CanvasTool::all().contains(&CanvasTool::Mosaic));
+    assert_eq!(text_font_size(4.0), 20.0);
+    assert_eq!(text_font_size(2.0), 14.0);
+    assert_eq!(text_font_size(10.0), 50.0);
+    assert_eq!(text_font_size(1000.0), 200.0);
+    assert_eq!(
+        AnnotationKind::parse("mosaic"),
+        Some(AnnotationKind::Mosaic)
+    );
+    assert_eq!(AnnotationKind::parse("blur"), Some(AnnotationKind::Mosaic));
+    assert_eq!(AnnotationKind::Mosaic.id(), "mosaic");
+
+    let mosaic = CanvasAnnotation::shape(
+        AnnotationKind::Mosaic,
+        pos2(5.0, 6.0),
+        pos2(50.0, 60.0),
+        DEFAULT_ANNOTATION_COLOR,
+        4.0,
+    );
+    let json = mosaic.to_json();
+    assert_eq!(json["kind"], "mosaic");
+    assert_eq!(CanvasAnnotation::parse(&json), Some(mosaic.clone()));
+    let payload = CaptureCanvasAction::AnnotationAdded(mosaic)
+        .bridge_payload()
+        .expect("mosaic annotation action payload");
+    assert_eq!(payload["annotation"]["kind"], "mosaic");
+    assert_eq!(payload["annotation"]["points"][1][1], 60.0);
+}
+
+#[test]
+fn renders_committed_text_and_mosaic_annotations_and_saves_a_frame() {
+    let payload = payload();
+    let mut state = CaptureCanvasState::new(&payload);
+    state.add_annotation(CanvasAnnotation::label(
+        pos2(300.0, 220.0),
+        "Text sample",
+        Color32::from_rgb(0x11, 0x11, 0x11),
+        text_font_size(DEFAULT_ANNOTATION_WIDTH),
+    ));
+    state.add_annotation(CanvasAnnotation::shape(
+        AnnotationKind::Mosaic,
+        pos2(520.0, 240.0),
+        pos2(640.0, 360.0),
+        DEFAULT_ANNOTATION_COLOR,
+        4.0,
+    ));
+    let mut harness = build_harness(payload, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    let image = harness
+        .render()
+        .expect("wgpu renderer should produce an image");
+    let mut dark = 0;
+    for y in 218..250 {
+        for x in 300..480 {
+            let pixel = image.get_pixel(x, y).0;
+            if pixel[0] < 90 && pixel[1] < 90 && pixel[2] < 90 {
+                dark += 1;
+            }
+        }
+    }
+    assert!(
+        dark > 40,
+        "the text label should paint ink pixels (got {dark})"
+    );
+    let source = sample_screenshot(WIDTH, HEIGHT);
+    let expected = block_average(&source, 592, 264, 604, 276);
+    assert_pixel_near(
+        image.get_pixel(598, 270).0,
+        expected,
+        2,
+        "mosaic preview block",
+    );
+    save_screenshot(&image, "capture-canvas-text-mosaic");
 }
