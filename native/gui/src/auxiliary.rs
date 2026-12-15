@@ -791,6 +791,9 @@ impl AuxApp {
                     }
                 }
             }
+            "ocr-blocks" | "ocr-status" => {
+                aux_pin::apply_ocr_command(&mut self.pin_state, command);
+            }
             _ => {}
         }
     }
@@ -2113,6 +2116,28 @@ impl eframe::App for AuxApp {
                                         serde_json::json!({
                                             "pinId": pin_id,
                                             "action": "split"
+                                        }),
+                                    );
+                                }
+                            }
+                            PinAction::RecognizeText => {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({
+                                            "pinId": pin_id,
+                                            "action": "ocr"
+                                        }),
+                                    );
+                                }
+                            }
+                            PinAction::CopyOcrText => {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({
+                                            "pinId": pin_id,
+                                            "action": "copy-ocr-text"
                                         }),
                                     );
                                 }

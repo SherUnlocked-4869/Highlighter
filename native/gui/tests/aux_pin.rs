@@ -14,8 +14,9 @@ use egui::Color32;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_pin::{
-    apply_image_command, normalize_rotation, render, PinAction, PinCtx, PinPayload, PinState,
-    LONG_CAPTURE_TEXTURE_MAX_SIDE, MAX_ZOOM, MIN_OPACITY, MIN_ZOOM, TEXTURE_MAX_SIDE, ZOOM_STEP,
+    apply_image_command, apply_ocr_command, normalize_rotation, parse_ocr_blocks, render,
+    OcrStatus, PinAction, PinCtx, PinPayload, PinState, LONG_CAPTURE_TEXTURE_MAX_SIDE, MAX_ZOOM,
+    MIN_OPACITY, MIN_ZOOM, TEXTURE_MAX_SIDE, ZOOM_STEP,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::icons::IconCache;
@@ -240,6 +241,8 @@ fn base_payload() -> PinPayload {
         source: "capture".to_owned(),
         annotate: true,
         long_capture: false,
+        ocr_blocks: Vec::new(),
+        ocr: false,
     }
 }
 
@@ -1213,6 +1216,8 @@ fn long_capture_payload() -> PinPayload {
         source: "long-capture".to_owned(),
         annotate: false,
         long_capture: true,
+        ocr_blocks: Vec::new(),
+        ocr: false,
     }
 }
 
@@ -1425,4 +1430,271 @@ fn the_context_menu_offers_split_image_on_a_long_capture_too() {
     harness.get_by_label("拆分图片").click();
     harness.run();
     assert!(harness.state().actions.contains(&PinAction::Split));
+}
+
+// ---------------------------------------------------------------------------
+// OCR text layer
+// ---------------------------------------------------------------------------
+
+fn ocr_box_json(text: &str, x: f32, y: f32, width: f32, height: f32) -> serde_json::Value {
+    serde_json::json!({
+        "text": text,
+        "text_score": 0.9,
+        "box_points": [
+            {"x": x, "y": y},
+            {"x": x + width, "y": y},
+            {"x": x + width, "y": y + height},
+            {"x": x, "y": y + height}
+        ]
+    })
+}
+
+fn ocr_payload() -> PinPayload {
+    let mut payload = base_payload();
+    payload.ocr = true;
+    payload.ocr_blocks = parse_ocr_blocks(
+        Some(&serde_json::json!([
+            ocr_box_json("Hello world", 60.0, 100.0, 220.0, 30.0),
+            ocr_box_json("second line", 60.0, 150.0, 180.0, 24.0)
+        ])),
+        payload.width,
+        payload.height,
+    );
+    payload
+}
+
+#[test]
+fn ocr_blocks_parse_from_the_payload_and_drop_invalid_entries() {
+    let json = serde_json::json!({
+        "width": 480,
+        "height": 300,
+        "ocr": true,
+        "ocrBlocks": [
+            ocr_box_json("  hello  ", 10.0, 20.0, 100.0, 24.0),
+            {"text": "outside", "box_points": [
+                {"x": 400, "y": 20}, {"x": 700, "y": 20},
+                {"x": 700, "y": 44}, {"x": 400, "y": 44}]},
+            {"text": "   ", "box_points": [
+                {"x": 10, "y": 20}, {"x": 110, "y": 20},
+                {"x": 110, "y": 44}, {"x": 10, "y": 44}]},
+            {"text": "short", "box_points": [{"x": 10, "y": 20}, {"x": 110, "y": 20}]},
+            {"text": "flat", "box_points": [
+                {"x": 10, "y": 20}, {"x": 10, "y": 20},
+                {"x": 10, "y": 20}, {"x": 10, "y": 20}]}
+        ]
+    });
+    let payload = PinPayload::parse(&json);
+    assert!(payload.ocr);
+    assert_eq!(payload.ocr_blocks.len(), 1);
+    assert_eq!(payload.ocr_blocks[0].text, "hello");
+    assert!(approx(payload.ocr_blocks[0].text_score, 0.9));
+    let rect = payload.ocr_blocks[0].source_rect();
+    assert!(approx(rect.left(), 10.0));
+    assert!(approx(rect.right(), 110.0));
+    assert!(approx(rect.top(), 20.0));
+    assert!(approx(rect.bottom(), 44.0));
+
+    let empty = PinPayload::parse(&serde_json::json!({}));
+    assert!(!empty.ocr);
+    assert!(empty.ocr_blocks.is_empty());
+}
+
+#[test]
+fn ocr_blocks_are_bounded_and_long_text_is_truncated() {
+    let blocks: Vec<serde_json::Value> = (0..250)
+        .map(|index| ocr_box_json(&format!("line {index}"), 10.0, 10.0, 50.0, 10.0))
+        .collect();
+    let parsed = parse_ocr_blocks(Some(&serde_json::json!(blocks)), 480, 300);
+    assert_eq!(parsed.len(), 200, "the block list is bounded");
+
+    let long = ocr_box_json(&"x".repeat(600), 10.0, 10.0, 50.0, 10.0);
+    let parsed = parse_ocr_blocks(Some(&serde_json::json!([long])), 480, 300);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].text.chars().count(), 400);
+
+    assert!(parse_ocr_blocks(
+        Some(&serde_json::json!([ocr_box_json(
+            "no size", 1.0, 1.0, 5.0, 5.0
+        )])),
+        0,
+        0
+    )
+    .is_empty());
+    assert!(parse_ocr_blocks(None, 480, 300).is_empty());
+}
+
+#[test]
+fn ocr_block_geometry_follows_zoom_and_rotation() {
+    let payload = ocr_payload();
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 560.0));
+    let source = egui::Rect::from_min_max(egui::pos2(60.0, 100.0), egui::pos2(280.0, 130.0));
+    let state = PinState::new(&payload);
+    let view = state.source_rect_to_view(source, viewport);
+    assert!(approx(view.left(), 180.0));
+    assert!(approx(view.top(), 230.0));
+    assert!(approx(view.width(), 220.0));
+    assert!(approx(view.height(), 30.0));
+
+    let mut zoomed = PinState::new(&payload);
+    zoomed.set_zoom(2.0);
+    let view = zoomed.source_rect_to_view(source, viewport);
+    assert!(approx(view.width(), 440.0));
+    assert!(approx(view.height(), 60.0));
+    assert!(approx(view.left(), 360.0 + (60.0 - 240.0) * 2.0));
+
+    let mut rotated = PinState::new(&payload);
+    rotated.set_rotation(90);
+    let view = rotated.source_rect_to_view(source, viewport);
+    assert!(approx(view.width(), 30.0));
+    assert!(approx(view.height(), 220.0));
+    let corner = rotated.source_to_view(egui::pos2(60.0, 100.0), viewport);
+    assert!(approx(corner.x, 410.0));
+    assert!(approx(corner.y, 100.0));
+}
+
+#[test]
+fn ocr_blocks_paint_a_read_only_layer_that_can_be_hidden() {
+    let mut plain = build_harness(base_payload(), Mode::Light, Language::ZhCn);
+    plain.run();
+    let plain_image = render_image(&mut plain);
+
+    let mut harness = build_harness(ocr_payload(), Mode::Light, Language::ZhCn);
+    harness.run();
+    assert_eq!(harness.state().pin.ocr_blocks().len(), 2);
+    assert!(harness.state().pin.ocr_visible());
+    let image = render_image(&mut harness);
+    let region: Vec<(u32, u32)> = (180..400)
+        .flat_map(|x| (230..260).map(move |y| (x, y)))
+        .collect();
+    let changed = region
+        .iter()
+        .filter(|(x, y)| rgb_at(&image, *x, *y) != rgb_at(&plain_image, *x, *y))
+        .count();
+    assert!(
+        changed > 500,
+        "the OCR block paints over the picture ({changed} changed pixels)"
+    );
+    let brightest = region
+        .iter()
+        .map(|(x, y)| {
+            let pixel = rgb_at(&image, *x, *y);
+            u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2])
+        })
+        .max()
+        .unwrap_or(0);
+    assert!(
+        brightest > 600,
+        "the block uses the light OCR-box fill (sum {brightest})"
+    );
+    save_screenshot(&image, "pin-ocr-layer-light");
+
+    harness.state_mut().pin.set_ocr_visible(false);
+    harness.run();
+    let hidden = render_image(&mut harness);
+    let hidden_changed = region
+        .iter()
+        .filter(|(x, y)| rgb_at(&hidden, *x, *y) != rgb_at(&plain_image, *x, *y))
+        .count();
+    assert_eq!(hidden_changed, 0, "hidden layer paints nothing");
+
+    let mut dark = build_harness(ocr_payload(), Mode::Dark, Language::ZhCn);
+    dark.run();
+    let dark_image = render_image(&mut dark);
+    save_screenshot(&dark_image, "pin-ocr-layer-dark");
+}
+
+#[test]
+fn ocr_commands_set_blocks_and_the_status_badge() {
+    let mut harness = build_harness(ocr_payload(), Mode::Light, Language::ZhCn);
+    harness.run();
+    assert_eq!(harness.state().pin.ocr_status(), OcrStatus::Idle);
+    assert_eq!(harness.query_all_by_label("正在识别文字…").count(), 0);
+
+    {
+        let window = harness.state_mut();
+        assert!(apply_ocr_command(
+            &mut window.pin,
+            &serde_json::json!({"type": "ocr-status", "phase": "recognizing"})
+        ));
+    }
+    assert_eq!(harness.state().pin.ocr_status(), OcrStatus::Recognizing);
+    harness.run();
+    assert!(harness.get_all_by_label("正在识别文字…").count() >= 1);
+
+    {
+        let window = harness.state_mut();
+        assert!(apply_ocr_command(
+            &mut window.pin,
+            &serde_json::json!({"type": "ocr-status", "phase": "empty"})
+        ));
+    }
+    harness.run();
+    assert_eq!(harness.state().pin.ocr_status(), OcrStatus::Empty);
+    assert!(harness.get_all_by_label("未识别到文字").count() >= 1);
+
+    {
+        let window = harness.state_mut();
+        assert!(apply_ocr_command(
+            &mut window.pin,
+            &serde_json::json!({
+                "type": "ocr-blocks",
+                "blocks": [ocr_box_json("fresh", 10.0, 10.0, 80.0, 20.0)]
+            })
+        ));
+    }
+    harness.run();
+    assert_eq!(harness.state().pin.ocr_blocks().len(), 1);
+    assert_eq!(harness.state().pin.ocr_blocks()[0].text, "fresh");
+    assert_eq!(harness.state().pin.ocr_status(), OcrStatus::Idle);
+    assert!(harness.query_all_by_label("未识别到文字").count() == 0);
+
+    assert!(!apply_ocr_command(
+        &mut harness.state_mut().pin,
+        &serde_json::json!({"type": "nope"})
+    ));
+}
+
+#[test]
+fn the_toolbar_and_context_menu_expose_native_ocr_and_the_text_layer() {
+    let mut harness = build_harness(ocr_payload(), Mode::Light, Language::ZhCn);
+    harness.run();
+    assert!(harness.get_all_by_label("识别文字").count() >= 1);
+    harness.get_by_label("识别文字").click();
+    harness.run();
+    assert!(harness.state().actions.contains(&PinAction::RecognizeText));
+
+    harness.get_by_label("贴图画面").click_secondary();
+    harness.run();
+    assert!(harness.get_all_by_label("隐藏文字层").count() >= 1);
+    assert!(harness.get_all_by_label("复制识别文字").count() >= 1);
+    assert!(harness.get_all_by_label("识别文字（OCR）").count() >= 1);
+    harness.get_by_label("复制识别文字").click();
+    harness.run();
+    assert!(harness.state().actions.contains(&PinAction::CopyOcrText));
+
+    harness.get_by_label("贴图画面").click_secondary();
+    harness.run();
+    harness.get_by_label("隐藏文字层").click();
+    harness.run();
+    assert!(!harness.state().pin.ocr_visible());
+    harness.get_by_label("贴图画面").click_secondary();
+    harness.run();
+    assert!(harness.get_all_by_label("显示文字层").count() >= 1);
+    harness.get_by_label("显示文字层").click();
+    harness.run();
+    assert!(harness.state().pin.ocr_visible());
+}
+
+#[test]
+fn a_payload_without_the_ocr_flag_hides_the_trigger() {
+    let mut payload = base_payload();
+    payload.ocr_blocks = ocr_payload().ocr_blocks;
+    payload.ocr = false;
+    let mut harness = build_harness(payload, Mode::Light, Language::ZhCn);
+    harness.run();
+    assert_eq!(harness.query_all_by_label("识别文字").count(), 0);
+    harness.get_by_label("贴图画面").click_secondary();
+    harness.run();
+    assert_eq!(harness.query_all_by_label("识别文字（OCR）").count(), 0);
+    assert!(harness.get_all_by_label("隐藏文字层").count() >= 1);
 }

@@ -268,16 +268,25 @@ test('a native window that exits on its own closes the pin it owned', () => {
   assert.deepEqual(harness.closedNative, [payload.pinId])
 })
 
-test('recognition actions keep the WebView window while a plain pin goes native', () => {
-  let harness = createNativeHarness()
-  harness.domain.pinFromCapture({ sender: {} }, IMAGE, {}, 'ocr')
-  assert.equal(harness.opened.length, 0)
-  assert.equal(harness.loads.length, 1)
+test('translate and annotate recognition keep the WebView window while ocr goes native', () => {
+  for (const action of ['translate', 'annotate']) {
+    const harness = createNativeHarness()
+    harness.domain.pinFromCapture({ sender: {} }, IMAGE, {}, action)
+    assert.equal(harness.opened.length, 0)
+    assert.equal(harness.loads.length, 1)
+  }
 
-  harness = createNativeHarness()
-  harness.domain.pinFromCapture({ sender: {} }, IMAGE, {}, '')
+  const harness = createNativeHarness()
+  harness.domain.pinFromCapture({ sender: {} }, IMAGE, {}, 'ocr')
   assert.equal(harness.opened.length, 1)
   assert.equal(harness.loads.length, 0)
+  assert.equal(harness.opened[0].payload.ocr, true)
+  assert.equal(harness.opened[0].payload.ocrBlocks.length, 0)
+
+  const plain = createNativeHarness()
+  plain.domain.pinFromCapture({ sender: {} }, IMAGE, {}, '')
+  assert.equal(plain.opened.length, 1)
+  assert.equal(plain.loads.length, 0)
 })
 
 test('a failed native spawn falls back to the WebView pin without leaking a session entry', () => {

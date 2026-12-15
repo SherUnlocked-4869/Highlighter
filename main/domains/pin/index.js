@@ -155,6 +155,50 @@ function nativeLongCaptureEligible(image) {
   return bytes <= NATIVE_LONG_CAPTURE_MAX_BYTES
 }
 
+// The native pin paints the persisted OCR scan supplement (read-only boxes)
+// but not the editable text-annotation layers. Cap what crosses the payload
+// boundary so one huge sidecar cannot bloat the `--payload` file.
+const NATIVE_OCR_BLOCK_LIMIT = 200
+const NATIVE_OCR_TEXT_LIMIT = 400
+
+function nativeTextLayerNeedsWebView(textAnnotations) {
+  if (!textAnnotations || typeof textAnnotations !== 'object') return false
+  return (Array.isArray(textAnnotations.layers) && textAnnotations.layers.length > 0) ||
+    (Array.isArray(textAnnotations.ranges) && textAnnotations.ranges.length > 0)
+}
+
+// The same sanitize rules the WebView overlay applies (4 finite, in-bounds
+// corners, non-empty text, bounded count), reduced to the fields aux_pin reads.
+function nativeOcrBlocks(blocks, width, height) {
+  return sanitizeAnnotationScans(blocks, width, height)
+    .slice(0, NATIVE_OCR_BLOCK_LIMIT)
+    .map((block) => ({
+      text: block.text.slice(0, NATIVE_OCR_TEXT_LIMIT),
+      text_score: block.text_score,
+      box_points: block.box_points.map(({ x, y }) => ({ x, y }))
+    }))
+}
+
+// A fresh OCR result's box_points live in the result's image space; map them
+// back to source pixels the same way pin.js's OcrTextOverlay does (width /
+// result.imageWidth), then let the shared sanitizer bound them.
+function nativeOcrBlocksFromResult(result, pin) {
+  const sourceWidth = Number(result?.imageWidth) || pin.pixelWidth
+  const sourceHeight = Number(result?.imageHeight) || pin.pixelHeight
+  const scaleX = pin.pixelWidth / sourceWidth
+  const scaleY = pin.pixelHeight / sourceHeight
+  const blocks = (Array.isArray(result?.textBlocks) ? result.textBlocks : []).map((block) => ({
+    text: typeof block?.text === 'string' ? block.text : '',
+    text_score: block?.text_score,
+    box_points: Array.isArray(block?.box_points)
+      ? block.box_points.slice(0, 4).map((point) => ({
+        x: Number(point?.x) * scaleX, y: Number(point?.y) * scaleY
+      }))
+      : []
+  }))
+  return nativeOcrBlocks(blocks, pin.pixelWidth, pin.pixelHeight)
+}
+
 function viewExportBytes(value) {
   if (Buffer.isBuffer(value)) return value
   if (value instanceof ArrayBuffer) return Buffer.from(value)
@@ -1946,7 +1990,12 @@ function createPinDomain(deps) {
       windowY: bounds.y,
       windowWidth: bounds.width,
       windowHeight: bounds.height,
-      annotate
+      annotate,
+      // Read-only OCR scan supplement blocks: aux_pin draws them as translucent
+      // boxes over the picture. `ocr` advertises whether the host may offer the
+      // recognition trigger (the plugin switch).
+      ocrBlocks: nativeOcrBlocks(data.textAnnotations?.ocrSupplement, data.pixelWidth, data.pixelHeight),
+      ocr: !!getSettings().plugins?.ocr
     }
     let registered = false
     try {
@@ -1985,6 +2034,13 @@ function createPinDomain(deps) {
         if (win._pendingLiveSelection) {
           live.start(win, win._pendingLiveSelection)
           win._pendingLiveSelection = null
+        }
+        // The WebView pin runs its pending recognition from `pin:render-ready`;
+        // the native window has no renderer, so its first frame is that gate.
+        if (win._pendingRecognition) {
+          const pending = win._pendingRecognition
+          win._pendingRecognition = ''
+          void runPinRecognition(win, pending)
         }
         return { ok: true }
       case 'frame-shown': {
@@ -2055,6 +2111,17 @@ function createPinDomain(deps) {
             return { ok: false }
           }
         })()
+      }
+      case 'ocr': {
+        if (win._pinRecognition || !recognizePin || !getSettings().plugins?.ocr) return { ok: false }
+        void runPinRecognition(win, 'ocr')
+        return { ok: true }
+      }
+      case 'copy-ocr-text': {
+        const text = typeof win._pinOcrText === 'string' ? win._pinOcrText : ''
+        if (!text) return { ok: false }
+        clipboard.writeText(text)
+        return { ok: true }
       }
       case 'pan': {
         const x = Number(params.x)
@@ -3690,19 +3757,22 @@ function createPinDomain(deps) {
       win._pinOrdinal = ++pinOrdinalSequence
       attachPinDisplayWatchers()
       notifyPinLayoutChanged({ kind: 'added', id: windowKey })
-      // A plain bitmap pin can live in its own native process. Every renderer-only
-      // feature (recognition actions, editable snapshots, live pins) is excluded
-      // here and keeps the WebView window, so nothing is half-wired. Long captures
+      // A plain bitmap pin can live in its own native process. Renderer-only
+      // features (editable snapshots, live pins, translate/annotate recognition)
+      // are excluded here and keep the WebView window, so nothing is half-wired. Long captures
       // are native inside the bounded budget below (they scroll/pan there and
       // never rotate).
       // Crash recovery passes `reuseImageId`: the rebuilt window is a flat bitmap pin
       // (the editable snapshot does not survive a crash), so it is eligible too — the
       // retained store reference is the same picture the payload inlines; recoverPin
       // pushes the restored placement once the window exists.
-      // A resolved OCR text layer is painted only by the WebView pin, so a pin that
-      // loads stored marks (by digest, including a recovered or snapshot-restored one)
-      // stays on the WebView path instead of silently losing that layer.
-      const hasTextLayer = !!win._pinData.textAnnotations
+      // The editable text-annotation layers (source/translation blocks and ranges)
+      // are still painted only by the WebView pin, so a pin that loads stored marks
+      // (by digest, including a recovered or snapshot-restored one) stays there.
+      // A persisted OCR scan supplement is a read-only box layer the native pin
+      // draws itself (aux_pin::ocr_overlay), so an ocrSupplement-only layer no
+      // longer forces the WebView.
+      const hasTextLayer = nativeTextLayerNeedsWebView(win._pinData.textAnnotations)
       // A live-window pin opts into the native host separately: the native pin
       // only runs the 5 fps frames path (no DWM presentation, no pause/freeze
       // controls), so without the opt-in it keeps the WebView window.
@@ -3797,7 +3867,13 @@ function createPinDomain(deps) {
     // A native pin has no renderer to re-read the presentation from pin:update:
     // resend the display state the update changed (zoom resets to 1, bounds) and
     // push the new picture through the pin-session image command (sendPinImage).
-    if (win._nativePin) pushNativePinState(win)
+    if (win._nativePin) {
+      pushNativePinState(win)
+      // A new image generation invalidates the previous recognition result and
+      // its text layer; the fresh digest sidecar (if any) is the new layer.
+      win._pinOcrText = ''
+      nativePinCommand(win, { type: 'ocr-blocks', blocks: nativeOcrBlocks(win._pinData.textAnnotations?.ocrSupplement, win._pinData.pixelWidth, win._pinData.pixelHeight) })
+    }
     // The read is asynchronous now; the renderer applies whichever payload it
     // receives and ignores one for an image it already replaced.
     void sendPinImage(win, 'pin:update')
@@ -4076,10 +4152,12 @@ function createPinDomain(deps) {
     const captureWindow = BrowserWindow.fromWebContents(event.sender)
     const editingPinWindow = captureWindow?._editingPinWindow
     ensureCanPin(!!editingPinWindow)
-    // Recognition actions and editable snapshots are WebView renderer features:
-    // request the WebView window for those instead of a native pin that cannot
-    // show their result yet.
-    const createOptions = (recognitionAction || options.editableSnapshot)
+    // Translate/annotate recognition and editable snapshots still need the
+    // WebView renderer. The ocr action goes native: after `ready` the native pin
+    // runs the same recognition and receives the read-only box overlay through
+    // its pin session (see publishNative above).
+    const nativeRecognize = recognitionAction === 'ocr'
+    const createOptions = ((recognitionAction && !nativeRecognize) || options.editableSnapshot)
       ? { ...options, disableNative: true }
       : options
     const pinWindow = editingPinWindow
@@ -4108,8 +4186,25 @@ function createPinDomain(deps) {
     const stillCurrent = () => !signal.aborted && !win.isDestroyed() &&
       win._pinData?.imageId === pin.imageId &&
       (action !== 'translate' || getSettings().ai?.targetLanguage === targetLanguage)
+    // The native pin has no WebView to receive `pin:recognition`, so the same
+    // phases go through its pin session: an ocr result becomes the read-only
+    // box overlay command, everything else a small status badge.
+    const publishNative = (data) => {
+      if (action !== 'ocr') return false
+      if (data.phase === 'result') {
+        win._pinOcrText = typeof data.result?.text === 'string' ? data.result.text : ''
+        return nativePinCommand(win, {
+          type: 'ocr-blocks',
+          blocks: nativeOcrBlocksFromResult(data.result, pin),
+          text: win._pinOcrText
+        })
+      }
+      return nativePinCommand(win, { type: 'ocr-status', phase: data.phase })
+    }
     const publish = (data) => {
-      if (stillCurrent()) sendToRenderer(win, 'pin:recognition', { action, ...data })
+      if (!stillCurrent()) return
+      if (win._nativePin) { publishNative(data); return }
+      sendToRenderer(win, 'pin:recognition', { action, ...data })
     }
     try {
       publish({ phase: 'recognizing' })
@@ -4124,7 +4219,8 @@ function createPinDomain(deps) {
       })
       if (!stillCurrent()) {
         if (!signal.aborted && !win.isDestroyed() && win._pinData?.imageId === pin.imageId) {
-          sendToRenderer(win, 'pin:recognition', { action, phase: 'cancelled' })
+          if (win._nativePin) nativePinCommand(win, { type: 'ocr-status', phase: 'cancelled' })
+          else sendToRenderer(win, 'pin:recognition', { action, phase: 'cancelled' })
         }
         return
       }

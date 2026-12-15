@@ -86,10 +86,39 @@ const TOOLBAR_PADDING: f32 = 8.0;
 const TOOLBAR_GAP: f32 = 4.0;
 const MIN_TOOLBAR_WIDTH: f32 = 150.0;
 const MIN_VISIBLE_IMAGE: f32 = 24.0;
+/// Bounded read-only OCR text blocks accepted from the host payload/command.
+pub const OCR_BLOCK_LIMIT: usize = 200;
+/// Longest OCR block text painted over the picture (characters).
+pub const OCR_TEXT_LIMIT: usize = 400;
 
 // ---------------------------------------------------------------------------
 // Payload
 // ---------------------------------------------------------------------------
+
+/// One read-only OCR text block. `box_points` are source-pixel corners
+/// (clockwise from the top-left), the same block shape the WebView overlay
+/// consumes (`text`, `text_score`, `box_points`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcrBlock {
+    pub text: String,
+    pub text_score: f32,
+    pub box_points: [egui::Pos2; 4],
+}
+
+impl OcrBlock {
+    /// Axis-aligned source-pixel bounds of the four corners.
+    pub fn source_rect(&self) -> Rect {
+        let mut min = self.box_points[0];
+        let mut max = self.box_points[0];
+        for point in &self.box_points[1..] {
+            min.x = min.x.min(point.x);
+            min.y = min.y.min(point.y);
+            max.x = max.x.max(point.x);
+            max.y = max.y.max(point.y);
+        }
+        Rect::from_min_max(min, max)
+    }
+}
 
 /// One pinned-image payload as prepared by the host.
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +150,10 @@ pub struct PinPayload {
     /// Long-capture strip: wheel scrolls instead of zooming, the view opens on
     /// the top edge and rotation stays disabled, like the WebView body.long-capture.
     pub long_capture: bool,
+    /// Persisted OCR scan supplement blocks drawn read-only over the picture.
+    pub ocr_blocks: Vec<OcrBlock>,
+    /// Whether the host offers the OCR trigger (the OCR plugin switch).
+    pub ocr: bool,
 }
 
 impl Default for PinPayload {
@@ -137,6 +170,8 @@ impl Default for PinPayload {
             source: String::new(),
             annotate: true,
             long_capture: false,
+            ocr_blocks: Vec::new(),
+            ocr: false,
         }
     }
 }
@@ -198,6 +233,11 @@ impl PinPayload {
             .get("longCapture")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
+        let ocr_blocks = parse_ocr_blocks(json.get("ocrBlocks"), width, height);
+        let ocr = json
+            .get("ocr")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
         Self {
             image,
             width,
@@ -210,6 +250,8 @@ impl PinPayload {
             source,
             annotate,
             long_capture,
+            ocr_blocks,
+            ocr,
         }
     }
 
@@ -239,6 +281,83 @@ fn dimension(json: &serde_json::Value, key: &str) -> u32 {
     json.get(key)
         .and_then(serde_json::Value::as_u64)
         .map_or(0, |value| value.min(u64::from(MAX_EDGE)) as u32)
+}
+
+/// Parse and bound the OCR block list. The host applies the shared
+/// `sanitizeAnnotationScans` rules before it sends the list; the same checks
+/// are repeated here so a malformed payload can neither panic the window nor
+/// paint outside the picture.
+pub fn parse_ocr_blocks(
+    value: Option<&serde_json::Value>,
+    width: u32,
+    height: u32,
+) -> Vec<OcrBlock> {
+    let Some(blocks) = value.and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let mut output = Vec::new();
+    for block in blocks.iter().take(OCR_BLOCK_LIMIT) {
+        let Some(text) = block.get("text").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let Some(points) = block
+            .get("box_points")
+            .and_then(serde_json::Value::as_array)
+        else {
+            continue;
+        };
+        if points.len() != 4 {
+            continue;
+        }
+        let mut corners = [egui::Pos2::ZERO; 4];
+        let mut valid = true;
+        for (index, point) in points.iter().enumerate() {
+            let x = point.get("x").and_then(serde_json::Value::as_f64);
+            let y = point.get("y").and_then(serde_json::Value::as_f64);
+            let (Some(x), Some(y)) = (x, y) else {
+                valid = false;
+                break;
+            };
+            let (x, y) = (x as f32, y as f32);
+            if !x.is_finite()
+                || !y.is_finite()
+                || x < 0.0
+                || y < 0.0
+                || x > width as f32
+                || y > height as f32
+            {
+                valid = false;
+                break;
+            }
+            corners[index] = egui::pos2(x, y);
+        }
+        if !valid {
+            continue;
+        }
+        let score = block
+            .get("text_score")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite())
+            .map_or(1.0, |value| value.clamp(0.0, 1.0) as f32);
+        let block = OcrBlock {
+            text: text.chars().take(OCR_TEXT_LIMIT).collect(),
+            text_score: score,
+            box_points: corners,
+        };
+        let bounds = block.source_rect();
+        if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+            continue;
+        }
+        output.push(block);
+    }
+    output
 }
 
 fn decode_image(value: &str) -> Option<Vec<u8>> {
@@ -305,6 +424,16 @@ pub fn normalize_rotation(value: i32) -> i32 {
 // State
 // ---------------------------------------------------------------------------
 
+/// The recognition status badge shown over the picture until the next result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OcrStatus {
+    #[default]
+    Idle,
+    Recognizing,
+    Empty,
+    Failed,
+}
+
 /// Per-window pin state. The host keeps one value for the lifetime of the pin
 /// window; [`render`] only needs a mutable reference to it.
 #[derive(Clone, Debug)]
@@ -329,6 +458,9 @@ pub struct PinState {
     long_capture: bool,
     display_scale_factor: f32,
     anchor_top: bool,
+    ocr_blocks: Vec<OcrBlock>,
+    ocr_visible: bool,
+    ocr_status: OcrStatus,
 }
 
 impl Default for PinState {
@@ -354,6 +486,9 @@ impl Default for PinState {
             long_capture: false,
             display_scale_factor: 1.0,
             anchor_top: false,
+            ocr_blocks: Vec::new(),
+            ocr_visible: true,
+            ocr_status: OcrStatus::Idle,
         }
     }
 }
@@ -406,6 +541,58 @@ impl PinState {
 
     pub fn display_scale_factor(&self) -> f32 {
         self.display_scale_factor
+    }
+
+    /// The read-only OCR text blocks painted over the picture.
+    pub fn ocr_blocks(&self) -> &[OcrBlock] {
+        &self.ocr_blocks
+    }
+
+    /// Whether the OCR text overlay is shown (the context menu toggles it).
+    pub fn ocr_visible(&self) -> bool {
+        self.ocr_visible
+    }
+
+    pub fn set_ocr_visible(&mut self, visible: bool) {
+        self.ocr_visible = visible;
+    }
+
+    pub fn ocr_status(&self) -> OcrStatus {
+        self.ocr_status
+    }
+
+    /// Map one source-pixel point to its on-screen point for the current zoom,
+    /// pan and quarter-turn rotation (the transform the picture mesh uses).
+    pub fn source_to_view(&self, point: egui::Pos2, viewport: Rect) -> egui::Pos2 {
+        let scale = self.zoom / self.display_scale_factor.max(MIN_SCALE_FACTOR);
+        let dx = (point.x - self.width as f32 / 2.0) * scale;
+        let dy = (point.y - self.height as f32 / 2.0) * scale;
+        let rotated = match self.rotation.rem_euclid(360) {
+            90 => Vec2::new(-dy, dx),
+            180 => Vec2::new(-dx, -dy),
+            270 => Vec2::new(dy, -dx),
+            _ => Vec2::new(dx, dy),
+        };
+        viewport.center() + self.pan + rotated
+    }
+
+    /// Map a source-pixel rectangle to its axis-aligned view rectangle.
+    pub fn source_rect_to_view(&self, rect: Rect, viewport: Rect) -> Rect {
+        let corners = [
+            self.source_to_view(rect.left_top(), viewport),
+            self.source_to_view(rect.right_top(), viewport),
+            self.source_to_view(rect.right_bottom(), viewport),
+            self.source_to_view(rect.left_bottom(), viewport),
+        ];
+        let mut min = corners[0];
+        let mut max = corners[0];
+        for point in &corners[1..] {
+            min.x = min.x.min(point.x);
+            min.y = min.y.min(point.y);
+            max.x = max.x.max(point.x);
+            max.y = max.y.max(point.y);
+        }
+        Rect::from_min_max(min, max)
     }
 
     /// Adopt the OS display scale factor reported by egui viewport info.
@@ -605,6 +792,9 @@ impl PinState {
         };
         self.decode_failed = false;
         self.image_rect = Rect::ZERO;
+        self.ocr_blocks = payload.ocr_blocks.clone();
+        self.ocr_visible = true;
+        self.ocr_status = OcrStatus::Idle;
     }
 
     /// Swap the displayed picture to `payload`'s image without resetting the
@@ -712,6 +902,32 @@ pub fn apply_image_command(
     })
 }
 
+/// Apply one host `ocr-blocks` / `ocr-status` command drained from `pin.poll`.
+/// `ocr-blocks` replaces the read-only overlay (a fresh recognition result, or
+/// an empty list after the picture changed); `ocr-status` sets the status badge
+/// for the recognizing/empty/failed phases. Returns whether the command was an
+/// OCR command at all.
+pub fn apply_ocr_command(state: &mut PinState, command: &serde_json::Value) -> bool {
+    match command.get("type").and_then(serde_json::Value::as_str) {
+        Some("ocr-blocks") => {
+            state.ocr_blocks = parse_ocr_blocks(command.get("blocks"), state.width, state.height);
+            state.ocr_status = OcrStatus::Idle;
+            state.ocr_visible = true;
+            true
+        }
+        Some("ocr-status") => {
+            state.ocr_status = match command.get("phase").and_then(serde_json::Value::as_str) {
+                Some("recognizing") | Some("translating") => OcrStatus::Recognizing,
+                Some("empty") => OcrStatus::Empty,
+                Some("failed") | Some("translation-failed") => OcrStatus::Failed,
+                _ => OcrStatus::Idle,
+            };
+            true
+        }
+        _ => false,
+    }
+}
+
 fn clamp_zoom(value: f32) -> f32 {
     if value.is_finite() {
         value.clamp(MIN_ZOOM, MAX_ZOOM)
@@ -778,6 +994,11 @@ pub enum PinAction {
     ExportPdf,
     /// The user asked to open the image-split editor on the pin's picture.
     Split,
+    /// The user asked to recognize the picture text (the host runs OCR and
+    /// answers with `ocr-blocks` / `ocr-status` commands).
+    RecognizeText,
+    /// The user asked to copy the recognized text to the clipboard.
+    CopyOcrText,
 }
 
 /// Borrowed host services needed by [`render`].
@@ -864,6 +1085,9 @@ pub fn render(
         if let Some(rect) = toolbar_rect {
             toolbar(ui, payload, state, ctx, rect, viewport, &mut action);
         }
+    }
+    if state.ocr_status != OcrStatus::Idle {
+        ocr_status_badge(ui, ctx, viewport, state.ocr_status);
     }
     action
 }
@@ -1059,6 +1283,32 @@ fn canvas(
                 set_action(action, PinAction::ExportPdf);
                 ui.close();
             }
+            if payload.ocr
+                && ui
+                    .button(pick(lang, "识别文字（OCR）", "Recognize text (OCR)"))
+                    .clicked()
+            {
+                set_action(action, PinAction::RecognizeText);
+                ui.close();
+            }
+            if !state.ocr_blocks.is_empty() {
+                let layer_label = if state.ocr_visible {
+                    pick(lang, "隐藏文字层", "Hide text layer")
+                } else {
+                    pick(lang, "显示文字层", "Show text layer")
+                };
+                if ui.button(layer_label).clicked() {
+                    state.ocr_visible = !state.ocr_visible;
+                    ui.close();
+                }
+                if ui
+                    .button(pick(lang, "复制识别文字", "Copy recognized text"))
+                    .clicked()
+                {
+                    set_action(action, PinAction::CopyOcrText);
+                    ui.close();
+                }
+            }
             ui.separator();
             if !state.long_capture && ui.button(pick(lang, "旋转 90°", "Rotate 90°")).clicked()
             {
@@ -1213,6 +1463,7 @@ fn canvas(
     }
     ui.painter().with_clip_rect(viewport).add(Shape::mesh(mesh));
     state.image_rect = Rect::from_center_size(center, rotated_size);
+    ocr_overlay(ui, state, viewport);
 }
 
 fn zoom_around(
@@ -1584,6 +1835,23 @@ fn toolbar(
     {
         set_action(action, PinAction::StartAnnotation);
     }
+    if payload.ocr
+        && tool_button_enabled(
+            &mut row2,
+            palette,
+            pick(lang, "识别文字", "Recognize text"),
+            ButtonKind::Default,
+            payload.has_image(),
+        )
+        .on_hover_text(pick(
+            lang,
+            "识别图片中的文字（OCR）",
+            "Recognize the text in the picture (OCR)",
+        ))
+        .clicked()
+    {
+        set_action(action, PinAction::RecognizeText);
+    }
     if tool_button(
         &mut row2,
         palette,
@@ -1666,6 +1934,89 @@ fn click_through_badge(ui: &mut Ui, ctx: &PinCtx<'_>, viewport: Rect) {
         ui.id().with("pin-click-through-badge"),
         Sense::hover(),
     );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+}
+
+/// Paint the read-only OCR text layer over the picture: translucent boxes with
+/// the recognized text. The block corners are source-pixel coordinates and
+/// [`PinState::source_rect_to_view`] applies the same zoom/pan/rotation the
+/// picture mesh uses. Colours mirror the WebView `#pinOcrOverlay` block style.
+fn ocr_overlay(ui: &Ui, state: &PinState, viewport: Rect) {
+    if !state.ocr_visible || state.ocr_blocks.is_empty() {
+        return;
+    }
+    for block in state.ocr_blocks() {
+        let rect = state
+            .source_rect_to_view(block.source_rect(), viewport)
+            .intersect(viewport);
+        if rect.width() < 1.0 || rect.height() < 1.0 {
+            continue;
+        }
+        let painter = ui.painter().with_clip_rect(viewport);
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(2),
+            Color32::from_rgba_unmultiplied(0xe9, 0xf3, 0xff, 235),
+        );
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(2),
+            Stroke::new(1.0_f32, Color32::from_rgb(0x16, 0x86, 0xe5)),
+            StrokeKind::Inside,
+        );
+        if rect.width() < 10.0 || rect.height() < 10.0 {
+            continue;
+        }
+        let font_size = (rect.height() * 0.62).clamp(8.0, 22.0);
+        let galley = painter.layout(
+            block.text.clone(),
+            FontId::new(font_size, FontFamily::Proportional),
+            Color32::from_rgb(0x14, 0x36, 0x58),
+            (rect.width() - 4.0).max(1.0),
+        );
+        painter.with_clip_rect(rect).galley(
+            rect.left_top() + Vec2::new(2.0, 1.0),
+            galley,
+            Color32::from_rgb(0x14, 0x36, 0x58),
+        );
+    }
+}
+
+/// The recognition status badge: a small floating label near the bottom edge.
+fn ocr_status_badge(ui: &Ui, ctx: &PinCtx<'_>, viewport: Rect, status: OcrStatus) {
+    let palette = ctx.palette;
+    let text = match status {
+        OcrStatus::Recognizing => pick(ctx.lang, "正在识别文字…", "Recognizing text…"),
+        OcrStatus::Empty => pick(ctx.lang, "未识别到文字", "No text found"),
+        OcrStatus::Failed => pick(ctx.lang, "文字识别失败", "Text recognition failed"),
+        OcrStatus::Idle => return,
+    };
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        FontId::new(11.5, FontFamily::Proportional),
+        palette.ink,
+    );
+    let size = galley.size() + Vec2::new(20.0, 12.0);
+    let rect = Rect::from_min_size(
+        egui::pos2(
+            (viewport.center().x - size.x / 2.0).max(viewport.left() + 4.0),
+            (viewport.bottom() - size.y - 16.0).max(viewport.top() + 4.0),
+        ),
+        size,
+    );
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(palette.radius),
+        palette.titlebar,
+        Stroke::new(1.0_f32, palette.line_2),
+        StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        palette.ink,
+    );
+    let response = ui.interact(rect, ui.id().with("pin-ocr-status-badge"), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
 }
 

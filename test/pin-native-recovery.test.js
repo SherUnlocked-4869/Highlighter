@@ -331,28 +331,48 @@ test('reuseImageId gives the native pin its own reference and keeps the ticket r
   await assert.rejects(harness.pinImages.read(imageId), /已释放/)
 })
 
-test('a pin with a resolved OCR text layer stays on the WebView pin', async () => {
-  const layer = { schema: 1, layers: [], ranges: [], ocrSupplement: [{ id: 'scan-1', text: 'hello' }] }
+test('a pin with only an OCR scan supplement goes native and carries the blocks', async () => {
+  const block = { text: 'hello', text_score: 0.9,
+    box_points: [{ x: 5, y: 5 }, { x: 60, y: 5 }, { x: 60, y: 20 }, { x: 5, y: 20 }] }
+  const layer = { schema: 1, layers: [], ranges: [], ocrSupplement: [block] }
   const store = { load: () => ({ annotations: layer }) }
   const harness = createHarness({ textAnnotationStore: store })
   const win = harness.domain.createPinWindow(IMAGE, { source: 'capture' })
   assert.equal(win._pinData.textAnnotations, layer)
-  assert.equal(win._nativePin, undefined, 'a native pin cannot paint the text layer')
+  assert.equal(win._nativePin, true, 'the native pin paints the read-only OCR scan supplement')
+  assert.equal(harness.opened.length, 1)
+  assert.equal(harness.loads.length, 0)
+  assert.deepEqual(harness.opened[0].payload.ocrBlocks, [block])
+})
+
+test('editable text-annotation layers keep the WebView pin', () => {
+  const layer = {
+    schema: 1,
+    layers: [{ id: 'source', blocks: [{ id: 'block-1', index: 0, text: 'hello' }] }],
+    ranges: []
+  }
+  const harness = createHarness({ textAnnotationStore: { load: () => ({ annotations: layer }) } })
+  const win = harness.domain.createPinWindow(IMAGE, { source: 'capture' })
+  assert.equal(win._pinData.textAnnotations, layer)
+  assert.equal(win._nativePin, undefined, 'a native pin does not paint editable text layers')
   assert.equal(harness.opened.length, 0)
   assert.equal(harness.loads.length, 1)
 })
 
-test('a recovered pin that reloads its text layer stays on the WebView pin', async () => {
-  const layer = { schema: 1, layers: [], ranges: [], ocrSupplement: [{ id: 'scan-1', text: 'hello' }] }
+test('a recovered pin that reloads its OCR scan supplement stays native with the blocks', async () => {
+  const block = { text: 'hello', text_score: 1,
+    box_points: [{ x: 5, y: 5 }, { x: 60, y: 5 }, { x: 60, y: 20 }, { x: 5, y: 20 }] }
+  const layer = { schema: 1, layers: [], ranges: [], ocrSupplement: [block] }
   const harness = createHarness({ textAnnotationStore: { load: () => ({ annotations: layer }) } })
   const first = harness.domain.createPinWindow(IMAGE, { source: 'capture' })
   first.crash()
   const result = await harness.domain.recoverPin(harness.domain.getRecoverablePins()[0].id)
   assert.equal(result.status, 'recovered')
   assert.equal(result.window._pinData.textAnnotations, layer)
-  assert.equal(result.window._nativePin, undefined)
-  assert.equal(harness.opened.length, 0, 'the native pin would silently drop the text layer')
-  assert.equal(harness.loads.length, 2)
+  assert.equal(result.window._nativePin, true)
+  assert.equal(harness.opened.length, 2)
+  assert.equal(harness.loads.length, 0)
+  assert.deepEqual(harness.opened[1].payload.ocrBlocks, [block])
   result.window.close()
   assert.equal(harness.pinImages.stats().assets, 0)
 })
