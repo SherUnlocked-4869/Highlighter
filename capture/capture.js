@@ -5405,6 +5405,46 @@ function applyNativeToolbarMode(enabled) {
 }
 window.captureAPI.onNativeToolbarChange?.((enabled) => applyNativeToolbarMode(enabled === true))
 
+// ---------- native capture canvas mode (Rust `--window capture-canvas`, opt-in) ----------
+// capture:init.nativeCanvas is true when the main process opened the canvas host for this
+// ordinary screenshot. The Rust window paints the screenshot, selection and annotations;
+// the WebView stage stays hidden (capture.css body.native-canvas) and only receives the
+// selection so its toolbar snapshot and export geometry follow the native selection.
+// A `capture:native-canvas` false event is the fallback: the native window exited and the
+// WebView stage comes back.
+function nativeCanvasActive() {
+  return document.body.classList.contains('native-canvas')
+}
+function applyNativeCanvasMode(enabled) {
+  document.body.classList.toggle('native-canvas', enabled === true)
+  if (enabled === true) selectState = 'manual'
+  invalidateToolbarSize()
+  if (initData && image) render()
+}
+window.captureAPI.onNativeCanvasChange?.((enabled) => applyNativeCanvasMode(enabled === true))
+
+// Native selection, converted to the stage's local CSS pixels by the main process.
+function applyNativeCanvasSelection(bounds) {
+  if (!nativeCanvasActive() || !bounds) return
+  const x = Number(bounds.x)
+  const y = Number(bounds.y)
+  const w = Number(bounds.w)
+  const h = Number(bounds.h)
+  if (![x, y, w, h].every(Number.isFinite) || w < 1 || h < 1) return
+  const limits = imageDisplayBounds()
+  const sx = Math.max(limits.x, Math.min(limits.x + limits.w - 1, Math.round(x)))
+  const sy = Math.max(limits.y, Math.min(limits.y + limits.h - 1, Math.round(y)))
+  const sw = Math.max(1, Math.min(Math.round(w), Math.round(limits.x + limits.w - sx)))
+  const sh = Math.max(1, Math.min(Math.round(h), Math.round(limits.y + limits.h - sy)))
+  selection = { x: sx, y: sy, w: sw, h: sh }
+  selectState = 'selected'
+  pointerDownPoint = null
+  tip.style.display = 'none'
+  render()
+  syncRegionInputs()
+}
+window.captureAPI.onNativeCanvasSelection?.((bounds) => applyNativeCanvasSelection(bounds))
+
 document.querySelectorAll('[data-tool]').forEach((button)=>button.addEventListener('click',()=>setTool(button.dataset.tool)))
 // N01: the smart-redaction panel's one-shot button and its scope toggle. Both are
 // floating-surface controls, so two listeners are the whole wiring; the button stays
@@ -5690,6 +5730,7 @@ window.captureAPI.onInit((data)=>{
   shutterSoundPlayed = false
   clearOcrResult();setProcessingState(null);initData=data; renderReadySent=false; renderReadyPending=false; selectState=data.smartSelect&&data.mode==='region'?'auto':'manual'; pointerDownPoint=null; smartCandidates=[]; smartCandidateLevel=0; document.documentElement.style.setProperty('--primary',data.settings.mainColor||'#e5a44c')
   applyNativeToolbarMode(data.nativeToolbar === true)
+  applyNativeCanvasMode(data.nativeCanvas === true)
   resetAnnotationState()
   resetSerialNumber(data)
   applyWatermarkSettings(data.settings?.screenshot?.watermark)

@@ -107,6 +107,101 @@ function normalizeCaptureToolbarState(payload) {
   }
 }
 
+// ---- Native capture canvas bridge (round 31, opt-in takeover) --------------------
+// The Rust `--window capture-canvas` host posts selection / annotation actions to
+// `capture.canvas-action`; the capture domain is the state authority. These names and
+// the annotation shape mirror CaptureCanvasAction::bridge_payload() in
+// native/gui/src/aux_capture_canvas.rs.
+const CAPTURE_CANVAS_ACTIONS = Object.freeze([
+  'selection-changed', 'annotation-added', 'annotation-undone', 'annotation-redone', 'annotations-cleared'
+])
+const CAPTURE_CANVAS_ANNOTATION_KINDS = Object.freeze([
+  'rect', 'ellipse', 'arrow', 'line', 'pen', 'highlight', 'text'
+])
+const CAPTURE_CANVAS_MAX_ANNOTATIONS = 200
+const CAPTURE_CANVAS_MAX_POINTS = 10000
+const CAPTURE_CANVAS_MAX_TEXT = 2000
+// The screenshot travels to the canvas host as one temp JSON file (gui-host.js writes it).
+// A full-display PNG is a few MiB; this keeps an 8K capture from turning the opt-in takeover
+// into a huge synchronous write. Over the cap stays on the WebView.
+const CAPTURE_CANVAS_MAX_IMAGE_BYTES = 16 * 1024 * 1024
+
+// Opt-in rollout switch; main.js pairs it with guiHost.enabled(). Only the literal 1 opts in.
+function nativeCaptureCanvasEnabled(env = process.env) {
+  return String(env?.HIGHLIGHTER_NATIVE_CAPTURE_CANVAS ?? '').trim() === '1'
+}
+
+// Same ordinary screenshot editor as the native capture toolbar. Document editors, pin
+// re-annotation and the blank canvas keep the WebView stage: their annotation semantics
+// are not the capture canvas'.
+function nativeCaptureCanvasEligible(init) {
+  if (!nativeCaptureToolbarEligible(init)) return false
+  // Auto-action flows (pin / OCR / copy / save / long ...) finish from the WebView's own
+  // selection and composition; the native canvas does not implement those entries yet.
+  return !init.autoAction
+}
+
+// A selection-changed payload arrives in screen DIP. Clamp it into the capture bounds the
+// same way applyOverlayBounds does for the long-capture overlay: round the numbers, limit
+// the size to the bounds and slide the origin back inside.
+function clampCaptureCanvasSelection(value, captureBounds = null) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const { x, y, width, height } = value
+  if (![x, y, width, height].every((number) => typeof number === 'number' && Number.isFinite(number))) return null
+  if (width < 1 || height < 1) return null
+  let w = Math.max(1, Math.round(width))
+  let h = Math.max(1, Math.round(height))
+  let nx = Math.round(x)
+  let ny = Math.round(y)
+  const bx = Number(captureBounds?.x) || 0
+  const by = Number(captureBounds?.y) || 0
+  const bw = Number(captureBounds?.width) || 0
+  const bh = Number(captureBounds?.height) || 0
+  if (bw > 0 && bh > 0) {
+    w = Math.min(w, Math.max(1, Math.round(bw)))
+    h = Math.min(h, Math.max(1, Math.round(bh)))
+    nx = Math.max(bx, Math.min(bx + bw - w, nx))
+    ny = Math.max(by, Math.min(by + bh - h, ny))
+  }
+  return { x: nx, y: ny, width: w, height: h }
+}
+
+// Validate one `annotation-added` canvas annotation: kind in the Rust enum, finite points
+// (arrays like the Rust to_json output, {x,y} also accepted), a #rrggbb colour and a
+// positive width. Text annotations need their label. Returns null for anything malformed.
+function normalizeCaptureCanvasAnnotation(value, sourceSize = null) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const kind = typeof value.kind === 'string' ? value.kind.toLowerCase() : ''
+  if (!CAPTURE_CANVAS_ANNOTATION_KINDS.includes(kind)) return null
+  if (!Array.isArray(value.points) || value.points.length === 0 || value.points.length > CAPTURE_CANVAS_MAX_POINTS) return null
+  const points = []
+  for (const point of value.points) {
+    const px = Array.isArray(point) ? point[0] : point?.x
+    const py = Array.isArray(point) ? point[1] : point?.y
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return null
+    points.push([px, py])
+  }
+  if (kind === 'text') points.length = 1
+  else if (kind === 'pen') { if (points.length < 2) return null }
+  else { if (points.length < 2) return null; points.length = 2 }
+  const color = typeof value.color === 'string' ? value.color.toLowerCase() : ''
+  if (!/^#[0-9a-f]{6}$/.test(color)) return null
+  const width = Number(value.width)
+  if (!Number.isFinite(width) || width <= 0 || width > 512) return null
+  let text
+  if (kind === 'text') {
+    if (typeof value.text !== 'string' || !value.text.trim() || value.text.length > CAPTURE_CANVAS_MAX_TEXT) return null
+    text = value.text
+  }
+  if (sourceSize && sourceSize.width > 0 && sourceSize.height > 0) {
+    for (const point of points) {
+      point[0] = Math.max(0, Math.min(sourceSize.width, point[0]))
+      point[1] = Math.max(0, Math.min(sourceSize.height, point[1]))
+    }
+  }
+  return text === undefined ? { kind, points, color, width } : { kind, points, color, width, text }
+}
+
 // ---------------------------------------------------------------------------
 // B03 (docs/review 2026-11-24, "pin and copy in one confirmation"): the output
 // plan for the combined action.
@@ -338,7 +433,12 @@ function createCaptureDomain(deps) {
     // main.js from the guiHost. When absent/disabled/unavailable the WebView strip is untouched.
     canOpenNativeCaptureToolbar = null,
     openNativeCaptureToolbar = null,
-    closeNativeCaptureToolbar = null
+    closeNativeCaptureToolbar = null,
+    // Native capture canvas (`--window capture-canvas`, round 31, opt-in takeover): same
+    // guiHost injection as the toolbar; absent/disabled keeps the WebView stage.
+    canOpenNativeCaptureCanvas = null,
+    openNativeCaptureCanvas = null,
+    closeNativeCaptureCanvas = null
   } = deps
 
   function exportResultService() {
@@ -735,6 +835,7 @@ function createCaptureDomain(deps) {
   const SmartSelectSession = createSmartSelectSessionClass({ spawn, log })
   let currentCaptureWindow = null
   let nativeCaptureToolbarOwner = null
+  let nativeCaptureCanvasOwner = null
   let nativeShutterWindow = null
   let nativeDisplayListPromise = null
   let captureCreateSeq = 0
@@ -890,6 +991,190 @@ function createCaptureDomain(deps) {
       if (typeof closeNativeCaptureToolbar === 'function') closeNativeCaptureToolbar()
     } catch (error) {
       log('Native capture toolbar close failed:', error?.message || String(error))
+    }
+    return true
+  }
+
+  // ---- Native capture canvas state (round 31, opt-in takeover) --------------------
+  // The capture window is the state authority: the opt-in native canvas host posts every
+  // gesture back through `capture.canvas-action`, and `capture.canvas-state` exposes the
+  // snapshot. The selection is in screen DIP (clamped to captureBounds); annotations are in
+  // source pixels and mirror the Rust CaptureCanvasState field for field.
+  function canvasStateOf(win) {
+    if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return null
+    return win._captureCanvasState || null
+  }
+
+  function canvasSourceSize(win) {
+    const init = win?._captureInit || {}
+    const scale = Number(init.scaleFactor) > 0 ? Number(init.scaleFactor) : 1
+    const bounds = init.captureBounds || init.displayBounds || {}
+    return {
+      width: Math.max(1, Math.round((Number(bounds.width) || 0) * scale)),
+      height: Math.max(1, Math.round((Number(bounds.height) || 0) * scale))
+    }
+  }
+
+  function cloneCanvasAnnotations(annotations) {
+    return annotations.map((annotation) => ({
+      ...annotation,
+      points: annotation.points.map((point) => [point[0], point[1]])
+    }))
+  }
+
+  function canvasSnapshot() {
+    const win = currentCaptureWindow
+    const state = canvasStateOf(win)
+    if (!state) return null
+    return {
+      selection: state.selection ? { ...state.selection } : null,
+      annotations: cloneCanvasAnnotations(state.annotations),
+      canUndo: state.undoStack.length > 0,
+      canRedo: state.redoStack.length > 0
+    }
+  }
+
+  function canvasActionSummary(state, action, extra = {}) {
+    return {
+      ok: true,
+      action,
+      annotationCount: state.annotations.length,
+      canUndo: state.undoStack.length > 0,
+      canRedo: state.redoStack.length > 0,
+      ...extra
+    }
+  }
+
+  function sendCanvasSelection(win, selection) {
+    if (!win || win.isDestroyed() || win.webContents?.isDestroyed?.() === true) return false
+    if (typeof win.webContents?.send !== 'function') return false
+    const origin = win._captureInit?.captureBounds || { x: 0, y: 0 }
+    const local = {
+      x: selection.x - (Number(origin.x) || 0),
+      y: selection.y - (Number(origin.y) || 0),
+      w: selection.width,
+      h: selection.height
+    }
+    win.webContents.send('capture:native-canvas-selection', local)
+    return true
+  }
+
+  function applyCanvasAction(payload) {
+    const win = currentCaptureWindow
+    const state = canvasStateOf(win)
+    if (!state) return { ok: false, code: 'no-active-canvas' }
+    const request = payload && typeof payload === 'object' ? payload : {}
+    const action = typeof request.action === 'string' ? request.action : ''
+    if (!CAPTURE_CANVAS_ACTIONS.includes(action)) return { ok: false, code: 'unknown-action' }
+
+    if (action === 'selection-changed') {
+      const selection = clampCaptureCanvasSelection(request.selectionBounds, win._captureInit?.captureBounds)
+      if (!selection) return { ok: false, code: 'invalid-selection' }
+      state.selection = selection
+      sendCanvasSelection(win, selection)
+      return { ok: true, action, selection: { ...selection } }
+    }
+
+    if (action === 'annotation-added') {
+      const annotation = normalizeCaptureCanvasAnnotation(request.annotation, canvasSourceSize(win))
+      if (!annotation) return { ok: false, code: 'invalid-annotation' }
+      if (state.annotations.length >= CAPTURE_CANVAS_MAX_ANNOTATIONS) return { ok: false, code: 'annotation-limit' }
+      state.undoStack.push(cloneCanvasAnnotations(state.annotations))
+      state.redoStack = []
+      state.annotations.push(annotation)
+      return canvasActionSummary(state, action, { annotation: cloneCanvasAnnotations([annotation])[0] })
+    }
+
+    if (action === 'annotation-undone') {
+      if (!state.undoStack.length) return { ok: false, code: 'nothing-to-undo' }
+      state.redoStack.push(cloneCanvasAnnotations(state.annotations))
+      state.annotations = state.undoStack.pop()
+      return canvasActionSummary(state, action)
+    }
+
+    if (action === 'annotation-redone') {
+      if (!state.redoStack.length) return { ok: false, code: 'nothing-to-redo' }
+      state.undoStack.push(cloneCanvasAnnotations(state.annotations))
+      state.annotations = state.redoStack.pop()
+      return canvasActionSummary(state, action)
+    }
+
+    // annotations-cleared: one undoable step, exactly like clear_annotations in Rust.
+    if (!state.annotations.length) return canvasActionSummary(state, action, { changed: false })
+    state.undoStack.push(cloneCanvasAnnotations(state.annotations))
+    state.redoStack = []
+    state.annotations = []
+    return canvasActionSummary(state, action, { changed: true })
+  }
+
+  // ---- Native capture canvas product entry (opt-in) --------------------------------
+  // HIGHLIGHTER_NATIVE_CAPTURE_CANVAS=1 plus an enabled gui host opens the Rust
+  // `--window capture-canvas` for an ordinary screenshot editor once its init exists.
+  // Visual/interaction only: the WebView receives the selection (so the toolbar's
+  // hasSelection and the copy/save geometry follow) but never the native annotations, so
+  // export still composes from WebView state. Any failure falls back to the WebView.
+  function openNativeCanvasForCapture(win) {
+    if (win._nativeCaptureCanvas === true) return true
+    if (typeof canOpenNativeCaptureCanvas !== 'function' || canOpenNativeCaptureCanvas() !== true) return false
+    if (typeof openNativeCaptureCanvas !== 'function') return false
+    if (!nativeCaptureCanvasEligible(win._captureInit)) return false
+    const init = win._captureInit
+    const buffer = init.imageBuffer
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) return false
+    if (buffer.length > CAPTURE_CANVAS_MAX_IMAGE_BYTES) {
+      log('Native capture canvas skipped: screenshot too large', buffer.length)
+      return false
+    }
+    const payload = {
+      displayBounds: init.displayBounds,
+      captureBounds: init.captureBounds,
+      selectionBounds: null,
+      scaleFactor: init.scaleFactor,
+      imageBase64: bufferToDataUrl(buffer),
+      annotations: []
+    }
+    let opened = false
+    try {
+      opened = openNativeCaptureCanvas(payload, { onExit: () => nativeCaptureCanvasExited(win) }) === true
+    } catch (error) {
+      log('Native capture canvas open failed:', error?.message || String(error))
+      opened = false
+    }
+    if (!opened) return false
+    win._nativeCaptureCanvas = true
+    win._captureCanvasState = { selection: null, annotations: [], undoStack: [], redoStack: [] }
+    nativeCaptureCanvasOwner = win
+    init.nativeCanvas = true
+    return true
+  }
+
+  // The native canvas exited without the capture window closing. Its own Escape / window
+  // close lands here: restore the WebView stage instead of orphaning the capture window.
+  // The native state is dropped - the WebView has its own annotation model and only ever
+  // received the selection.
+  function nativeCaptureCanvasExited(win) {
+    if (!win || win._nativeCaptureCanvas !== true) return
+    win._nativeCaptureCanvas = false
+    win._captureCanvasState = null
+    if (nativeCaptureCanvasOwner === win) nativeCaptureCanvasOwner = null
+    if (win.isDestroyed()) return
+    if (win._captureInit) win._captureInit.nativeCanvas = false
+    if (win.webContents && win.webContents.isDestroyed?.() !== true) {
+      win.webContents.send('capture:native-canvas', false)
+    }
+  }
+
+  function closeNativeCanvasFor(win) {
+    if (!win || win._nativeCaptureCanvas !== true) return false
+    win._nativeCaptureCanvas = false
+    win._captureCanvasState = null
+    if (win._captureInit) win._captureInit.nativeCanvas = false
+    if (nativeCaptureCanvasOwner !== win) return false
+    nativeCaptureCanvasOwner = null
+    try {
+      if (typeof closeNativeCaptureCanvas === 'function') closeNativeCaptureCanvas()
+    } catch (error) {
+      log('Native capture canvas close failed:', error?.message || String(error))
     }
     return true
   }
@@ -1462,6 +1747,7 @@ function createCaptureDomain(deps) {
         captureWindow._smartSelectContext = null
         if (currentCaptureWindow === captureWindow) currentCaptureWindow = null
         closeNativeToolbarFor(captureWindow)
+        closeNativeCanvasFor(captureWindow)
         // A superseded capture's token no longer matches, so this shows the main
         // window only when the editor that hid it is the one closing.
         if (realScreenCapture) captureMainWindow?.restore(createSeq)
@@ -1533,6 +1819,10 @@ function createCaptureDomain(deps) {
         // renderer then hides its in-page strip (capture.css body.native-toolbar). False
         // (host disabled, open failed, ineligible editor) keeps the WebView strip.
         nativeToolbar: false,
+        // Round 31 opt-in: true only when the Rust `--window capture-canvas` host is open
+        // for this capture. capture.js hides the WebView stage behind this flag and
+        // restores it when the native canvas exits (capture:native-canvas false).
+        nativeCanvas: false,
         source: options.source || 'region',
         displayBounds: display.bounds,
         captureBounds,
@@ -1581,6 +1871,9 @@ function createCaptureDomain(deps) {
       // the init object exists (the flag rides capture:init) and hide the in-page strip.
       // Host disabled or a failed open leaves nativeToolbar false (WebView fallback).
       openNativeToolbarForCapture(captureWindow)
+      // Round 31: the opt-in native canvas opens after the init object exists so the
+      // payload can carry the screenshot buffer; it is independent of the toolbar flag.
+      openNativeCanvasForCapture(captureWindow)
       sendCaptureInit(captureWindow)
       return captureWindow
     } catch (error) {
@@ -1996,12 +2289,21 @@ function createCaptureDomain(deps) {
     getCurrentWindow,
     isTaskActive,
     toolbarSnapshot,
-    applyToolbarAction
+    applyToolbarAction,
+    canvasSnapshot,
+    applyCanvasAction
   }
 }
 
 module.exports = {
   createCaptureDomain,
+  CAPTURE_CANVAS_ACTIONS,
+  CAPTURE_CANVAS_ANNOTATION_KINDS,
+  CAPTURE_CANVAS_MAX_IMAGE_BYTES,
+  nativeCaptureCanvasEnabled,
+  nativeCaptureCanvasEligible,
+  clampCaptureCanvasSelection,
+  normalizeCaptureCanvasAnnotation,
   CAPTURE_TOOLBAR_TOOLS,
   CAPTURE_TOOLBAR_ACTIONS,
   CAPTURE_TOOLBAR_WIDTHS,

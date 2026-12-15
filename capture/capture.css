@@ -110,6 +110,18 @@ body.native-toolbar #skipHistoryHint {
   display: none !important;
 }
 
+/* Native capture canvas (body.native-canvas, round 31, opt-in): the Rust
+   `--window capture-canvas` window owns the screenshot, selection and annotation
+   drawing, so the WebView stage canvases and their floating badges must not show
+   through behind it. capture.js sets the class from capture:init.nativeCanvas and
+   clears it when the native canvas exits (capture:native-canvas false). */
+body.native-canvas #backgroundStage,
+body.native-canvas #stage,
+body.native-canvas #sizeBadge,
+body.native-canvas #tip {
+  display: none !important;
+}
+
 /* ---------- floating tool strip ---------- */
 .toolbar {
   position: fixed;

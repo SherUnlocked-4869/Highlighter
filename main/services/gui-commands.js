@@ -11,7 +11,14 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const { t } = require('./i18n-bootstrap')
-const { CAPTURE_TOOLBAR_TOOLS, CAPTURE_TOOLBAR_ACTIONS, CAPTURE_TOOLBAR_WIDTHS } = require('../domains/capture')
+const {
+  CAPTURE_TOOLBAR_TOOLS,
+  CAPTURE_TOOLBAR_ACTIONS,
+  CAPTURE_TOOLBAR_WIDTHS,
+  CAPTURE_CANVAS_ACTIONS,
+  clampCaptureCanvasSelection,
+  normalizeCaptureCanvasAnnotation
+} = require('../domains/capture')
 
 function commandError(code, message) {
   const error = new Error(message || code)
@@ -1008,6 +1015,39 @@ function createGuiCommands({
         throw commandError('INVALID_ARGUMENT', `unknown capture toolbar tool: ${tool}`)
       }
       return domain.applyToolbarAction({ action, tool })
+    },
+
+    // Native capture canvas (Rust `--window capture-canvas`, round 31): the host polls this
+    // snapshot and posts its selection / annotation actions back. The capture domain owns
+    // the per-window state; the command layer validates the wire shape before it is applied.
+    'capture.canvas-state': () => {
+      const domain = typeof getCaptureDomain === 'function' ? getCaptureDomain() : null
+      if (!domain || typeof domain.canvasSnapshot !== 'function') return null
+      return domain.canvasSnapshot()
+    },
+
+    'capture.canvas-action': (params) => {
+      const domain = typeof getCaptureDomain === 'function' ? getCaptureDomain() : null
+      if (!domain || typeof domain.applyCanvasAction !== 'function') {
+        throw commandError('CAPTURE_UNAVAILABLE', 'capture domain is unavailable')
+      }
+      const action = text(params.action, 'action', 40)
+      if (!CAPTURE_CANVAS_ACTIONS.includes(action)) {
+        throw commandError('INVALID_ARGUMENT', `unknown capture canvas action: ${action}`)
+      }
+      if (action === 'selection-changed') {
+        const selectionBounds = clampCaptureCanvasSelection(params.selectionBounds)
+        if (!selectionBounds) {
+          throw commandError('INVALID_ARGUMENT', 'selectionBounds must be four finite numbers with width and height at least 1')
+        }
+        return domain.applyCanvasAction({ action, selectionBounds })
+      }
+      if (action === 'annotation-added') {
+        const annotation = normalizeCaptureCanvasAnnotation(params.annotation)
+        if (!annotation) throw commandError('INVALID_ARGUMENT', 'annotation is not a valid capture canvas annotation')
+        return domain.applyCanvasAction({ action, annotation })
+      }
+      return domain.applyCanvasAction({ action })
     },
 
     'long-capture.controller-state': () => {

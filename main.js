@@ -87,7 +87,7 @@ const { findNativeDisplay, getNativeDisplayBounds, readPngSize } = require('./ma
 const { listNativeDisplays } = require('./main/services/native-display-list'); const { createNativeCapture } = require('./main/services/native-capture')
 const { buildTableFromOcr } = require('./capture/recognition-utils')
 const { createPinDomain } = require('./main/domains/pin')
-const { createCaptureDomain } = require('./main/domains/capture')
+const { createCaptureDomain, nativeCaptureCanvasEnabled } = require('./main/domains/capture')
 const { createLongCaptureDomain, nativeLongControllerTakeoverEnabled } = require('./main/domains/long-capture')
 const { createRecordDomain, createRecordingProjectRef } = require('./main/domains/record')
 const { createRecognitionDomain } = require('./main/domains/recognition')
@@ -627,7 +627,11 @@ captureDomain = createCaptureDomain({
   getExportResultService: () => exportResultService,
   canOpenNativeCaptureToolbar: () => guiHost?.enabled?.() === true, closeNativeCaptureToolbar: () => guiHost?.closeWindow?.('capture-toolbar'),
   openNativeCaptureToolbar: (payload, hooks) => guiHost?.enabled?.() === true &&
-    guiHost.openWindow('capture-toolbar', payload, { onExit: hooks?.onExit })?.ok === true
+    guiHost.openWindow('capture-toolbar', payload, { onExit: hooks?.onExit })?.ok === true,
+  canOpenNativeCaptureCanvas: () => guiHost?.enabled?.() === true && nativeCaptureCanvasEnabled(),
+  closeNativeCaptureCanvas: () => guiHost?.closeWindow?.('capture-canvas'),
+  openNativeCaptureCanvas: (payload, hooks) => guiHost?.enabled?.() === true &&
+    guiHost.openWindow('capture-canvas', payload, { onExit: hooks?.onExit })?.ok === true
 })
 longCaptureDomain = createLongCaptureDomain({
   app,
@@ -723,7 +727,6 @@ recognitionDomain = createRecognitionDomain({
   // Feature A: same lazy resolver as the capture domain (see above).
   getExportResultService: () => exportResultService
 })
-
 searchDomain = createSearchDomain({
   path,
   rootDirectory: __dirname,
@@ -744,7 +747,6 @@ searchDomain = createSearchDomain({
   closeNativeSearch: () => guiHost?.closeWindow?.('search'),
   isNativeSearchOpen: () => guiHost?.isWindowRunning?.('search') === true
 })
-
 selectionDomain = createSelectionDomain({
   clipboardNeedsSelectionHook: () => clipboardDomain?.requiresSelectionHook(),
   BrowserWindow,
@@ -769,7 +771,6 @@ selectionDomain = createSelectionDomain({
   canOpenNativeAction: () => guiHost?.enabled?.() === true,
   log
 })
-
 clipboardDomain = createClipboardDomain({
   app, BrowserWindow, screen, nativeTheme, session, dialog, powerMonitor,
   ipcMain: secureIpcMain, rootDirectory: __dirname,
@@ -784,7 +785,6 @@ clipboardDomain = createClipboardDomain({
   // N02b: clipboard image actions reuse the pin domain and the shared OCR service.
   getPinDomain: () => pinDomain, getOcrService: () => getOcrService()
 })
-
 settingsEffects = createSettingsEffects({
   app,
   registerShortcuts,

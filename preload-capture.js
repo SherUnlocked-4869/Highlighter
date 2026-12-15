@@ -34,6 +34,19 @@ contextBridge.exposeInMainWorld('captureAPI', {
     ipcRenderer.on('capture:native-toolbar', handler)
     return () => ipcRenderer.removeListener('capture:native-toolbar', handler)
   },
+  // Native capture canvas (Rust `--window capture-canvas`, opt-in): the main process
+  // restores the WebView stage by flipping the body class off when the canvas exits, and
+  // forwards the selection it clamped in local stage coordinates.
+  onNativeCanvasChange: (callback) => {
+    const handler = (_event, enabled) => callback(enabled === true)
+    ipcRenderer.on('capture:native-canvas', handler)
+    return () => ipcRenderer.removeListener('capture:native-canvas', handler)
+  },
+  onNativeCanvasSelection: (callback) => {
+    const handler = (_event, selection) => callback(selection)
+    ipcRenderer.on('capture:native-canvas-selection', handler)
+    return () => ipcRenderer.removeListener('capture:native-canvas-selection', handler)
+  },
   renderReady: () => ipcRenderer.send('capture:render-ready'),
   renderError: (message) => ipcRenderer.send('capture:render-error', message),
   // serialNumber 只在本次截图落过序号时才有值（0 = 没落过），用于主进程精确接续序号（P0-7-T7）。
