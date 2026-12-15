@@ -2490,8 +2490,7 @@ impl eframe::App for AuxApp {
                             RecordEditorAction::None => {}
                             RecordEditorAction::Close => close = true,
                             RecordEditorAction::Export {
-                                start_ms,
-                                end_ms,
+                                segments,
                                 format,
                                 resolution,
                                 quality,
@@ -2499,12 +2498,20 @@ impl eframe::App for AuxApp {
                                 gif_fps,
                                 gif_edge,
                             } => {
+                                let segments = segments
+                                    .iter()
+                                    .map(|(start_ms, end_ms)| {
+                                        serde_json::json!({
+                                            "startMs": start_ms,
+                                            "endMs": end_ms
+                                        })
+                                    })
+                                    .collect::<Vec<_>>();
                                 let id = self.bridge.call(
                                     "record.editor-export",
                                     serde_json::json!({
                                         "projectId": payload.project_id.as_str(),
-                                        "startMs": start_ms,
-                                        "endMs": end_ms,
+                                        "segments": segments,
                                         "format": format.as_str(),
                                         "resolution": resolution.as_str(),
                                         "quality": quality.as_str(),
@@ -2536,16 +2543,24 @@ impl eframe::App for AuxApp {
                             }
                             RecordEditorAction::SaveDraft {
                                 expected_revision,
-                                start_ms,
-                                end_ms,
+                                ranges,
                             } => {
+                                let ranges = ranges
+                                    .iter()
+                                    .map(|range| {
+                                        serde_json::json!({
+                                            "id": range.id,
+                                            "startMs": range.start_ms,
+                                            "endMs": range.end_ms
+                                        })
+                                    })
+                                    .collect::<Vec<_>>();
                                 let id = self.bridge.call(
                                     "record.editor-save-draft",
                                     serde_json::json!({
                                         "projectId": payload.project_id.as_str(),
                                         "expectedRevision": expected_revision,
-                                        "startMs": start_ms,
-                                        "endMs": end_ms
+                                        "ranges": ranges
                                     }),
                                 );
                                 self.record_editor_save_pending = Some(id);

@@ -9,8 +9,8 @@ use egui_kittest::Harness;
 use highlighter_gui::aux_record_editor::{
     available_export_fps, frame_step_ms, gif_frames, recovery_message_key, render,
     salvage_status_text, DraftStatus, ExportFormat, ExportFps, ExportQuality, ExportResolution,
-    ExportStatus, RecordEditorAction, RecordEditorCtx, RecordEditorPayload, RecordEditorState,
-    SalvageStatus,
+    ExportStatus, KeepRange, RecordEditorAction, RecordEditorCtx, RecordEditorPayload,
+    RecordEditorState, SalvageStatus, TrimEdge,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::theme::{Mode, Theme};
@@ -82,7 +82,7 @@ fn payload() -> RecordEditorPayload {
         audio_tracks: 1,
         audio_codec: "aac".to_owned(),
         edit_revision: 1,
-        keep_range: None,
+        keep_ranges: Vec::new(),
         recovery_error_code: String::new(),
     }
 }
@@ -162,8 +162,7 @@ fn renders_the_editor_summary_and_trim_range_in_light_and_dark() {
 fn export_uses_the_current_trim_selection_and_close_emits_close() {
     let p = payload();
     let mut state = RecordEditorState::new(&p);
-    state.trim_start_ms = 1000;
-    state.trim_end_ms = 5000;
+    state.set_trim_range(1000, 5000);
     let mut harness = build_harness(p, state, Mode::Light, Language::ZhCn);
     harness.get_by_label("导出").click();
     harness.run();
@@ -171,8 +170,7 @@ fn export_uses_the_current_trim_selection_and_close_emits_close() {
         .state()
         .actions
         .contains(&RecordEditorAction::Export {
-            start_ms: 1000,
-            end_ms: 5000,
+            segments: vec![(1000, 5000)],
             format: ExportFormat::Mp4,
             resolution: ExportResolution::Source,
             quality: ExportQuality::Standard,
@@ -193,15 +191,14 @@ fn export_uses_the_current_trim_selection_and_close_emits_close() {
 fn full_range_resets_the_selection_and_defaults_cover_the_duration() {
     let p = payload();
     let mut state = RecordEditorState::new(&p);
-    assert_eq!(state.trim_start_ms, 0);
-    assert_eq!(state.trim_end_ms, 15_000);
-    state.trim_start_ms = 2000;
-    state.trim_end_ms = 4000;
+    assert_eq!(state.trim_start_ms(), 0);
+    assert_eq!(state.trim_end_ms(), 15_000);
+    state.set_trim_range(2000, 4000);
     let mut harness = build_harness(p.clone(), state, Mode::Light, Language::ZhCn);
     harness.get_by_label("恢复完整范围").click();
     harness.run();
-    assert_eq!(harness.state().state.trim_start_ms, 0);
-    assert_eq!(harness.state().state.trim_end_ms, 15_000);
+    assert_eq!(harness.state().state.trim_start_ms(), 0);
+    assert_eq!(harness.state().state.trim_end_ms(), 15_000);
 }
 
 #[test]
@@ -268,8 +265,7 @@ fn export_settings_choices_update_state_and_travel_in_the_export_action() {
         .state()
         .actions
         .contains(&RecordEditorAction::Export {
-            start_ms: 0,
-            end_ms: 15_000,
+            segments: vec![(0, 15_000)],
             format: ExportFormat::Gif,
             resolution: ExportResolution::P720,
             quality: ExportQuality::High,
@@ -379,7 +375,7 @@ fn trim_state_starts_idle_and_reports_drag_flag() {
     let p = payload();
     let state = RecordEditorState::new(&p);
     assert!(!state.is_dragging());
-    assert_eq!(state.trim_start_ms, 0);
+    assert_eq!(state.trim_start_ms(), 0);
 }
 
 #[test]
@@ -404,17 +400,16 @@ fn frame_stepping_moves_the_playhead_by_the_payload_frame_rate() {
     harness.get_by_label("上一帧").click();
     harness.run();
     assert_eq!(harness.state().state.cursor_ms, 33);
-    assert_eq!(harness.state().state.trim_start_ms, 0);
-    assert_eq!(harness.state().state.trim_end_ms, 15_000);
+    assert_eq!(harness.state().state.trim_start_ms(), 0);
+    assert_eq!(harness.state().state.trim_end_ms(), 15_000);
 
     // The cursor is independent of trim_start: stepping never moves the selection.
     let mut state = RecordEditorState::new(&p);
-    state.trim_start_ms = 5000;
-    state.trim_end_ms = 8000;
+    state.set_trim_range(5000, 8000);
     state.cursor_ms = 4990;
     state.step_frame(&p, true);
     assert_eq!(state.cursor_ms, 5023);
-    assert_eq!((state.trim_start_ms, state.trim_end_ms), (5000, 8000));
+    assert_eq!((state.trim_start_ms(), state.trim_end_ms()), (5000, 8000));
     state.step_frame(&p, false);
     assert_eq!(state.cursor_ms, 4990);
 
@@ -435,7 +430,7 @@ fn preview_time_follows_the_cursor_and_clamps_to_the_last_frame() {
     let mut state = RecordEditorState::new(&p);
     assert_eq!(state.preview_time_ms(&p), 0);
     state.cursor_ms = 4321;
-    state.trim_start_ms = 7000;
+    state.set_trim_range(7000, 15_000);
     assert_eq!(
         state.preview_time_ms(&p),
         4321,
@@ -456,8 +451,7 @@ fn preview_time_follows_the_cursor_and_clamps_to_the_last_frame() {
 fn playback_advances_the_cursor_inside_the_trim_range_and_stops_at_its_end() {
     let p = payload();
     let mut state = RecordEditorState::new(&p);
-    state.trim_start_ms = 1000;
-    state.trim_end_ms = 2000;
+    state.set_trim_range(1000, 2000);
     state.cursor_ms = 1500;
     assert_eq!(state.preview_time_ms(&p), 1500);
 
@@ -492,8 +486,7 @@ fn playback_advances_the_cursor_inside_the_trim_range_and_stops_at_its_end() {
 fn play_button_advances_with_the_egui_clock_and_pause_stops_it() {
     let p = payload();
     let mut state = RecordEditorState::new(&p);
-    state.trim_start_ms = 1000;
-    state.trim_end_ms = 1200;
+    state.set_trim_range(1000, 1200);
     state.cursor_ms = 1000;
     let mut harness = build_playback_harness(p.clone(), state);
     harness.get_by_label("播放").click();
@@ -563,11 +556,11 @@ fn the_web_editor_escape_hatch_hint_points_at_advanced_edits() {
     for (lang, hint) in [
         (
             Language::ZhCn,
-            "多段剪切、缩放、演示样式、音频增益等高级编辑：请点「在网页编辑器中打开」。",
+            "缩放、演示样式、音频增益等高级编辑：请点「在网页编辑器中打开」。",
         ),
         (
             Language::EnUs,
-            "Multi-range cuts, zoom, demo style or audio gain: use “Open in web editor”.",
+            "Zoom, demo style or audio gain: use “Open in web editor”.",
         ),
     ] {
         let p = payload();
@@ -581,7 +574,7 @@ fn the_web_editor_escape_hatch_hint_points_at_advanced_edits() {
 }
 
 #[test]
-fn payload_reads_edit_revision_and_first_keep_range_for_the_trim_initial_state() {
+fn payload_reads_edit_revision_and_every_keep_range_for_the_trim_initial_state() {
     let parsed = RecordEditorPayload::parse(&serde_json::json!({
         "project": {
             "id": "p1",
@@ -597,11 +590,63 @@ fn payload_reads_edit_revision_and_first_keep_range_for_the_trim_initial_state()
         "metadata": { "durationMs": 15000 }
     }));
     assert_eq!(parsed.edit_revision, 7);
-    assert_eq!(parsed.keep_range, Some((1000, 5000)));
+    assert_eq!(
+        parsed.keep_ranges,
+        vec![
+            KeepRange::new("keep-1", 1000, 5000),
+            KeepRange::new("keep-2", 6000, 8000)
+        ]
+    );
     let state = RecordEditorState::new(&parsed);
-    assert_eq!((state.trim_start_ms, state.trim_end_ms), (1000, 5000));
+    assert_eq!((state.trim_start_ms(), state.trim_end_ms()), (1000, 5000));
+    assert_eq!(
+        state.keep_ranges.len(),
+        2,
+        "every range is loaded, not only the first"
+    );
+    assert_eq!(state.keep_ranges[1].start_ms, 6000);
+    assert_eq!(
+        state.duration_ms(),
+        6000,
+        "the kept duration is the sum of the segments"
+    );
     assert_eq!(state.revision, 7);
     assert!(!state.has_unsaved_trim());
+
+    // The schema normaliser's rules: sorted by start, overlapping entries dropped (not
+    // clamped), out-of-bounds and reversed entries dropped, ids preserved (defaulted when
+    // absent), exactly like normalizeKeepRanges in shared/recording-project-schema.js.
+    let mixed = RecordEditorPayload::parse(&serde_json::json!({
+        "project": {
+            "edit": {
+                "revision": 2,
+                "keepRanges": [
+                    { "id": "b", "startMs": 6000, "endMs": 8000 },
+                    { "id": "a", "startMs": 1000, "endMs": 5000 },
+                    { "id": "overlap", "startMs": 4000, "endMs": 7000 },
+                    { "id": "out-of-bounds", "startMs": 9000, "endMs": 20000 },
+                    { "id": "reversed", "startMs": 5000, "endMs": 1000 }
+                ]
+            }
+        },
+        "metadata": { "durationMs": 15000 }
+    }));
+    assert_eq!(
+        mixed.keep_ranges,
+        vec![
+            KeepRange::new("a", 1000, 5000),
+            KeepRange::new("b", 6000, 8000)
+        ],
+        "sorted by start, overlapping/out-of-bounds/reversed entries dropped"
+    );
+
+    // An unnamed range gets the schema's positional id.
+    let unnamed = RecordEditorPayload::parse(&serde_json::json!({
+        "project": { "edit": { "keepRanges": [{ "startMs": 100, "endMs": 200 }, { "startMs": 300, "endMs": 400 }] } },
+        "metadata": { "durationMs": 1000 }
+    }));
+    assert_eq!(unnamed.keep_ranges[0].id, "keep-1");
+    assert_eq!(unnamed.keep_ranges[1].id, "keep-2");
 
     // An untouched project.edit has no revision/keepRanges: schema defaults apply
     // (revision 1, whole recording) so the first CAS save still matches.
@@ -610,9 +655,9 @@ fn payload_reads_edit_revision_and_first_keep_range_for_the_trim_initial_state()
         "metadata": { "durationMs": 15000 }
     }));
     assert_eq!(untouched.edit_revision, 0);
-    assert_eq!(untouched.keep_range, None);
+    assert!(untouched.keep_ranges.is_empty());
     let state = RecordEditorState::new(&untouched);
-    assert_eq!((state.trim_start_ms, state.trim_end_ms), (0, 15000));
+    assert_eq!((state.trim_start_ms(), state.trim_end_ms()), (0, 15000));
     assert_eq!(state.revision, 1);
 
     // Out-of-bounds / reversed ranges mirror normalizeKeepRanges: fall back to full.
@@ -625,7 +670,7 @@ fn payload_reads_edit_revision_and_first_keep_range_for_the_trim_initial_state()
             "metadata": { "durationMs": 15000 }
         }));
         let state = RecordEditorState::new(&bad);
-        assert_eq!((state.trim_start_ms, state.trim_end_ms), (0, 15000));
+        assert_eq!((state.trim_start_ms(), state.trim_end_ms()), (0, 15000));
     }
 
     // No keepRanges array means the whole recording, exactly like [] in the schema.
@@ -633,23 +678,23 @@ fn payload_reads_edit_revision_and_first_keep_range_for_the_trim_initial_state()
         "project": { "edit": { "revision": 3, "keepRanges": [] } },
         "metadata": { "durationMs": 15000 }
     }));
-    assert_eq!(empty.keep_range, None);
-    assert_eq!(RecordEditorState::new(&empty).trim_end_ms, 15000);
+    assert!(empty.keep_ranges.is_empty());
+    assert_eq!(RecordEditorState::new(&empty).trim_end_ms(), 15000);
 }
 
 #[test]
 fn trim_reset_schedules_a_debounced_save_draft_action_with_the_current_revision() {
     let mut p = payload();
-    p.keep_range = Some((1000, 5000));
+    p.keep_ranges = vec![KeepRange::new("keep-1", 1000, 5000)];
     let state = RecordEditorState::new(&p);
-    assert_eq!((state.trim_start_ms, state.trim_end_ms), (1000, 5000));
+    assert_eq!((state.trim_start_ms(), state.trim_end_ms()), (1000, 5000));
     assert!(!state.has_unsaved_trim());
     let mut harness = build_playback_harness(p.clone(), state);
     harness.run();
     harness.get_by_label("恢复完整范围").click();
     harness.step();
-    assert_eq!(harness.state().state.trim_start_ms, 0);
-    assert_eq!(harness.state().state.trim_end_ms, 15_000);
+    assert_eq!(harness.state().state.trim_start_ms(), 0);
+    assert_eq!(harness.state().state.trim_end_ms(), 15_000);
     assert_eq!(harness.state().state.draft_status, DraftStatus::Dirty);
     assert!(
         !harness
@@ -677,8 +722,7 @@ fn trim_reset_schedules_a_debounced_save_draft_action_with_the_current_revision(
         emitted,
         Some(RecordEditorAction::SaveDraft {
             expected_revision: 1,
-            start_ms: 0,
-            end_ms: 15_000,
+            ranges: vec![KeepRange::new("keep-1", 0, 15_000)],
         })
     );
     assert_eq!(harness.state().state.draft_status, DraftStatus::Saving);
@@ -731,7 +775,7 @@ fn draft_save_status_line_shows_saved_conflict_and_failure() {
 #[test]
 fn conflict_reply_keeps_the_old_revision_and_shows_the_conflict_status() {
     let mut p = payload();
-    p.keep_range = Some((1000, 5000));
+    p.keep_ranges = vec![KeepRange::new("keep-1", 1000, 5000)];
     let state = RecordEditorState::new(&p);
     let mut harness = build_playback_harness(p.clone(), state);
     harness.run();
@@ -779,23 +823,21 @@ fn conflict_reply_keeps_the_old_revision_and_shows_the_conflict_status() {
 #[test]
 fn closing_with_an_unsaved_trim_queues_a_draft_save_before_closing() {
     let mut p = payload();
-    p.keep_range = Some((1000, 5000));
+    p.keep_ranges = vec![KeepRange::new("keep-1", 1000, 5000)];
     let mut state = RecordEditorState::new(&p);
-    state.trim_start_ms = 0;
-    state.trim_end_ms = 15000;
+    state.set_trim_range(0, 15000);
     let mut harness = build_playback_harness(p, state);
     harness.run();
     harness.get_by_label("关闭编辑器").click();
     harness.step();
     assert!(
-        harness.state().actions.iter().any(|action| matches!(
-            action,
-            RecordEditorAction::SaveDraft {
+        harness
+            .state()
+            .actions
+            .contains(&RecordEditorAction::SaveDraft {
                 expected_revision: 1,
-                start_ms: 0,
-                end_ms: 15000,
-            }
-        )),
+                ranges: vec![KeepRange::new("keep-1", 0, 15000)],
+            }),
         "the close click flushes the dirty trim instead of closing"
     );
     assert!(!harness.state().actions.contains(&RecordEditorAction::Close));
@@ -1097,6 +1139,8 @@ fn host_routes_the_new_record_editor_bridge_actions() {
         "\"videoFps\": video_fps.as_str()",
         "\"gifFps\": gif_fps",
         "\"gifEdge\": gif_edge",
+        "\"segments\": segments",
+        "\"ranges\": ranges",
     ] {
         assert!(source.contains(needle), "auxiliary.rs is missing {needle}");
     }
@@ -1169,7 +1213,7 @@ fn gif_controls_and_budget_guard_the_gif_export() {
     long.duration_ms = 120_000;
     let mut over = RecordEditorState::new(&long);
     over.format = ExportFormat::Gif;
-    over.trim_end_ms = 60_001;
+    over.set_trim_range(0, 60_001);
     let mut harness = build_harness(long.clone(), over, Mode::Light, Language::ZhCn);
     assert!(
         harness
@@ -1189,7 +1233,7 @@ fn gif_controls_and_budget_guard_the_gif_export() {
     let mut max = RecordEditorState::new(&long);
     max.format = ExportFormat::Gif;
     max.gif_fps = 20;
-    max.trim_end_ms = 60_000;
+    max.set_trim_range(0, 60_000);
     assert!(max.gif_export_allowed());
     assert_eq!(gif_frames(60_000, 20), 1200);
 }
@@ -1393,5 +1437,344 @@ fn rerecord_and_back_buttons_emit_actions_and_show_action_errors() {
             .get_all_by_label("Action failed: create-failed")
             .count()
             >= 1
+    );
+}
+
+// ---------------------------------------------------------------- multi-range timeline
+
+fn multi_payload() -> RecordEditorPayload {
+    let mut p = payload();
+    p.keep_ranges = vec![
+        KeepRange::new("keep-1", 1000, 3000),
+        KeepRange::new("keep-2", 5000, 8000),
+    ];
+    p
+}
+
+#[test]
+fn multi_range_state_loads_every_segment_and_selects_one() {
+    let p = multi_payload();
+    let mut state = RecordEditorState::new(&p);
+    assert_eq!(state.keep_ranges.len(), 2);
+    assert_eq!(state.active_range, 0);
+    assert_eq!((state.trim_start_ms(), state.trim_end_ms()), (1000, 3000));
+    assert_eq!(
+        state.duration_ms(),
+        5000,
+        "kept duration is the sum of both ranges"
+    );
+    state.select_range(1);
+    assert_eq!((state.trim_start_ms(), state.trim_end_ms()), (5000, 8000));
+    state.select_range(99);
+    assert_eq!(state.active_range, 1, "selection is clamped to the list");
+}
+
+#[test]
+fn moving_a_segment_boundary_clamps_to_its_neighbours_and_the_minimum() {
+    let p = multi_payload();
+    let mut state = RecordEditorState::new(&p);
+    state.move_boundary(&p, 0, TrimEdge::End, 6000);
+    assert_eq!(
+        state.keep_ranges[0].end_ms, 5000,
+        "clamped to the next start"
+    );
+    assert_eq!(state.keep_ranges[1].start_ms, 5000);
+    state.move_boundary(&p, 1, TrimEdge::Start, 100);
+    assert_eq!(
+        state.keep_ranges[1].start_ms, 5000,
+        "clamped to the previous end"
+    );
+    state.move_boundary(&p, 0, TrimEdge::Start, 9000);
+    assert_eq!(
+        state.keep_ranges[0].start_ms, 4900,
+        "start stops MIN_TRIM_MS before end"
+    );
+    assert_eq!(state.keep_ranges[0].end_ms, 5000);
+    state.move_boundary(&p, 1, TrimEdge::End, 15000);
+    assert_eq!(state.keep_ranges[1].end_ms, 15000);
+    assert!(state.has_unsaved_trim());
+}
+
+#[test]
+fn dragging_a_junction_moves_both_adjacent_segments() {
+    let p = multi_payload();
+    let mut state = RecordEditorState::new(&p);
+    state.move_boundary(&p, 0, TrimEdge::End, 5000);
+    assert_eq!(state.junction_at(0, TrimEdge::End), Some(1));
+    assert_eq!(state.junction_at(1, TrimEdge::Start), Some(1));
+    assert_eq!(state.junction_at(1, TrimEdge::End), None);
+    assert!(state.move_junction(&p, 1, 3500));
+    assert_eq!(
+        (state.keep_ranges[0].start_ms, state.keep_ranges[0].end_ms),
+        (1000, 3500)
+    );
+    assert_eq!(
+        (state.keep_ranges[1].start_ms, state.keep_ranges[1].end_ms),
+        (3500, 8000)
+    );
+    assert!(state.move_junction(&p, 1, 0));
+    assert_eq!(
+        state.keep_ranges[0].end_ms, 1100,
+        "clamped to the 100 ms minimum"
+    );
+    assert!(
+        !state.move_junction(&p, 0, 2000),
+        "no junction at the first start"
+    );
+}
+
+#[test]
+fn split_at_cursor_cuts_the_segment_under_the_playhead_into_two() {
+    let p = multi_payload();
+    let mut state = RecordEditorState::new(&p);
+    state.cursor_ms = 2000;
+    assert!(state.can_split_at_cursor());
+    assert!(state.split_at_cursor());
+    assert_eq!(state.keep_ranges.len(), 3);
+    assert_eq!(
+        (state.keep_ranges[0].start_ms, state.keep_ranges[0].end_ms),
+        (1000, 2000)
+    );
+    assert_eq!(
+        (state.keep_ranges[1].start_ms, state.keep_ranges[1].end_ms),
+        (2000, 3000)
+    );
+    assert_eq!(
+        (state.keep_ranges[2].start_ms, state.keep_ranges[2].end_ms),
+        (5000, 8000)
+    );
+    assert_eq!(state.active_range, 1, "the right half is selected");
+    assert_eq!(
+        state.duration_ms(),
+        5000,
+        "a split keeps the same total duration"
+    );
+    assert_eq!(
+        state.keep_ranges[1].id, "keep-3",
+        "a fresh id not used by another range"
+    );
+    state.cursor_ms = 2000;
+    assert!(
+        !state.can_split_at_cursor(),
+        "a boundary is not inside the segment"
+    );
+    state.cursor_ms = 4000;
+    assert!(
+        !state.can_split_at_cursor(),
+        "a removed gap has nothing to split"
+    );
+    state.cursor_ms = 2950;
+    assert!(
+        !state.can_split_at_cursor(),
+        "both halves need the 100 ms minimum"
+    );
+    state.cursor_ms = 2500;
+    assert!(state.split_at_cursor());
+    assert_eq!(state.keep_ranges.len(), 4);
+    assert_eq!(state.active_range, 2);
+}
+
+#[test]
+fn delete_removes_the_active_segment_and_never_leaves_zero() {
+    let p = multi_payload();
+    let mut state = RecordEditorState::new(&p);
+    state.select_range(1);
+    state.cursor_ms = 6000;
+    assert!(state.delete_active_range());
+    assert_eq!(
+        state.keep_ranges,
+        vec![KeepRange::new("keep-1", 1000, 3000)]
+    );
+    assert_eq!(state.active_range, 0);
+    assert_eq!(
+        state.cursor_ms, 1000,
+        "the cursor moves to the remaining segment"
+    );
+    assert!(
+        !state.delete_active_range(),
+        "the last segment can not be deleted"
+    );
+    assert_eq!(state.keep_ranges.len(), 1);
+    state.reset_range(&p);
+    assert_eq!(state.keep_ranges, vec![KeepRange::new("keep-1", 0, 15000)]);
+    assert_eq!(state.cursor_ms, 0);
+}
+
+#[test]
+fn multi_range_playback_skips_the_removed_gaps_and_stops_at_the_last_end() {
+    let p = multi_payload();
+    let mut state = RecordEditorState::new(&p);
+    state.cursor_ms = 2500;
+    state.toggle_playback(&p, 0.0);
+    assert!(state.playing);
+    assert!(!state.advance_playback(400.0, &p));
+    assert_eq!(state.cursor_ms, 2900);
+    assert!(!state.advance_playback(100.0, &p));
+    assert_eq!(state.cursor_ms, 5000, "the removed gap is skipped");
+    assert_eq!(state.active_range, 1);
+    assert!(!state.advance_playback(2999.0, &p));
+    assert_eq!(state.cursor_ms, 7999);
+    assert!(state.advance_playback(1.0, &p));
+    assert_eq!(state.cursor_ms, 8000);
+    assert!(
+        !state.playing,
+        "playback stops at the end of the last segment"
+    );
+    state.toggle_playback(&p, 1.0);
+    assert_eq!(
+        state.cursor_ms, 1000,
+        "play restarts at the first kept segment"
+    );
+    assert_eq!(state.active_range, 0);
+
+    let mut state = RecordEditorState::new(&p);
+    state.cursor_ms = 4000;
+    state.toggle_playback(&p, 0.0);
+    assert_eq!(
+        state.cursor_ms, 5000,
+        "play from a gap starts at the next segment"
+    );
+    assert_eq!(state.active_range, 1);
+}
+
+#[test]
+fn multi_range_timeline_renders_segment_chips_and_selects_a_segment() {
+    let p = multi_payload();
+    let state = RecordEditorState::new(&p);
+    let mut harness = build_harness(p, state, Mode::Light, Language::ZhCn);
+    harness.run();
+    assert!(harness.get_all_by_label("段 1").count() >= 1);
+    assert!(harness.get_all_by_label("段 2").count() >= 1);
+    assert!(harness.get_all_by_label("保留 00:05 / 原片 00:15").count() >= 1);
+    assert!(harness.get_all_by_label("在播放头拆分").count() >= 1);
+    assert!(harness.get_all_by_label("删除当前段").count() >= 1);
+    harness.get_by_label("段 2").click();
+    harness.run();
+    assert_eq!(harness.state().state.active_range, 1);
+    assert_eq!(harness.state().state.trim_start_ms(), 5000);
+    let image = harness
+        .render()
+        .expect("wgpu renderer should produce an image");
+    assert_eq!(image.width(), WIDTH);
+    save_screenshot(&image, "record-editor-multirange");
+}
+
+#[test]
+fn split_from_the_timeline_marks_dirty_and_saves_every_range() {
+    let p = multi_payload();
+    let mut state = RecordEditorState::new(&p);
+    state.cursor_ms = 2000;
+    let mut harness = build_playback_harness(p.clone(), state);
+    harness.run();
+    harness.get_by_label("在播放头拆分").click();
+    harness.step();
+    assert_eq!(harness.state().state.keep_ranges.len(), 3);
+    assert_eq!(harness.state().state.draft_status, DraftStatus::Dirty);
+    let mut emitted = None;
+    for _ in 0..200 {
+        harness.step();
+        if let Some(action) = harness
+            .state()
+            .actions
+            .iter()
+            .find(|action| matches!(action, RecordEditorAction::SaveDraft { .. }))
+        {
+            emitted = Some(action.clone());
+            break;
+        }
+    }
+    assert_eq!(
+        emitted,
+        Some(RecordEditorAction::SaveDraft {
+            expected_revision: 1,
+            ranges: vec![
+                KeepRange::new("keep-1", 1000, 2000),
+                KeepRange::new("keep-3", 2000, 3000),
+                KeepRange::new("keep-2", 5000, 8000),
+            ],
+        })
+    );
+    harness.state_mut().state.apply_draft_saved(2);
+    assert_eq!(harness.state().state.revision, 2);
+    assert!(!harness.state().state.has_unsaved_trim());
+
+    // Deleting the selected segment then saves the remaining two ranges.
+    harness.state_mut().actions.clear();
+    harness.get_by_label("删除当前段").click();
+    harness.step();
+    assert_eq!(harness.state().state.keep_ranges.len(), 2);
+    assert_eq!(harness.state().state.draft_status, DraftStatus::Dirty);
+    let mut deleted = None;
+    for _ in 0..200 {
+        harness.step();
+        if let Some(action) = harness
+            .state()
+            .actions
+            .iter()
+            .rev()
+            .find(|action| matches!(action, RecordEditorAction::SaveDraft { .. }))
+        {
+            deleted = Some(action.clone());
+            break;
+        }
+    }
+    assert_eq!(
+        deleted,
+        Some(RecordEditorAction::SaveDraft {
+            expected_revision: 2,
+            ranges: vec![
+                KeepRange::new("keep-1", 1000, 2000),
+                KeepRange::new("keep-2", 5000, 8000),
+            ],
+        })
+    );
+}
+
+#[test]
+fn export_uses_every_kept_segment_and_budgets_the_total_kept_duration() {
+    let p = multi_payload();
+    let state = RecordEditorState::new(&p);
+    let mut harness = build_harness(p, state, Mode::Light, Language::ZhCn);
+    harness.get_by_label("导出").click();
+    harness.run();
+    assert!(harness
+        .state()
+        .actions
+        .contains(&RecordEditorAction::Export {
+            segments: vec![(1000, 3000), (5000, 8000)],
+            format: ExportFormat::Mp4,
+            resolution: ExportResolution::Source,
+            quality: ExportQuality::Standard,
+            video_fps: ExportFps::Source,
+            gif_fps: 15,
+            gif_edge: 1280,
+        }));
+
+    let mut long = payload();
+    long.duration_ms = 120_000;
+    long.keep_ranges = vec![
+        KeepRange::new("keep-1", 0, 40_000),
+        KeepRange::new("keep-2", 70_000, 110_000),
+    ];
+    let mut state = RecordEditorState::new(&long);
+    state.format = ExportFormat::Gif;
+    assert_eq!(
+        state.duration_ms(),
+        80_000,
+        "total kept duration exceeds the 60 s GIF budget"
+    );
+    assert!(!state.gif_export_allowed());
+    let mut harness = build_harness(long, state, Mode::Light, Language::ZhCn);
+    assert!(
+        harness
+            .get_all_by_label("GIF 时长不能超过 60 秒，请缩短选区")
+            .count()
+            >= 1
+    );
+    harness.get_by_label("导出").click();
+    harness.run();
+    assert!(
+        harness.state().actions.is_empty(),
+        "an over-budget multi-range GIF must not submit an export"
     );
 }

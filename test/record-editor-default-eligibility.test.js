@@ -127,7 +127,6 @@ test('HIGHLIGHTER_NATIVE_RECORD_EDITOR=1 forces native even for stored advanced 
 
 test('with the default policy stored advanced edits still fall back to the WebView editor', async () => {
   const edits = [
-    { revision: 2, keepRanges: [{ id: 'keep-1', startMs: 100, endMs: 500 }, { id: 'keep-2', startMs: 600, endMs: 900 }] },
     { revision: 2, zoomSegments: [{ startMs: 0, endMs: 600, scale: 2 }] },
     { revision: 2, audioGainSegments: [{ startMs: 0, endMs: 100, gain: 2 }] },
     { revision: 2, format: 'gif' },
@@ -141,6 +140,19 @@ test('with the default policy stored advanced edits still fall back to the WebVi
     assert.equal(h.calls.open.length, 0, `native must not open: ${JSON.stringify(edit)}`)
     assert.equal(h.calls.windows.length, 1, `WebView fallback: ${JSON.stringify(edit)}`)
   }
+})
+
+test('the default policy opens the native editor for a stored multi-range edit', async () => {
+  const edit = {
+    ...DEFAULT_EDIT,
+    revision: 4,
+    keepRanges: [{ id: 'keep-1', startMs: 100, endMs: 500 }, { id: 'keep-2', startMs: 600, endMs: 900 }]
+  }
+  const h = createHarness({ edit })
+  const answer = await h.domain.openEditor('p1')
+  assert.equal(answer.ok, true)
+  assert.equal(h.calls.open.length, 1, 'native opens for a valid multi-range edit')
+  assert.equal(h.calls.windows.length, 0)
 })
 
 test('a disabled host gate still wins over the tri-state override', async () => {

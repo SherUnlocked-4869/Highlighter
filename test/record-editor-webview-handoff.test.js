@@ -119,7 +119,6 @@ test('record.editor-open-webview rejects projects without a native editor lease'
 
 test('stored advanced edits keep the project on the WebView editor even when native is allowed', async () => {
   const edits = [
-    { revision: 2, keepRanges: [{ id: 'keep-1', startMs: 100, endMs: 500 }, { id: 'keep-2', startMs: 600, endMs: 900 }] },
     { revision: 2, zoomSegments: [{ startMs: 0, endMs: 600, scale: 2 }] },
     { revision: 2, audioGainSegments: [{ startMs: 0, endMs: 100, gain: 2 }] },
     { revision: 2, format: 'gif' },
@@ -152,6 +151,16 @@ test('an untouched default edit stays eligible for the native editor', async () 
       ...edit,
       revision: 2,
       keepRanges: [{ id: 'keep-1', startMs: 1000, endMs: 4000 }]
+    }),
+    true
+  )
+  // Multi-range cuts are rendered by the native timeline and ride the export service's
+  // segments request, so a valid stored multi-range edit stays native too.
+  assert.equal(
+    nativeEditorEditCompatible({
+      ...edit,
+      revision: 3,
+      keepRanges: [{ id: 'keep-1', startMs: 100, endMs: 500 }, { id: 'keep-2', startMs: 600, endMs: 900 }]
     }),
     true
   )

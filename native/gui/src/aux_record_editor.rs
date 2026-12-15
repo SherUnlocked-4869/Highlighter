@@ -50,6 +50,27 @@ pub fn frame_step_ms(payload: &RecordEditorPayload) -> u64 {
     ((1000.0 / f64::from(fps)).round() as u64).max(1)
 }
 
+/// One kept segment of the edited timeline (mirrors `project.edit.keepRanges[]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeepRange {
+    pub id: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+impl KeepRange {
+    pub fn new(id: impl Into<String>, start_ms: u64, end_ms: u64) -> Self {
+        Self {
+            id: id.into(),
+            start_ms,
+            end_ms,
+        }
+    }
+}
+
+/// Maximum kept segments the export normaliser accepts (`MAX_SEGMENTS`).
+pub const MAX_KEEP_RANGES: usize = 20;
+
 /// Static project summary as sent by the record domain's `editorInitPayload`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecordEditorPayload {
@@ -65,8 +86,9 @@ pub struct RecordEditorPayload {
     pub audio_codec: String,
     /// `project.edit.revision` from the editor init payload; 0 when the payload has none.
     pub edit_revision: u64,
-    /// First `project.edit.keepRanges` range as (startMs, endMs); None means the whole source.
-    pub keep_range: Option<(u64, u64)>,
+    /// Every `project.edit.keepRanges` entry, normalised (sorted, non-overlapping,
+    /// legal entries only). Empty means the whole source.
+    pub keep_ranges: Vec<KeepRange>,
     /// `recovery.errorCode` from the editor init payload; selects the recovery copy.
     pub recovery_error_code: String,
 }
@@ -81,15 +103,9 @@ impl RecordEditorPayload {
         let video = metadata.and_then(|value| value.get("video"));
         let audio = metadata.and_then(|value| value.get("audio"));
         let edit = project.and_then(|value| value.get("edit"));
-        let keep_range = edit
-            .and_then(|value| value.get("keepRanges"))
-            .and_then(serde_json::Value::as_array)
-            .and_then(|ranges| ranges.first())
-            .and_then(|range| {
-                let start = number(range.get("startMs"));
-                let end = number(range.get("endMs"));
-                (end > start).then_some((start, end))
-            });
+        let duration_ms = number(metadata.and_then(|value| value.get("durationMs")));
+        let keep_ranges =
+            parse_keep_ranges(edit.and_then(|value| value.get("keepRanges")), duration_ms);
         let string = |value: Option<&serde_json::Value>| -> String {
             value
                 .and_then(serde_json::Value::as_str)
@@ -100,14 +116,14 @@ impl RecordEditorPayload {
             project_id: string(project.and_then(|value| value.get("id"))),
             name: string(project.and_then(|value| value.get("name"))),
             recovery: string(json.get("recovery").and_then(|value| value.get("state"))),
-            duration_ms: number(metadata.and_then(|value| value.get("durationMs"))),
+            duration_ms,
             width: number(video.and_then(|value| value.get("width"))) as u32,
             height: number(video.and_then(|value| value.get("height"))) as u32,
             frame_rate: number(video.and_then(|value| value.get("frameRate"))) as u32,
             audio_tracks: number(audio.and_then(|value| value.get("tracks"))) as u32,
             audio_codec: string(audio.and_then(|value| value.get("codec"))),
             edit_revision: number(edit.and_then(|value| value.get("revision"))),
-            keep_range,
+            keep_ranges,
             recovery_error_code: string(
                 json.get("recovery")
                     .and_then(|value| value.get("errorCode")),
@@ -124,27 +140,88 @@ impl RecordEditorPayload {
         Ok(Self::parse(&json))
     }
 
-    /// The trim range the editor opens with. A legal first keep range is restored; an
-    /// untouched project (`keepRanges: []`) or an invalid/out-of-bounds entry falls back
-    /// to the whole source, mirroring `normalizeKeepRanges` in the project schema.
+    /// The kept ranges the editor opens with. An untouched project
+    /// (`keepRanges: []`) falls back to one range covering the whole source.
+    pub fn initial_keep_ranges(&self) -> Vec<KeepRange> {
+        if self.keep_ranges.is_empty() {
+            vec![KeepRange::new("keep-1", 0, self.duration_ms)]
+        } else {
+            self.keep_ranges.clone()
+        }
+    }
+
+    /// First range of the initial edit (kept for single-range callers).
     pub fn initial_trim_range(&self) -> (u64, u64) {
-        match self.keep_range {
-            Some((start, end))
-                if end > start
-                    && (self.duration_ms == 0
-                        || (start < self.duration_ms && end <= self.duration_ms)) =>
-            {
-                (start, end)
-            }
-            _ => (0, self.duration_ms),
+        match self.keep_ranges.first() {
+            Some(range) => (range.start_ms, range.end_ms),
+            None => (0, self.duration_ms),
         }
     }
 }
 
+/// Conservative `keepRanges` normaliser (mirrors `normalizeKeepRanges` in
+/// `shared/recording-project-schema.js`): drop entries that are not provably legal,
+/// default their id, then sort and drop overlapping entries.
+fn parse_keep_ranges(value: Option<&serde_json::Value>, duration_ms: u64) -> Vec<KeepRange> {
+    let Some(entries) = value.and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut ranges: Vec<KeepRange> = Vec::new();
+    for entry in entries {
+        let start_ms = entry
+            .get("startMs")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let end_ms = entry
+            .get("endMs")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if !(start_ms < end_ms) {
+            continue;
+        }
+        if duration_ms > 0 && end_ms > duration_ms {
+            continue;
+        }
+        let raw_id = entry
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let id: String = if raw_id.is_empty() {
+            format!("keep-{}", ranges.len() + 1)
+        } else {
+            raw_id.chars().take(64).collect()
+        };
+        ranges.push(KeepRange {
+            id,
+            start_ms,
+            end_ms,
+        });
+    }
+    ranges.sort_by_key(|range| (range.start_ms, range.end_ms));
+    let mut kept: Vec<KeepRange> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        if kept
+            .last()
+            .is_some_and(|previous| range.start_ms < previous.end_ms)
+        {
+            continue;
+        }
+        kept.push(range);
+    }
+    kept
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TrimEdge {
+pub enum TrimEdge {
     Start,
     End,
+}
+
+/// What a timeline drag is moving: one segment boundary, or both sides of an adjacent cut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DragTarget {
+    Handle { index: usize, edge: TrimEdge },
+    Junction { right: usize },
 }
 
 /// Export container choices of the editor.
@@ -352,8 +429,10 @@ pub enum SalvageStatus {
 /// Per-window editor state: the trim selection the user is editing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordEditorState {
-    pub trim_start_ms: u64,
-    pub trim_end_ms: u64,
+    /// Every kept segment (canonical edit state), sorted and non-overlapping; never empty.
+    pub keep_ranges: Vec<KeepRange>,
+    /// Index into `keep_ranges` of the segment whose handles are active.
+    pub active_range: usize,
     pub format: ExportFormat,
     pub resolution: ExportResolution,
     pub quality: ExportQuality,
@@ -400,19 +479,20 @@ pub struct RecordEditorState {
     /// Last record-again / back-to-recordings bridge failure code; empty when there is none.
     pub action_error: String,
     play_clock_s: Option<f64>,
-    dragging: Option<TrimEdge>,
+    dragging: Option<DragTarget>,
     drag_pointer_x: f32,
     draft_dirty_since_s: Option<f64>,
-    saved_trim: (u64, u64),
-    inflight_trim: Option<(u64, u64)>,
+    saved_ranges: Vec<KeepRange>,
+    inflight_ranges: Option<Vec<KeepRange>>,
 }
 
 impl RecordEditorState {
     pub fn new(payload: &RecordEditorPayload) -> Self {
-        let (trim_start_ms, trim_end_ms) = payload.initial_trim_range();
+        let keep_ranges = payload.initial_keep_ranges();
+        let saved_ranges = keep_ranges.clone();
         Self {
-            trim_start_ms,
-            trim_end_ms,
+            keep_ranges,
+            active_range: 0,
             format: ExportFormat::default(),
             resolution: ExportResolution::default(),
             quality: ExportQuality::default(),
@@ -443,13 +523,182 @@ impl RecordEditorState {
             dragging: None,
             drag_pointer_x: 0.0,
             draft_dirty_since_s: None,
-            saved_trim: (trim_start_ms, trim_end_ms),
-            inflight_trim: None,
+            saved_ranges,
+            inflight_ranges: None,
         }
     }
 
+    /// Total kept duration (the sum of every keep range), used for GIF budgeting.
     pub fn duration_ms(&self) -> u64 {
-        self.trim_end_ms.saturating_sub(self.trim_start_ms)
+        self.keep_ranges
+            .iter()
+            .map(|range| range.end_ms.saturating_sub(range.start_ms))
+            .sum()
+    }
+
+    pub fn selected_range(&self) -> &KeepRange {
+        &self.keep_ranges[self
+            .active_range
+            .min(self.keep_ranges.len().saturating_sub(1))]
+    }
+
+    pub fn trim_start_ms(&self) -> u64 {
+        self.selected_range().start_ms
+    }
+
+    pub fn trim_end_ms(&self) -> u64 {
+        self.selected_range().end_ms
+    }
+
+    /// Index of the kept segment containing `ms` (half-open, like keepRanges).
+    pub fn range_index_at(&self, ms: u64) -> Option<usize> {
+        self.keep_ranges
+            .iter()
+            .position(|range| ms >= range.start_ms && ms < range.end_ms)
+    }
+
+    /// Select a segment (clamped to the list).
+    pub fn select_range(&mut self, index: usize) {
+        if self.keep_ranges.is_empty() {
+            return;
+        }
+        self.active_range = index.min(self.keep_ranges.len() - 1);
+    }
+
+    /// Replace the active segment's bounds (state setup for tests and host replays).
+    pub fn set_trim_range(&mut self, start_ms: u64, end_ms: u64) {
+        if let Some(range) = self.keep_ranges.get_mut(self.active_range) {
+            range.start_ms = start_ms;
+            range.end_ms = end_ms;
+        }
+    }
+
+    /// Move one boundary of segment `index` to `target_ms`, clamped by its neighbours
+    /// and the 100 ms minimum (mirrors record/editor-timeline.js moveBoundary).
+    pub fn move_boundary(
+        &mut self,
+        payload: &RecordEditorPayload,
+        index: usize,
+        edge: TrimEdge,
+        target_ms: u64,
+    ) {
+        let Some(segment) = self.keep_ranges.get(index).cloned() else {
+            return;
+        };
+        if edge == TrimEdge::Start {
+            let minimum = if index > 0 {
+                self.keep_ranges[index - 1].end_ms
+            } else {
+                0
+            };
+            let maximum = segment.end_ms.saturating_sub(MIN_TRIM_MS).max(minimum);
+            self.keep_ranges[index].start_ms = target_ms.clamp(minimum, maximum);
+        } else {
+            let minimum = segment.start_ms.saturating_add(MIN_TRIM_MS);
+            let maximum = if index + 1 < self.keep_ranges.len() {
+                self.keep_ranges[index + 1].start_ms
+            } else {
+                payload.duration_ms
+            }
+            .max(minimum);
+            self.keep_ranges[index].end_ms = target_ms.clamp(minimum, maximum);
+        }
+    }
+
+    /// When the boundary at `(index, edge)` meets the neighbouring segment exactly (a
+    /// cut created by split), dragging it moves both sides together (moveJunction).
+    pub fn junction_at(&self, index: usize, edge: TrimEdge) -> Option<usize> {
+        match edge {
+            TrimEdge::Start
+                if index > 0
+                    && self.keep_ranges[index - 1].end_ms == self.keep_ranges[index].start_ms =>
+            {
+                Some(index)
+            }
+            TrimEdge::End
+                if index + 1 < self.keep_ranges.len()
+                    && self.keep_ranges[index].end_ms == self.keep_ranges[index + 1].start_ms =>
+            {
+                Some(index + 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// Drag the boundary between two adjacent segments (mirrors moveJunction).
+    pub fn move_junction(
+        &mut self,
+        _payload: &RecordEditorPayload,
+        right: usize,
+        target_ms: u64,
+    ) -> bool {
+        if right == 0 || right >= self.keep_ranges.len() {
+            return false;
+        }
+        if self.keep_ranges[right - 1].end_ms != self.keep_ranges[right].start_ms {
+            return false;
+        }
+        let minimum = self.keep_ranges[right - 1].start_ms + MIN_TRIM_MS;
+        let maximum = self.keep_ranges[right]
+            .end_ms
+            .saturating_sub(MIN_TRIM_MS)
+            .max(minimum);
+        let split_ms = target_ms.clamp(minimum, maximum);
+        self.keep_ranges[right - 1].end_ms = split_ms;
+        self.keep_ranges[right].start_ms = split_ms;
+        true
+    }
+
+    fn next_keep_id(&self) -> String {
+        for candidate in 1..=(self.keep_ranges.len() + 1) {
+            let id = format!("keep-{candidate}");
+            if !self.keep_ranges.iter().any(|range| range.id == id) {
+                return id;
+            }
+        }
+        format!("keep-{}", self.keep_ranges.len() + 1)
+    }
+
+    /// True when the playhead sits strictly inside a kept segment with at least
+    /// MIN_TRIM_MS on both sides and the edit is below the 20-segment export limit.
+    pub fn can_split_at_cursor(&self) -> bool {
+        self.keep_ranges.len() < MAX_KEEP_RANGES
+            && self.range_index_at(self.cursor_ms).is_some_and(|index| {
+                let range = &self.keep_ranges[index];
+                self.cursor_ms >= range.start_ms + MIN_TRIM_MS
+                    && range.end_ms >= self.cursor_ms + MIN_TRIM_MS
+            })
+    }
+
+    /// Split the segment under the playhead into two adjacent ranges (mirrors splitAt).
+    pub fn split_at_cursor(&mut self) -> bool {
+        if !self.can_split_at_cursor() {
+            return false;
+        }
+        let Some(index) = self.range_index_at(self.cursor_ms) else {
+            return false;
+        };
+        let at = self.cursor_ms;
+        let range = self.keep_ranges[index].clone();
+        let right = KeepRange::new(self.next_keep_id(), at, range.end_ms);
+        self.keep_ranges[index].end_ms = at;
+        self.keep_ranges.insert(index + 1, right);
+        self.active_range = index + 1;
+        self.stop_playback();
+        true
+    }
+
+    /// Remove the active segment when more than one remains. Returns true when removed.
+    pub fn delete_active_range(&mut self) -> bool {
+        if self.keep_ranges.len() <= 1 {
+            return false;
+        }
+        let index = self.active_range.min(self.keep_ranges.len() - 1);
+        self.keep_ranges.remove(index);
+        self.active_range = index.min(self.keep_ranges.len() - 1);
+        self.cursor_ms = self.trim_start_ms();
+        self.stop_playback();
+        true
     }
 
     /// Time of the still frame the stage should show for the current playhead. Clamped
@@ -478,43 +727,95 @@ impl RecordEditorState {
         self.play_clock_s = None;
     }
 
-    /// Toggle still-frame playback. Playback always runs inside the trim selection and
-    /// stops at its end; `now_s` is the egui input clock.
+    /// Toggle still-frame playback. Playback follows the kept segments in order,
+    /// skipping removed gaps, and stops at the end of the last segment.
     pub fn toggle_playback(&mut self, payload: &RecordEditorPayload, now_s: f64) {
         if self.playing {
             self.stop_playback();
             return;
         }
-        if payload.duration_ms == 0 || self.trim_end_ms <= self.trim_start_ms {
+        if payload.duration_ms == 0 || self.duration_ms() == 0 {
             return;
         }
-        if self.cursor_ms < self.trim_start_ms || self.cursor_ms >= self.trim_end_ms {
-            self.cursor_ms = self.trim_start_ms;
+        if self.range_index_at(self.cursor_ms).is_none() {
+            // Restart at the next kept start after the cursor, or at the first segment.
+            match self
+                .keep_ranges
+                .iter()
+                .position(|range| range.start_ms > self.cursor_ms)
+            {
+                Some(index) => {
+                    self.active_range = index;
+                    self.cursor_ms = self.keep_ranges[index].start_ms;
+                }
+                None => {
+                    self.active_range = 0;
+                    self.cursor_ms = self.keep_ranges[0].start_ms;
+                }
+            }
         }
         self.playing = true;
         self.play_clock_s = Some(now_s);
     }
 
-    /// Advance the playhead by one playback tick. Returns true when this tick reached
-    /// the trim end and stopped playback.
+    /// Advance the playhead by one playback tick across the kept segments. Returns
+    /// true when this tick reached the end of the last segment and stopped playback.
     pub fn advance_playback(&mut self, delta_ms: f64, payload: &RecordEditorPayload) -> bool {
         if !self.playing {
             return false;
         }
-        let next = self.cursor_ms as f64 + delta_ms.max(0.0);
-        if next >= self.trim_end_ms as f64 {
-            self.cursor_ms = self.trim_end_ms.min(payload.duration_ms);
+        let mut remaining = delta_ms.max(0.0);
+        let mut hops = 0usize;
+        loop {
+            hops += 1;
+            if hops > self.keep_ranges.len() + 1 {
+                self.stop_playback();
+                return true;
+            }
+            let Some(index) = self.range_index_at(self.cursor_ms) else {
+                // Sitting on a segment's end boundary: hop to the next kept start.
+                match self
+                    .keep_ranges
+                    .iter()
+                    .position(|range| range.start_ms >= self.cursor_ms)
+                {
+                    Some(next) => {
+                        self.active_range = next;
+                        self.cursor_ms = self.keep_ranges[next].start_ms;
+                        continue;
+                    }
+                    None => {
+                        self.stop_playback();
+                        return true;
+                    }
+                }
+            };
+            let end = self.keep_ranges[index].end_ms;
+            let next = self.cursor_ms as f64 + remaining;
+            if next < end as f64 {
+                self.cursor_ms = next.round() as u64;
+                return false;
+            }
+            remaining = (next - end as f64).max(0.0);
+            if let Some(next_index) = (index + 1..self.keep_ranges.len()).find(|&candidate| {
+                self.keep_ranges[candidate].end_ms > self.keep_ranges[candidate].start_ms
+            }) {
+                self.active_range = next_index;
+                self.cursor_ms = self.keep_ranges[next_index].start_ms;
+                if remaining <= 0.0 {
+                    return false;
+                }
+                continue;
+            }
+            self.cursor_ms = end.min(payload.duration_ms);
             self.stop_playback();
-            true
-        } else {
-            self.cursor_ms = next.round() as u64;
-            false
+            return true;
         }
     }
 
     pub fn reset_range(&mut self, payload: &RecordEditorPayload) {
-        self.trim_start_ms = 0;
-        self.trim_end_ms = payload.duration_ms;
+        self.keep_ranges = vec![KeepRange::new("keep-1", 0, payload.duration_ms)];
+        self.active_range = 0;
         self.cursor_ms = 0;
         self.stop_playback();
     }
@@ -524,9 +825,9 @@ impl RecordEditorState {
         self.dragging.is_some()
     }
 
-    /// True while the trim selection differs from the last persisted reply.
+    /// True while the kept ranges differ from the last persisted reply.
     pub fn has_unsaved_trim(&self) -> bool {
-        (self.trim_start_ms, self.trim_end_ms) != self.saved_trim
+        self.keep_ranges != self.saved_ranges
     }
 
     /// Mark the trim selection edited; the render loop debounces the autosave from here.
@@ -542,12 +843,12 @@ impl RecordEditorState {
     /// The host got `{ok:true, revision}` from `record.editor-save-draft`.
     pub fn apply_draft_saved(&mut self, revision: u64) {
         // Ignore a stale reply after a reload replaced the state (no save in flight).
-        let Some(range) = self.inflight_trim.take() else {
+        let Some(ranges) = self.inflight_ranges.take() else {
             return;
         };
         self.revision = revision.max(1);
         self.draft_error.clear();
-        self.saved_trim = range;
+        self.saved_ranges = ranges;
         self.draft_status = if self.draft_dirty_since_s.is_some() {
             DraftStatus::Dirty
         } else {
@@ -558,7 +859,7 @@ impl RecordEditorState {
     /// The host got `{ok:false, code}` for the draft write. A revision conflict is shown
     /// separately; any other failure keeps the code in the status line.
     pub fn apply_draft_failed(&mut self, code: &str) {
-        self.inflight_trim = None;
+        self.inflight_ranges = None;
         self.draft_dirty_since_s = None;
         self.draft_error = code.to_owned();
         if code == "revision-conflict" {
@@ -577,7 +878,7 @@ impl RecordEditorState {
         }
         if self.draft_status == DraftStatus::Saving {
             self.close_after_save = true;
-            if self.inflight_trim != Some((self.trim_start_ms, self.trim_end_ms)) {
+            if self.inflight_ranges.as_deref() != Some(self.keep_ranges.as_slice()) {
                 self.draft_dirty_since_s = Some(now_s - (DRAFT_SAVE_DEBOUNCE_MS as f64) / 1000.0);
             }
             return false;
@@ -794,8 +1095,8 @@ pub enum RecordEditorAction {
     /// native lease and opens `record/editor.html`).
     OpenWebView,
     Export {
-        start_ms: u64,
-        end_ms: u64,
+        /// Every kept segment in source order (half-open [startMs, endMs)).
+        segments: Vec<(u64, u64)>,
         format: ExportFormat,
         resolution: ExportResolution,
         quality: ExportQuality,
@@ -803,11 +1104,10 @@ pub enum RecordEditorAction {
         gif_fps: u32,
         gif_edge: u32,
     },
-    /// Autosave the current trim range through `record.editor-save-draft` (CAS).
+    /// Autosave every kept range through `record.editor-save-draft` (CAS).
     SaveDraft {
         expected_revision: u64,
-        start_ms: u64,
-        end_ms: u64,
+        ranges: Vec<KeepRange>,
     },
     /// Persist the renamed project through `record.editor-rename`.
     Rename {
@@ -1115,7 +1415,12 @@ pub fn render(
     }
 
     // Still-frame stage: the host refreshes this texture at the playhead cursor.
-    let stage_height = (body.available_height() - 285.0).max(120.0);
+    let multi_extra = if state.keep_ranges.len() > 1 {
+        56.0
+    } else {
+        0.0
+    };
+    let stage_height = (body.available_height() - 345.0 - multi_extra).max(120.0);
     let (stage_rect, _) = body.allocate_exact_size(
         Vec2::new(body.available_width(), stage_height),
         Sense::hover(),
@@ -1149,8 +1454,8 @@ pub fn render(
             egui::Align2::CENTER_CENTER,
             format!(
                 "{} · {}",
-                format_time(state.trim_start_ms),
-                format_time(state.trim_end_ms)
+                format_time(state.trim_start_ms()),
+                format_time(state.trim_end_ms())
             ),
             FontId::new(18.0, FontFamily::Monospace),
             palette.ink,
@@ -1218,21 +1523,44 @@ pub fn render(
         Stroke::new(1.0_f32, palette.line_2),
         StrokeKind::Inside,
     );
-    let start_x = track.left() + track.width() * (state.trim_start_ms as f32 / duration as f32);
-    let end_x = track.left() + track.width() * (state.trim_end_ms as f32 / duration as f32);
-    let selection = Rect::from_min_max(
-        egui::pos2(start_x, track.top()),
-        egui::pos2(end_x.max(start_x + 2.0), track.bottom()),
-    );
-    body.painter()
-        .rect_filled(selection, CornerRadius::same(2), palette.primary_soft);
-    for (x, color) in [(start_x, palette.primary), (end_x, palette.primary)] {
+    let x_at = |ms: u64| track.left() + track.width() * (ms.min(duration) as f32 / duration as f32);
+    // Every kept segment is a block on the track; the active one gets the primary fill and
+    // the two draggable handles. Other blocks are dimmed but clickable (they select).
+    let mut handle_hits: Vec<(f32, usize, TrimEdge)> = Vec::new();
+    for (index, range) in state.keep_ranges.iter().enumerate() {
+        let start_x = x_at(range.start_ms);
+        let end_x = x_at(range.end_ms).max(start_x + 2.0);
+        let block = Rect::from_min_max(
+            egui::pos2(start_x, track.top() + 1.0),
+            egui::pos2(end_x, track.bottom() - 1.0),
+        );
+        let fill = if index == state.active_range {
+            palette.primary_soft
+        } else {
+            palette.surface_2
+        };
+        body.painter()
+            .rect_filled(block, CornerRadius::same(2), fill);
+        if index != state.active_range {
+            body.painter().rect_stroke(
+                block,
+                CornerRadius::same(2),
+                Stroke::new(1.0_f32, palette.line_2),
+                StrokeKind::Inside,
+            );
+        }
+        handle_hits.push((start_x, index, TrimEdge::Start));
+        handle_hits.push((x_at(range.end_ms), index, TrimEdge::End));
+    }
+    let active_start_x = x_at(state.trim_start_ms());
+    let active_end_x = x_at(state.trim_end_ms());
+    for x in [active_start_x, active_end_x] {
         let handle = Rect::from_center_size(
             egui::pos2(x, track.center().y),
             Vec2::new(4.0, track_height),
         );
         body.painter()
-            .rect_filled(handle, CornerRadius::same(2), color);
+            .rect_filled(handle, CornerRadius::same(2), palette.primary);
     }
 
     if track_response.drag_started() {
@@ -1241,15 +1569,21 @@ pub fn render(
             .input(|input| input.pointer.press_origin())
             .or(track_response.interact_pointer_pos());
         if let Some(origin) = press {
-            let d_start = (origin.x - start_x).abs();
-            let d_end = (origin.x - end_x).abs();
-            state.dragging = if d_start <= 12.0 && d_start <= d_end {
-                Some(TrimEdge::Start)
-            } else if d_end <= 12.0 {
-                Some(TrimEdge::End)
-            } else {
-                None
-            };
+            let mut hit: Option<(f32, usize, TrimEdge)> = None;
+            for &(x, index, edge) in &handle_hits {
+                let distance = (origin.x - x).abs();
+                if distance <= 12.0 && hit.is_none_or(|(best, ..)| distance < best) {
+                    hit = Some((distance, index, edge));
+                }
+            }
+            let target = hit.map(|(_, index, edge)| {
+                state.active_range = index;
+                match state.junction_at(index, edge) {
+                    Some(right) => DragTarget::Junction { right },
+                    None => DragTarget::Handle { index, edge },
+                }
+            });
+            state.dragging = target;
             if state.dragging.is_some() {
                 state.stop_playback();
             }
@@ -1258,17 +1592,15 @@ pub fn render(
     }
     if track_response.dragged() {
         if let Some(pointer) = track_response.interact_pointer_pos() {
-            if let Some(edge) = state.dragging {
+            if let Some(target) = state.dragging {
                 state.drag_pointer_x = pointer.x;
                 let value = trim_from_x(pointer.x, track, duration);
-                match edge {
-                    TrimEdge::Start => {
-                        state.trim_start_ms =
-                            value.min(state.trim_end_ms.saturating_sub(MIN_TRIM_MS));
+                match target {
+                    DragTarget::Handle { index, edge } => {
+                        state.move_boundary(payload, index, edge, value)
                     }
-                    TrimEdge::End => {
-                        state.trim_end_ms =
-                            value.max((state.trim_start_ms + MIN_TRIM_MS).min(duration));
+                    DragTarget::Junction { right } => {
+                        state.move_junction(payload, right, value);
                     }
                 }
             } else {
@@ -1281,10 +1613,15 @@ pub fn render(
     }
     if track_response.clicked() {
         if let Some(pointer) = track_response.interact_pointer_pos() {
-            let on_handle =
-                (pointer.x - start_x).abs() <= 12.0 || (pointer.x - end_x).abs() <= 12.0;
+            let on_handle = handle_hits
+                .iter()
+                .any(|(x, ..)| (pointer.x - x).abs() <= 12.0);
             if !on_handle {
-                state.cursor_ms = trim_from_x(pointer.x, track, duration);
+                let value = trim_from_x(pointer.x, track, duration);
+                if let Some(index) = state.range_index_at(value) {
+                    state.active_range = index;
+                }
+                state.cursor_ms = value;
                 body.ctx().request_repaint();
             }
         }
@@ -1293,7 +1630,7 @@ pub fn render(
         if state.dragging.is_some() {
             // A finished trim drag previews the new trim start again (the cursor is the
             // preview source now), matching the pre-playhead thumbnail behaviour.
-            state.cursor_ms = state.trim_start_ms;
+            state.cursor_ms = state.trim_start_ms();
             body.ctx().request_repaint();
             // The drag changed the persisted trim: start the autosave debounce.
             state.mark_draft_dirty(now_s);
@@ -1313,13 +1650,73 @@ pub fn render(
 
     let selection_text = format!(
         "{} – {} · {}",
-        format_time(state.trim_start_ms),
-        format_time(state.trim_end_ms),
+        format_time(state.trim_start_ms()),
+        format_time(state.trim_end_ms()),
         format_time(state.duration_ms())
     );
     body.add(Label::new(
         RichText::new(selection_text).size(12.0).color(palette.ink),
     ));
+
+    // Multi-range segment chips and the cut controls (split at playhead / delete segment).
+    if state.keep_ranges.len() > 1 {
+        let kept_text = t(lang, "recording.editor.timeline.kept")
+            .replace("{kept}", &format_time(state.duration_ms()))
+            .replace("{duration}", &format_time(payload.duration_ms));
+        body.add(Label::new(
+            RichText::new(kept_text).size(12.0).color(palette.ink),
+        ));
+        body.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add(Label::new(
+                RichText::new(pick(lang, "片段", "Segments"))
+                    .size(11.0)
+                    .color(palette.muted),
+            ));
+            for index in 0..state.keep_ranges.len() {
+                let label = format!("{} {}", pick(lang, "段", "Segment"), index + 1);
+                let kind = if index == state.active_range {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Subtle
+                };
+                if widgets::button(ui, palette, &label, kind).clicked() {
+                    state.select_range(index);
+                    state.cursor_ms = state.trim_start_ms();
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+    }
+    body.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if widgets::button(
+            ui,
+            palette,
+            t(lang, "recording.editor.timeline.split"),
+            ButtonKind::Subtle,
+        )
+        .clicked()
+            && state.can_split_at_cursor()
+        {
+            state.split_at_cursor();
+            state.mark_draft_dirty(now_s);
+            ui.ctx().request_repaint();
+        }
+        if state.keep_ranges.len() > 1
+            && widgets::button(
+                ui,
+                palette,
+                t(lang, "recording.editor.timeline.delete-segment"),
+                ButtonKind::Subtle,
+            )
+            .clicked()
+            && state.delete_active_range()
+        {
+            state.mark_draft_dirty(now_s);
+            ui.ctx().request_repaint();
+        }
+    });
     if state.draft_status != DraftStatus::Idle {
         let (message, color) = match state.draft_status {
             DraftStatus::Dirty => (
@@ -1368,8 +1765,8 @@ pub fn render(
         Label::new(
             RichText::new(pick(
                 lang,
-                "多段剪切、缩放、演示样式、音频增益等高级编辑：请点「在网页编辑器中打开」。",
-                "Multi-range cuts, zoom, demo style or audio gain: use “Open in web editor”.",
+                "缩放、演示样式、音频增益等高级编辑：请点「在网页编辑器中打开」。",
+                "Zoom, demo style or audio gain: use “Open in web editor”.",
             ))
             .size(11.0)
             .color(palette.muted),
@@ -1732,12 +2129,15 @@ pub fn render(
                 ButtonKind::Primary,
             );
             if export.clicked()
-                && state.trim_end_ms > state.trim_start_ms
+                && state.duration_ms() > 0
                 && (state.format != ExportFormat::Gif || state.gif_export_allowed())
             {
                 action = RecordEditorAction::Export {
-                    start_ms: state.trim_start_ms,
-                    end_ms: state.trim_end_ms,
+                    segments: state
+                        .keep_ranges
+                        .iter()
+                        .map(|range| (range.start_ms, range.end_ms))
+                        .collect(),
                     format: state.format,
                     resolution: state.resolution,
                     quality: state.quality,
@@ -1762,13 +2162,12 @@ pub fn render(
                 let due = since + (DRAFT_SAVE_DEBOUNCE_MS as f64) / 1000.0;
                 if now_s >= due {
                     state.draft_dirty_since_s = None;
-                    state.inflight_trim = Some((state.trim_start_ms, state.trim_end_ms));
+                    state.inflight_ranges = Some(state.keep_ranges.clone());
                     state.draft_status = DraftStatus::Saving;
                     state.draft_error.clear();
                     action = RecordEditorAction::SaveDraft {
                         expected_revision: state.revision,
-                        start_ms: state.trim_start_ms,
-                        end_ms: state.trim_end_ms,
+                        ranges: state.keep_ranges.clone(),
                     };
                 } else {
                     ui.ctx()

@@ -593,7 +593,23 @@ function runSilenceDetect({
 // record editor is enabled - opening it must never hide stored edits.
 function nativeEditorEditCompatible(edit) {
   if (!edit || typeof edit !== 'object') return true
-  if (Array.isArray(edit.keepRanges) && edit.keepRanges.length > 1) return false
+  // Multi-range cuts are representable now that the native timeline renders every kept
+  // segment and both record.editor-save-draft and record.editor-export carry the full
+  // segment list. Stay on the WebView editor for an edit the native timeline cannot
+  // faithfully show: more than the exporter's 20 segments, or ranges that are malformed
+  // / unsorted / overlapping (the schema normaliser would silently drop or reorder them).
+  if (Array.isArray(edit.keepRanges)) {
+    if (edit.keepRanges.length > 20) return false
+    let previousEnd = -1
+    for (const range of edit.keepRanges) {
+      if (!range || typeof range !== 'object') return false
+      const start = Number(range.startMs)
+      const end = Number(range.endMs)
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return false
+      if (start < previousEnd) return false
+      previousEnd = end
+    }
+  }
   if (Array.isArray(edit.zoomSegments) && edit.zoomSegments.length > 0) return false
   if (Array.isArray(edit.audioGainSegments) && edit.audioGainSegments.length > 0) return false
   if (typeof edit.format === 'string' && edit.format !== 'mp4') return false
@@ -3383,10 +3399,20 @@ function createRecordDomain(deps) {
     )
     const editRevision = Math.max(1, Math.round(Number(project.edit?.revision) || 1))
     const request = { format }
-    const startMs = Number(payload.startMs)
-    const endMs = Number(payload.endMs)
-    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
-      request.range = { startMs: Math.round(startMs), endMs: Math.round(endMs) }
+    // The native timeline exports every kept segment. `segments` is the authoritative
+    // selection form in shared/recording-export-options.js; the legacy single `range`
+    // stays for payloads from older native builds.
+    if (Array.isArray(payload.segments) && payload.segments.length > 0) {
+      request.segments = payload.segments.slice(0, 64).map((segment) => ({
+        startMs: Math.round(Number(segment?.startMs)),
+        endMs: Math.round(Number(segment?.endMs))
+      }))
+    } else {
+      const startMs = Number(payload.startMs)
+      const endMs = Number(payload.endMs)
+      if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+        request.range = { startMs: Math.round(startMs), endMs: Math.round(endMs) }
+      }
     }
     if (format === 'gif') {
       // GIF options (the native editor's gif-edge / gif-fps choices). Without these the
@@ -3491,22 +3517,41 @@ function createRecordDomain(deps) {
     const project = await getProject(id)
     if (!project) return { ok: false, code: 'not-found' }
     const durationMs = Math.max(0, Math.round(Number(project.media?.durationMs) || 0))
-    const startMs = Math.round(Number(payload.startMs))
-    const endMs = Math.round(Number(payload.endMs))
-    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs <= startMs) {
-      return { ok: false, code: 'invalid-range' }
-    }
-    if (durationMs > 0 && endMs > durationMs) return { ok: false, code: 'invalid-range' }
     const currentEdit = project.edit && typeof project.edit === 'object' && !Array.isArray(project.edit) ? project.edit : {}
-    const firstRange = Array.isArray(currentEdit.keepRanges) && currentEdit.keepRanges[0] && typeof currentEdit.keepRanges[0] === 'object'
-      ? currentEdit.keepRanges[0]
-      : null
-    // Reuse the first range's id so a re-save keeps the same selection identity; the schema
-    // assigns `keep-1` to an untouched project.
-    const range = { id: text(firstRange?.id).slice(0, 64) || 'keep-1', startMs, endMs }
-    // Spread the current edit first: the native editor only owns the trim range, so fields it
+    const previousRanges = Array.isArray(currentEdit.keepRanges) ? currentEdit.keepRanges : []
+    const validRange = (startMs, endMs) => Number.isFinite(startMs) && Number.isFinite(endMs)
+      && startMs >= 0 && endMs > startMs && (durationMs === 0 || endMs <= durationMs)
+      && endMs - startMs >= 100
+    let ranges
+    if (Array.isArray(payload.ranges)) {
+      // Multi-range draft: EVERY kept segment from the native timeline, each with its id.
+      // Validate up front (rather than letting normalizeKeepRanges drop entries) so a
+      // malformed native payload never silently persists a different selection.
+      if (payload.ranges.length === 0 || payload.ranges.length > 20) return { ok: false, code: 'invalid-range' }
+      ranges = []
+      for (let index = 0; index < payload.ranges.length; index += 1) {
+        const entry = payload.ranges[index] && typeof payload.ranges[index] === 'object' ? payload.ranges[index] : {}
+        const startMs = Math.round(Number(entry.startMs))
+        const endMs = Math.round(Number(entry.endMs))
+        if (!validRange(startMs, endMs)) return { ok: false, code: 'invalid-range' }
+        ranges.push({ id: text(entry.id).slice(0, 64) || `keep-${index + 1}`, startMs, endMs })
+      }
+      ranges.sort((left, right) => left.startMs - right.startMs || left.endMs - right.endMs)
+      for (let index = 1; index < ranges.length; index += 1) {
+        if (ranges[index].startMs < ranges[index - 1].endMs) return { ok: false, code: 'invalid-range' }
+      }
+    } else {
+      const startMs = Math.round(Number(payload.startMs))
+      const endMs = Math.round(Number(payload.endMs))
+      if (!validRange(startMs, endMs)) return { ok: false, code: 'invalid-range' }
+      const firstRange = previousRanges[0] && typeof previousRanges[0] === 'object' ? previousRanges[0] : null
+      // Reuse the first range's id so a re-save keeps the same selection identity; the schema
+      // assigns `keep-1` to an untouched project.
+      ranges = [{ id: text(firstRange?.id).slice(0, 64) || 'keep-1', startMs, endMs }]
+    }
+    // Spread the current edit first: the native editor only owns the trim ranges, so fields it
     // has no UI for (style, zoomSegments, format, gif) must survive the draft write unchanged.
-    const edit = sanitizeDraftEdit({ ...currentEdit, keepRanges: [range] })
+    const edit = sanitizeDraftEdit({ ...currentEdit, keepRanges: ranges })
     const result = await service.updateDraft(id, {
       expectedRevision: Number(payload.expectedRevision),
       edit

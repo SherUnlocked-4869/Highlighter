@@ -184,21 +184,28 @@ test('record.editor-save-draft rejects invalid ranges, missing ids and unknown p
   assert.equal(harness.calls.updateDraft.length, 0)
 })
 
-test('nativeEditorEditCompatible accepts one keep range and still rejects multi-range or advanced edits', () => {
+test('nativeEditorEditCompatible accepts single and multi keep ranges but rejects advanced or malformed edits', () => {
   const base = {
     revision: 1, keepRanges: [], format: 'mp4', gif: { edge: 1280, fps: 15 },
     style: { enabled: false, background: '#0f1115', padding: 0.08, radius: 12, shadow: true, ripples: false },
     zoomSegments: [], audioGainSegments: []
   }
   const range = { id: 'keep-1', startMs: 1000, endMs: 4000 }
+  const second = { id: 'keep-2', startMs: 5000, endMs: 6000 }
   assert.equal(nativeEditorEditCompatible(base), true)
   assert.equal(nativeEditorEditCompatible({ ...base, revision: 2, keepRanges: [range] }), true)
   assert.equal(
-    nativeEditorEditCompatible({ ...base, keepRanges: [range, { id: 'keep-2', startMs: 5000, endMs: 6000 }] }),
-    false
+    nativeEditorEditCompatible({ ...base, revision: 2, keepRanges: [range, second] }),
+    true,
+    'multi-range cuts are representable by the native timeline now'
   )
   assert.equal(nativeEditorEditCompatible({ ...base, keepRanges: [range], zoomSegments: [{ startMs: 0, endMs: 600, scale: 2 }] }), false)
   assert.equal(nativeEditorEditCompatible({ ...base, keepRanges: [range], format: 'gif' }), false)
+  // Unsorted, overlapping, malformed or over-limit ranges stay on the WebView editor.
+  assert.equal(nativeEditorEditCompatible({ ...base, keepRanges: [second, range] }), false)
+  assert.equal(nativeEditorEditCompatible({ ...base, keepRanges: [{ id: 'a', startMs: 1000, endMs: 6000 }, { id: 'b', startMs: 5000, endMs: 7000 }] }), false)
+  assert.equal(nativeEditorEditCompatible({ ...base, keepRanges: [{ id: 'a', startMs: 4000, endMs: 1000 }] }), false)
+  assert.equal(nativeEditorEditCompatible({ ...base, keepRanges: Array.from({ length: 21 }, (_, i) => ({ id: `keep-${i + 1}`, startMs: i * 200, endMs: i * 200 + 100 })) }), false)
 })
 
 test('a real manifest round-trips the native trim draft through updateDraft CAS', async (t) => {
