@@ -41,7 +41,8 @@ use crate::aux_record_control::{
     self, RecordControlAction, RecordControlCtx, RecordControlPayload, RecordControlState,
 };
 use crate::aux_record_editor::{
-    self, ExportStatus, RecordEditorAction, RecordEditorCtx, RecordEditorPayload, RecordEditorState,
+    self, ExportStatus, RecordEditorAction, RecordEditorCtx, RecordEditorPayload,
+    RecordEditorState, SalvageStatus,
 };
 use crate::bridge::{Bridge, Reply};
 use crate::cli::Options;
@@ -407,6 +408,10 @@ struct AuxApp {
     record_editor_rename_pending: Option<u64>,
     record_editor_reveal_pending: Option<u64>,
     record_editor_cancel_pending: Option<u64>,
+    record_editor_salvage_pending: Option<u64>,
+    record_editor_salvage_cancel_pending: Option<u64>,
+    record_editor_rerecord_pending: Option<u64>,
+    record_editor_back_pending: Option<u64>,
     capture_toolbar_state: CaptureToolbarState,
     capture_toolbar_poll_pending: Option<u64>,
     capture_toolbar_pending: Option<(CaptureToolbarPending, Instant)>,
@@ -651,6 +656,10 @@ impl AuxApp {
             record_editor_rename_pending: None,
             record_editor_reveal_pending: None,
             record_editor_cancel_pending: None,
+            record_editor_salvage_pending: None,
+            record_editor_salvage_cancel_pending: None,
+            record_editor_rerecord_pending: None,
+            record_editor_back_pending: None,
             capture_toolbar_state,
             capture_toolbar_poll_pending: None,
             capture_toolbar_pending: None,
@@ -1374,6 +1383,137 @@ impl eframe::App for AuxApp {
                         self.record_editor_export_task_id.clear();
                         self.record_editor_export_request_id.clear();
                         self.record_editor_export_status_pending = None;
+                    }
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+            }
+            if let Some(id) = self.record_editor_salvage_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.record_editor_salvage_pending = None;
+                    // A cancel answer may already have won the race: a late salvage receipt
+                    // must not swap the preview or rewrite the cancelled status (the WebView
+                    // invalidates its receipt the same way).
+                    let cancelled =
+                        self.record_editor_state.salvage_status == SalvageStatus::Cancelled;
+                    match reply {
+                        Reply::Ok(value) => {
+                            if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+                                if !cancelled {
+                                    if let Ok(next) =
+                                        RecordEditorPayload::from_json_text(&value.to_string())
+                                    {
+                                        let salvaged = value
+                                            .get("salvaged")
+                                            .and_then(serde_json::Value::as_bool)
+                                            .unwrap_or(true);
+                                        let duration = value
+                                            .get("durationMs")
+                                            .and_then(serde_json::Value::as_u64)
+                                            .unwrap_or(0);
+                                        self.record_editor_state = RecordEditorState::new(&next);
+                                        self.record_editor_state
+                                            .apply_salvage_success(salvaged, duration);
+                                        self.record_editor_payload = next;
+                                        self.record_editor_preview = None;
+                                        self.record_editor_thumbnail_pending = None;
+                                        self.record_editor_thumbnail_time_ms = None;
+                                        self.record_editor_thumbnail_last_at_s = None;
+                                    }
+                                }
+                            } else if !cancelled {
+                                let reason = value
+                                    .get("reason")
+                                    .and_then(|reason| reason.get("code"))
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or_default();
+                                let code = value
+                                    .get("code")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("salvage-failed");
+                                let effective = if reason.is_empty() { code } else { reason };
+                                self.record_editor_state.apply_salvage_failure(effective);
+                            }
+                        }
+                        Reply::Err(_) => {
+                            if !cancelled {
+                                self.record_editor_state
+                                    .apply_salvage_failure("salvage-failed");
+                            }
+                        }
+                    }
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+            }
+            if let Some(id) = self.record_editor_salvage_cancel_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.record_editor_salvage_cancel_pending = None;
+                    let ok = matches!(
+                        &reply,
+                        Reply::Ok(value)
+                            if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
+                    );
+                    // Only a still-cancelling editor adopts the cancel answer: a salvage
+                    // reply handled first already reset the state to a terminal status.
+                    if self.record_editor_state.salvage_status == SalvageStatus::Cancelling {
+                        self.record_editor_state.apply_salvage_cancel(ok);
+                    }
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+            }
+            if let Some(id) = self.record_editor_rerecord_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.record_editor_rerecord_pending = None;
+                    let failure = match reply {
+                        Reply::Err(message) => Some(message),
+                        Reply::Ok(value) => {
+                            if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+                                Some(
+                                    value
+                                        .get("code")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("rerecord-failed")
+                                        .to_owned(),
+                                )
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    if let Some(message) = failure {
+                        self.record_editor_state.action_error = message;
+                    }
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+            }
+            if let Some(id) = self.record_editor_back_pending {
+                if let Some(reply) = self.bridge.take(id) {
+                    self.record_editor_back_pending = None;
+                    let failure = match reply {
+                        Reply::Err(message) => Some(message),
+                        Reply::Ok(value) => {
+                            if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+                                Some(
+                                    value
+                                        .get("code")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("back-failed")
+                                        .to_owned(),
+                                )
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    if let Some(message) = failure {
+                        self.record_editor_state.action_error = message;
                     }
                     ctx.request_repaint();
                 } else {
@@ -2331,6 +2471,9 @@ impl eframe::App for AuxApp {
                                 format,
                                 resolution,
                                 quality,
+                                video_fps,
+                                gif_fps,
+                                gif_edge,
                             } => {
                                 let id = self.bridge.call(
                                     "record.editor-export",
@@ -2340,7 +2483,10 @@ impl eframe::App for AuxApp {
                                         "endMs": end_ms,
                                         "format": format.as_str(),
                                         "resolution": resolution.as_str(),
-                                        "quality": quality.as_str()
+                                        "quality": quality.as_str(),
+                                        "videoFps": video_fps.as_str(),
+                                        "gifFps": gif_fps,
+                                        "gifEdge": gif_edge
                                     }),
                                 );
                                 self.record_editor_export_pending = Some(id);
@@ -2409,6 +2555,42 @@ impl eframe::App for AuxApp {
                                     }),
                                 );
                                 self.record_editor_cancel_pending = Some(id);
+                            }
+                            RecordEditorAction::Salvage => {
+                                let id = self.bridge.call(
+                                    "record.editor-salvage",
+                                    serde_json::json!({
+                                        "projectId": payload.project_id.as_str()
+                                    }),
+                                );
+                                self.record_editor_salvage_pending = Some(id);
+                            }
+                            RecordEditorAction::CancelSalvage => {
+                                let id = self.bridge.call(
+                                    "record.editor-cancel-salvage",
+                                    serde_json::json!({
+                                        "projectId": payload.project_id.as_str()
+                                    }),
+                                );
+                                self.record_editor_salvage_cancel_pending = Some(id);
+                            }
+                            RecordEditorAction::Rerecord => {
+                                let id = self.bridge.call(
+                                    "record.editor-rerecord",
+                                    serde_json::json!({
+                                        "projectId": payload.project_id.as_str()
+                                    }),
+                                );
+                                self.record_editor_rerecord_pending = Some(id);
+                            }
+                            RecordEditorAction::Back => {
+                                let id = self.bridge.call(
+                                    "record.editor-back",
+                                    serde_json::json!({
+                                        "projectId": payload.project_id.as_str()
+                                    }),
+                                );
+                                self.record_editor_back_pending = Some(id);
                             }
                         }
                     });

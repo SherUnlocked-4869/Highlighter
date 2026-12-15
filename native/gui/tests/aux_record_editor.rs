@@ -7,8 +7,10 @@ use egui::Color32;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_record_editor::{
-    frame_step_ms, render, DraftStatus, ExportFormat, ExportQuality, ExportResolution,
+    available_export_fps, frame_step_ms, gif_frames, recovery_message_key, render,
+    salvage_status_text, DraftStatus, ExportFormat, ExportFps, ExportQuality, ExportResolution,
     ExportStatus, RecordEditorAction, RecordEditorCtx, RecordEditorPayload, RecordEditorState,
+    SalvageStatus,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::theme::{Mode, Theme};
@@ -81,6 +83,7 @@ fn payload() -> RecordEditorPayload {
         audio_codec: "aac".to_owned(),
         edit_revision: 1,
         keep_range: None,
+        recovery_error_code: String::new(),
     }
 }
 
@@ -173,6 +176,9 @@ fn export_uses_the_current_trim_selection_and_close_emits_close() {
             format: ExportFormat::Mp4,
             resolution: ExportResolution::Source,
             quality: ExportQuality::Standard,
+            video_fps: ExportFps::Source,
+            gif_fps: 15,
+            gif_edge: 1280,
         }));
 
     let p = payload();
@@ -202,7 +208,7 @@ fn full_range_resets_the_selection_and_defaults_cover_the_duration() {
 fn payload_parsing_reads_the_editor_init_payload_shape() {
     let parsed = RecordEditorPayload::parse(&serde_json::json!({
         "project": { "id": "p1", "name": "Take 1" },
-        "recovery": { "state": "recoverable" },
+        "recovery": { "state": "recoverable", "errorCode": "interrupted" },
         "metadata": {
             "durationMs": 42000,
             "video": { "width": 1280, "height": 720, "frameRate": 60 },
@@ -212,6 +218,7 @@ fn payload_parsing_reads_the_editor_init_payload_shape() {
     assert_eq!(parsed.project_id, "p1");
     assert_eq!(parsed.name, "Take 1");
     assert_eq!(parsed.recovery, "recoverable");
+    assert_eq!(parsed.recovery_error_code, "interrupted");
     assert_eq!(parsed.duration_ms, 42_000);
     assert_eq!(
         (parsed.width, parsed.height, parsed.frame_rate),
@@ -232,15 +239,29 @@ fn export_settings_choices_update_state_and_travel_in_the_export_action() {
     let state = RecordEditorState::new(&p);
     let mut harness = build_harness(p, state, Mode::Light, Language::ZhCn);
     harness.run();
-    harness.get_by_label("GIF 动图").click();
-    harness.run();
-    assert_eq!(harness.state().state.format, ExportFormat::Gif);
     harness.get_by_label("720p（长边上限 1280）").click();
     harness.run();
     assert_eq!(harness.state().state.resolution, ExportResolution::P720);
     harness.get_by_label("高清").click();
     harness.run();
     assert_eq!(harness.state().state.quality, ExportQuality::High);
+    harness.get_by_label("30 FPS").click();
+    harness.run();
+    assert_eq!(harness.state().state.video_fps, ExportFps::Fps30);
+    harness.get_by_label("GIF 动图").click();
+    harness.run();
+    assert_eq!(harness.state().state.format, ExportFormat::Gif);
+    assert_eq!(
+        harness.query_all_by_label("720p（长边上限 1280）").count(),
+        0,
+        "video-only controls are hidden in GIF mode"
+    );
+    harness.get_by_label("640").click();
+    harness.run();
+    harness.get_by_label("20 FPS").click();
+    harness.run();
+    assert_eq!(harness.state().state.gif_edge, 640);
+    assert_eq!(harness.state().state.gif_fps, 20);
     harness.get_by_label("导出").click();
     harness.run();
     assert!(harness
@@ -252,6 +273,9 @@ fn export_settings_choices_update_state_and_travel_in_the_export_action() {
             format: ExportFormat::Gif,
             resolution: ExportResolution::P720,
             quality: ExportQuality::High,
+            video_fps: ExportFps::Fps30,
+            gif_fps: 20,
+            gif_edge: 640,
         }));
     assert_eq!(ExportFormat::all().len(), 3);
     assert_eq!(ExportResolution::P480.as_str(), "480p");
@@ -1059,10 +1083,315 @@ fn host_routes_the_new_record_editor_bridge_actions() {
         "record.editor-rename",
         "record.editor-reveal",
         "record.editor-cancel-export",
+        "record.editor-salvage",
+        "record.editor-cancel-salvage",
+        "record.editor-rerecord",
+        "record.editor-back",
         "record_editor_rename_pending",
         "record_editor_reveal_pending",
         "record_editor_cancel_pending",
+        "record_editor_salvage_pending",
+        "record_editor_salvage_cancel_pending",
+        "record_editor_rerecord_pending",
+        "record_editor_back_pending",
+        "\"videoFps\": video_fps.as_str()",
+        "\"gifFps\": gif_fps",
+        "\"gifEdge\": gif_edge",
     ] {
         assert!(source.contains(needle), "auxiliary.rs is missing {needle}");
     }
+}
+
+#[test]
+fn gif_and_fps_choices_are_gated_by_format_and_source_rate() {
+    assert_eq!(available_export_fps(0), vec![ExportFps::Source]);
+    assert_eq!(available_export_fps(24), vec![ExportFps::Source]);
+    assert_eq!(
+        available_export_fps(30),
+        vec![ExportFps::Source, ExportFps::Fps30]
+    );
+    assert_eq!(
+        available_export_fps(60),
+        vec![ExportFps::Source, ExportFps::Fps30, ExportFps::Fps60]
+    );
+    assert_eq!(ExportFps::Source.as_str(), "source");
+    assert_eq!(ExportFps::Fps30.as_str(), "30");
+    assert_eq!(ExportFps::Fps60.as_str(), "60");
+    assert_eq!(gif_frames(15_000, 15), 225);
+    assert_eq!(gif_frames(15_000, 20), 300);
+    assert_eq!(gif_frames(0, 15), 0);
+
+    let mut p = payload();
+    p.frame_rate = 60;
+    let state = RecordEditorState::new(&p);
+    let harness = build_harness(p.clone(), state, Mode::Light, Language::EnUs);
+    assert_eq!(harness.query_all_by_label("30 FPS").count(), 1);
+    assert_eq!(harness.query_all_by_label("60 FPS").count(), 1);
+    assert_eq!(
+        harness.query_all_by_label("GIF long edge").count(),
+        0,
+        "GIF-only controls stay hidden for the default MP4 format"
+    );
+
+    // A 30 fps source must not be offered 60 fps (the exporter rejects fps above source).
+    let p30 = payload();
+    let harness30 = build_harness(
+        p30.clone(),
+        RecordEditorState::new(&p30),
+        Mode::Light,
+        Language::EnUs,
+    );
+    assert_eq!(harness30.query_all_by_label("30 FPS").count(), 1);
+    assert_eq!(harness30.query_all_by_label("60 FPS").count(), 0);
+}
+
+#[test]
+fn gif_controls_and_budget_guard_the_gif_export() {
+    let p = payload();
+    let mut state = RecordEditorState::new(&p);
+    state.format = ExportFormat::Gif;
+    state.gif_fps = 20;
+    state.gif_edge = 640;
+    let mut harness = build_harness(p.clone(), state, Mode::Light, Language::ZhCn);
+    assert!(harness.get_all_by_label("GIF 长边").count() >= 1);
+    assert_eq!(harness.query_all_by_label("导出帧率").count(), 0);
+    assert_eq!(harness.query_all_by_label("约 300 帧").count(), 1);
+    harness.get_by_label("480").click();
+    harness.run();
+    assert_eq!(harness.state().state.gif_edge, 480);
+    harness.get_by_label("10 FPS").click();
+    harness.run();
+    assert_eq!(harness.state().state.gif_fps, 10);
+    assert_eq!(harness.query_all_by_label("约 150 帧").count(), 1);
+
+    // Out-of-budget selection: the shared error copy shows and export refuses to submit.
+    let mut long = payload();
+    long.duration_ms = 120_000;
+    let mut over = RecordEditorState::new(&long);
+    over.format = ExportFormat::Gif;
+    over.trim_end_ms = 60_001;
+    let mut harness = build_harness(long.clone(), over, Mode::Light, Language::ZhCn);
+    assert!(
+        harness
+            .get_all_by_label("GIF 时长不能超过 60 秒，请缩短选区")
+            .count()
+            >= 1
+    );
+    harness.get_by_label("导出").click();
+    harness.run();
+    assert!(
+        harness.state().actions.is_empty(),
+        "an over-budget GIF must not submit an export"
+    );
+    assert!(!harness.state().state.gif_export_allowed());
+
+    // 60 s at 20 fps is exactly the 1200-frame budget.
+    let mut max = RecordEditorState::new(&long);
+    max.format = ExportFormat::Gif;
+    max.gif_fps = 20;
+    max.trim_end_ms = 60_000;
+    assert!(max.gif_export_allowed());
+    assert_eq!(gif_frames(60_000, 20), 1200);
+}
+
+#[test]
+fn renders_the_recovery_banner_in_light_and_dark() {
+    for (mode, suffix) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+        let mut p = payload();
+        p.recovery = "recoverable".to_owned();
+        p.recovery_error_code = "interrupted".to_owned();
+        let state = RecordEditorState::new(&p);
+        let mut harness = build_harness(p, state, mode, Language::ZhCn);
+        harness.run();
+        assert!(harness.get_all_by_label("这段录屏需要恢复").count() >= 1);
+        assert!(
+            harness
+                .get_all_by_label("录制曾意外中断，文件可能不完整。")
+                .count()
+                >= 1
+        );
+        let image = harness
+            .render()
+            .expect("wgpu renderer should produce an image");
+        save_screenshot(&image, &format!("record-editor-recovery-{suffix}"));
+    }
+}
+
+#[test]
+fn recovery_banner_offers_retry_salvage_and_cancel_flows() {
+    let mut p = payload();
+    p.recovery = "recoverable".to_owned();
+    p.recovery_error_code = "interrupted".to_owned();
+    let state = RecordEditorState::new(&p);
+    let mut harness = build_harness(p.clone(), state, Mode::Light, Language::EnUs);
+    assert!(
+        harness
+            .get_all_by_label("This recording needs recovery")
+            .count()
+            >= 1
+    );
+    assert!(
+        harness
+            .get_all_by_label("Recording stopped unexpectedly; the file may be incomplete.")
+            .count()
+            >= 1
+    );
+    assert_eq!(
+        harness
+            .query_all_by_label("Salvage the playable part")
+            .count(),
+        1
+    );
+    assert_eq!(harness.query_all_by_label("Retry reading").count(), 1);
+
+    harness.get_by_label("Retry reading").click();
+    harness.run();
+    assert!(harness
+        .state()
+        .actions
+        .contains(&RecordEditorAction::Reload));
+
+    // Starting salvage shows the running copy and replaces the button with cancel.
+    let mut harness = build_harness(
+        p.clone(),
+        RecordEditorState::new(&p),
+        Mode::Light,
+        Language::EnUs,
+    );
+    harness.get_by_label("Salvage the playable part").click();
+    harness.step();
+    harness.step();
+    assert!(harness
+        .state()
+        .actions
+        .contains(&RecordEditorAction::Salvage));
+    assert_eq!(harness.state().state.salvage_status, SalvageStatus::Running);
+    assert!(
+        harness
+            .get_all_by_label("Salvaging the playable part…")
+            .count()
+            >= 1
+    );
+    assert_eq!(
+        harness
+            .query_all_by_label("Salvage the playable part")
+            .count(),
+        0
+    );
+    harness.get_by_label("Cancel salvage").click();
+    harness.step();
+    harness.step();
+    assert!(harness
+        .state()
+        .actions
+        .contains(&RecordEditorAction::CancelSalvage));
+    assert_eq!(
+        harness.state().state.salvage_status,
+        SalvageStatus::Cancelling
+    );
+
+    let mut state = RecordEditorState::new(&p);
+    state.apply_salvage_cancel(true);
+    assert_eq!(state.salvage_status, SalvageStatus::Cancelled);
+    let text = salvage_status_text(Language::EnUs, state.salvage_status, 0).unwrap();
+    assert!(text.contains("Salvage cancelled"));
+
+    state.apply_salvage_success(true, 12_500);
+    assert_eq!(state.salvage_status, SalvageStatus::Done);
+    assert_eq!(state.salvage_seconds, 13);
+    let text =
+        salvage_status_text(Language::EnUs, state.salvage_status, state.salvage_seconds).unwrap();
+    assert!(text.contains("13"), "{text}");
+    assert!(!text.contains("{seconds}"), "{text}");
+
+    for (code, expected) in [
+        ("cancelled", SalvageStatus::Cancelled),
+        ("salvage-cancelled", SalvageStatus::Cancelled),
+        ("disk-full", SalvageStatus::DiskFull),
+        ("source-empty", SalvageStatus::NoPlayable),
+        ("duration-unavailable", SalvageStatus::NoPlayable),
+        ("salvage-unavailable", SalvageStatus::Unavailable),
+        ("project-service-unavailable", SalvageStatus::Unavailable),
+        ("something-else", SalvageStatus::Failed),
+    ] {
+        let mut state = RecordEditorState::new(&p);
+        state.apply_salvage_failure(code);
+        assert_eq!(state.salvage_status, expected, "{code}");
+    }
+
+    // A ready project has no banner.
+    let ready = build_harness(
+        payload(),
+        RecordEditorState::new(&payload()),
+        Mode::Light,
+        Language::EnUs,
+    );
+    assert_eq!(
+        ready
+            .query_all_by_label("This recording needs recovery")
+            .count(),
+        0
+    );
+
+    // The recovery copy follows errorCode, then duration, then the generic failure.
+    let mut code = payload();
+    code.recovery = "recoverable".to_owned();
+    code.recovery_error_code = "probe-failed".to_owned();
+    assert_eq!(
+        recovery_message_key(&code),
+        "recording.editor.recovery.probe-failed"
+    );
+    code.recovery_error_code = "duration-unavailable".to_owned();
+    assert_eq!(
+        recovery_message_key(&code),
+        "recording.editor.recovery.duration-unavailable"
+    );
+    code.recovery_error_code.clear();
+    code.duration_ms = 0;
+    assert_eq!(
+        recovery_message_key(&code),
+        "recording.editor.recovery.duration-unavailable"
+    );
+    code.duration_ms = 5_000;
+    assert_eq!(
+        recovery_message_key(&code),
+        "recording.editor.recovery.failed"
+    );
+}
+
+#[test]
+fn rerecord_and_back_buttons_emit_actions_and_show_action_errors() {
+    let p = payload();
+    let mut harness = build_harness(
+        p.clone(),
+        RecordEditorState::new(&p),
+        Mode::Light,
+        Language::ZhCn,
+    );
+    harness.get_by_label("重新录制").click();
+    harness.run();
+    assert!(harness
+        .state()
+        .actions
+        .contains(&RecordEditorAction::Rerecord));
+
+    let mut harness = build_harness(
+        p.clone(),
+        RecordEditorState::new(&p),
+        Mode::Light,
+        Language::ZhCn,
+    );
+    harness.get_by_label("返回录屏记录").click();
+    harness.run();
+    assert!(harness.state().actions.contains(&RecordEditorAction::Back));
+
+    let mut state = RecordEditorState::new(&p);
+    state.action_error = "create-failed".to_owned();
+    let harness = build_harness(p.clone(), state, Mode::Light, Language::EnUs);
+    assert!(
+        harness
+            .get_all_by_label("Action failed: create-failed")
+            .count()
+            >= 1
+    );
 }

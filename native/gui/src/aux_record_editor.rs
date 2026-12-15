@@ -28,6 +28,18 @@ pub const DRAFT_SAVE_DEBOUNCE_MS: u64 = 400;
 /// Frame rate used for frame stepping when the payload has no measured value.
 pub const DEFAULT_FRAME_RATE: u32 = 30;
 
+/// GIF long-edge choices offered by the WebView export panel.
+pub const GIF_EDGE_CHOICES: [u32; 4] = [1280, 960, 640, 480];
+/// GIF frame-rate choices offered by the WebView export panel.
+pub const GIF_FPS_CHOICES: [u32; 3] = [10, 15, 20];
+/// Default GIF frame rate (the WebView's selected default).
+pub const DEFAULT_GIF_FPS: u32 = 15;
+/// Default GIF long edge.
+pub const DEFAULT_GIF_EDGE: u32 = 1280;
+/// The GIF budget from shared/recording-export-options.js (60 s / 1200 frames).
+pub const GIF_MAX_DURATION_MS: u64 = 60_000;
+pub const GIF_MAX_FRAMES: u64 = 1200;
+
 /// One frame at the payload frame rate in milliseconds (30 fps fallback).
 pub fn frame_step_ms(payload: &RecordEditorPayload) -> u64 {
     let fps = if payload.frame_rate > 0 {
@@ -55,6 +67,8 @@ pub struct RecordEditorPayload {
     pub edit_revision: u64,
     /// First `project.edit.keepRanges` range as (startMs, endMs); None means the whole source.
     pub keep_range: Option<(u64, u64)>,
+    /// `recovery.errorCode` from the editor init payload; selects the recovery copy.
+    pub recovery_error_code: String,
 }
 
 impl RecordEditorPayload {
@@ -94,6 +108,10 @@ impl RecordEditorPayload {
             audio_codec: string(audio.and_then(|value| value.get("codec"))),
             edit_revision: number(edit.and_then(|value| value.get("revision"))),
             keep_range,
+            recovery_error_code: string(
+                json.get("recovery")
+                    .and_then(|value| value.get("errorCode")),
+            ),
         }
     }
 
@@ -190,6 +208,58 @@ impl ExportResolution {
     }
 }
 
+/// Video export frame-rate choice (the WebView `export-fps` select).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportFps {
+    #[default]
+    Source,
+    Fps30,
+    Fps60,
+}
+
+impl ExportFps {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Fps30 => "30",
+            Self::Fps60 => "60",
+        }
+    }
+    /// The WebView's `fpsLabels`: source comes from the locale table, 30/60 are literal.
+    pub fn label(self, lang: Language) -> String {
+        match self {
+            Self::Source => t(lang, "recording.editor.fps.source").to_owned(),
+            Self::Fps30 => "30 FPS".to_owned(),
+            Self::Fps60 => "60 FPS".to_owned(),
+        }
+    }
+}
+
+/// The frame-rate options the WebView offers for a source rate: source always, then
+/// 30/60 only when the source can actually supply that rate (unknown source: source only).
+pub fn available_export_fps(source_frame_rate: u32) -> Vec<ExportFps> {
+    if source_frame_rate == 0 {
+        return vec![ExportFps::Source];
+    }
+    let mut options = vec![ExportFps::Source];
+    if source_frame_rate >= 30 {
+        options.push(ExportFps::Fps30);
+    }
+    if source_frame_rate >= 60 {
+        options.push(ExportFps::Fps60);
+    }
+    options
+}
+
+/// Estimated frame count for a GIF export at `fps` (ceil, at least 1).
+pub fn gif_frames(duration_ms: u64, fps: u32) -> u64 {
+    if duration_ms == 0 {
+        return 0;
+    }
+    let rate = u64::from(fps.max(1));
+    duration_ms.saturating_mul(rate).div_ceil(1000).max(1)
+}
+
 /// Export quality choices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExportQuality {
@@ -262,6 +332,23 @@ pub enum DraftStatus {
     Failed,
 }
 
+/// Outcome of the recovery banner's salvage action (`record.editor-salvage`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SalvageStatus {
+    #[default]
+    Idle,
+    Running,
+    Cancelling,
+    Done,
+    Reused,
+    Cancelled,
+    DiskFull,
+    NoPlayable,
+    Unavailable,
+    Failed,
+    CancelFailed,
+}
+
 /// Per-window editor state: the trim selection the user is editing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordEditorState {
@@ -270,6 +357,16 @@ pub struct RecordEditorState {
     pub format: ExportFormat,
     pub resolution: ExportResolution,
     pub quality: ExportQuality,
+    /// Video export frame-rate cap (MP4/WebM); GIF uses `gif_fps`.
+    pub video_fps: ExportFps,
+    /// GIF long edge cap chosen in the export options.
+    pub gif_edge: u32,
+    /// GIF frame rate chosen in the export options.
+    pub gif_fps: u32,
+    /// Recovery banner salvage status (recoverable projects only).
+    pub salvage_status: SalvageStatus,
+    /// Seconds recovered by the last successful salvage (for the done copy).
+    pub salvage_seconds: u64,
     pub export_status: ExportStatus,
     pub export_detail: String,
     /// Percent (0–100) from the last export-status poll, when the task reports one.
@@ -300,6 +397,8 @@ pub struct RecordEditorState {
     pub rename_error: String,
     /// Last `record.editor-reveal` failure; empty when there is none.
     pub reveal_error: String,
+    /// Last record-again / back-to-recordings bridge failure code; empty when there is none.
+    pub action_error: String,
     play_clock_s: Option<f64>,
     dragging: Option<TrimEdge>,
     drag_pointer_x: f32,
@@ -317,6 +416,11 @@ impl RecordEditorState {
             format: ExportFormat::default(),
             resolution: ExportResolution::default(),
             quality: ExportQuality::default(),
+            video_fps: ExportFps::default(),
+            gif_edge: DEFAULT_GIF_EDGE,
+            gif_fps: DEFAULT_GIF_FPS,
+            salvage_status: SalvageStatus::default(),
+            salvage_seconds: 0,
             export_status: ExportStatus::default(),
             export_detail: String::new(),
             export_progress: None,
@@ -334,6 +438,7 @@ impl RecordEditorState {
             rename_pending: false,
             rename_error: String::new(),
             reveal_error: String::new(),
+            action_error: String::new(),
             play_clock_s: None,
             dragging: None,
             drag_pointer_x: 0.0,
@@ -585,6 +690,97 @@ impl RecordEditorState {
             };
         }
     }
+
+    /// True when the current trim selection fits the GIF budget at the chosen fps.
+    pub fn gif_export_allowed(&self) -> bool {
+        self.duration_ms() <= GIF_MAX_DURATION_MS
+            && gif_frames(self.duration_ms(), self.gif_fps) <= GIF_MAX_FRAMES
+    }
+
+    /// The recovery banner's salvage action was clicked.
+    pub fn begin_salvage(&mut self) {
+        if matches!(
+            self.salvage_status,
+            SalvageStatus::Running | SalvageStatus::Cancelling
+        ) {
+            return;
+        }
+        self.salvage_status = SalvageStatus::Running;
+        self.salvage_seconds = 0;
+    }
+
+    /// The user cancelled the running salvage (`record.editor-cancel-salvage`).
+    pub fn request_salvage_cancel(&mut self) {
+        if self.salvage_status == SalvageStatus::Running {
+            self.salvage_status = SalvageStatus::Cancelling;
+        }
+    }
+
+    /// The host got `{ok:true}` from `record.editor-salvage` and adopted the new init payload.
+    pub fn apply_salvage_success(&mut self, salvaged: bool, duration_ms: u64) {
+        self.salvage_status = if salvaged {
+            SalvageStatus::Done
+        } else {
+            SalvageStatus::Reused
+        };
+        self.salvage_seconds = (duration_ms + 500) / 1000;
+    }
+
+    /// The host got `{ok:false, code, reason}` from `record.editor-salvage`; the reason
+    /// maps to the same four answers the WebView's `salvageStatusKeyFor` shows.
+    pub fn apply_salvage_failure(&mut self, code: &str) {
+        self.salvage_status = match code.trim() {
+            "cancelled" | "salvage-cancelled" => SalvageStatus::Cancelled,
+            "disk-full" => SalvageStatus::DiskFull,
+            "source-empty"
+            | "copy-empty"
+            | "output-empty"
+            | "duration-unavailable"
+            | "probe-failed"
+            | "output-too-large"
+            | "duration-exceeds-limit" => SalvageStatus::NoPlayable,
+            "salvage-unavailable" | "project-service-unavailable" => SalvageStatus::Unavailable,
+            _ => SalvageStatus::Failed,
+        };
+    }
+
+    /// The host got the `record.editor-cancel-salvage` answer.
+    pub fn apply_salvage_cancel(&mut self, ok: bool) {
+        self.salvage_status = if ok {
+            SalvageStatus::Cancelled
+        } else {
+            SalvageStatus::CancelFailed
+        };
+    }
+}
+
+/// Locale key for the recovery banner body (mirrors the WebView `recoveryKey()`).
+pub fn recovery_message_key(payload: &RecordEditorPayload) -> &'static str {
+    match payload.recovery_error_code.as_str() {
+        "probe-failed" => "recording.editor.recovery.probe-failed",
+        "interrupted" => "recording.editor.recovery.interrupted",
+        "duration-unavailable" => "recording.editor.recovery.duration-unavailable",
+        _ if payload.duration_ms == 0 => "recording.editor.recovery.duration-unavailable",
+        _ => "recording.editor.recovery.failed",
+    }
+}
+
+/// The salvage status line copy, with the `{seconds}` placeholder filled for the done states.
+pub fn salvage_status_text(lang: Language, status: SalvageStatus, seconds: u64) -> Option<String> {
+    let key = match status {
+        SalvageStatus::Idle => return None,
+        SalvageStatus::Running => "recording.editor.recovery.salvage-running",
+        SalvageStatus::Cancelling => "recording.editor.recovery.salvage-cancelling",
+        SalvageStatus::Done => "recording.editor.recovery.salvage-done",
+        SalvageStatus::Reused => "recording.editor.recovery.salvage-reused",
+        SalvageStatus::Cancelled => "recording.editor.recovery.salvage-cancelled",
+        SalvageStatus::DiskFull => "recording.editor.recovery.salvage-disk-full",
+        SalvageStatus::NoPlayable => "recording.editor.recovery.salvage-no-playable",
+        SalvageStatus::Unavailable => "recording.editor.recovery.salvage-unavailable",
+        SalvageStatus::Failed => "recording.editor.recovery.salvage-failed",
+        SalvageStatus::CancelFailed => "recording.editor.recovery.salvage-cancel-failed",
+    };
+    Some(t(lang, key).replace("{seconds}", &seconds.to_string()))
 }
 
 /// What the host should forward to the recording domain.
@@ -603,6 +799,9 @@ pub enum RecordEditorAction {
         format: ExportFormat,
         resolution: ExportResolution,
         quality: ExportQuality,
+        video_fps: ExportFps,
+        gif_fps: u32,
+        gif_edge: u32,
     },
     /// Autosave the current trim range through `record.editor-save-draft` (CAS).
     SaveDraft {
@@ -618,6 +817,14 @@ pub enum RecordEditorAction {
     Reveal,
     /// Cancel the active export task (`record.editor-cancel-export`).
     CancelExport,
+    /// Salvage the playable part of a recoverable source (`record.editor-salvage`).
+    Salvage,
+    /// Cancel the running salvage (`record.editor-cancel-salvage`).
+    CancelSalvage,
+    /// Record a new take with the same capture configuration (`record.editor-rerecord`).
+    Rerecord,
+    /// Close the editor and return to the recordings list (`record.editor-back`).
+    Back,
 }
 
 /// Borrowed host services needed by [`render`].
@@ -737,16 +944,6 @@ pub fn render(
         {
             state.begin_rename(payload);
         }
-        if payload.recovery == "recoverable" {
-            ui.add(
-                Label::new(
-                    RichText::new(t(lang, "recording.editor.save.conflict"))
-                        .size(11.0)
-                        .color(palette.warn),
-                )
-                .truncate(),
-            );
-        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::button(
                 ui,
@@ -838,6 +1035,83 @@ pub fn render(
         body.add(Label::new(
             RichText::new(meta).size(12.0).color(palette.muted),
         ));
+    }
+
+    if payload.recovery == "recoverable" {
+        body.add(Label::new(
+            RichText::new(t(lang, "recording.editor.recovery.title"))
+                .size(13.5)
+                .color(palette.warn),
+        ));
+        body.add(
+            Label::new(
+                RichText::new(t(lang, recovery_message_key(payload)))
+                    .size(11.5)
+                    .color(palette.ink),
+            )
+            .wrap_mode(egui::TextWrapMode::Wrap),
+        );
+        body.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if widgets::button(
+                ui,
+                palette,
+                t(lang, "recording.editor.recovery.retry"),
+                ButtonKind::Subtle,
+            )
+            .clicked()
+            {
+                action = RecordEditorAction::Reload;
+            }
+            match state.salvage_status {
+                SalvageStatus::Running => {
+                    if widgets::button(
+                        ui,
+                        palette,
+                        t(lang, "recording.editor.recovery.salvage-cancel"),
+                        ButtonKind::Subtle,
+                    )
+                    .clicked()
+                    {
+                        state.request_salvage_cancel();
+                        action = RecordEditorAction::CancelSalvage;
+                    }
+                    ui.spinner();
+                }
+                SalvageStatus::Cancelling => {
+                    ui.spinner();
+                }
+                _ => {
+                    if widgets::button(
+                        ui,
+                        palette,
+                        t(lang, "recording.editor.recovery.salvage"),
+                        ButtonKind::Default,
+                    )
+                    .clicked()
+                    {
+                        state.begin_salvage();
+                        action = RecordEditorAction::Salvage;
+                    }
+                }
+            }
+        });
+    }
+
+    if let Some(text) = salvage_status_text(lang, state.salvage_status, state.salvage_seconds) {
+        let color = match state.salvage_status {
+            SalvageStatus::Done | SalvageStatus::Reused => palette.ok,
+            SalvageStatus::Failed
+            | SalvageStatus::DiskFull
+            | SalvageStatus::NoPlayable
+            | SalvageStatus::Unavailable
+            | SalvageStatus::CancelFailed => palette.danger,
+            _ => palette.muted,
+        };
+        body.add(
+            Label::new(RichText::new(text).size(11.5).color(color))
+                .wrap_mode(egui::TextWrapMode::Wrap),
+        );
     }
 
     // Still-frame stage: the host refreshes this texture at the playhead cursor.
@@ -1127,53 +1401,149 @@ pub fn render(
                 state.format = format;
             }
         }
-        ui.add_space(8.0);
-        ui.add(Label::new(
-            RichText::new(t(lang, "recording.editor.resolution"))
-                .size(11.0)
-                .color(palette.muted),
-        ));
-        for resolution in ExportResolution::all() {
-            let selected = state.resolution == resolution;
-            if widgets::button(
-                ui,
-                palette,
-                t(lang, resolution.label_key()),
-                if selected {
-                    ButtonKind::Primary
-                } else {
-                    ButtonKind::Subtle
-                },
-            )
-            .clicked()
-            {
-                state.resolution = resolution;
+        if state.format == ExportFormat::Gif {
+            ui.add_space(8.0);
+            ui.add(Label::new(
+                RichText::new(t(lang, "recording.editor.gif-edge"))
+                    .size(11.0)
+                    .color(palette.muted),
+            ));
+            for edge in GIF_EDGE_CHOICES {
+                let selected = state.gif_edge == edge;
+                if widgets::button(
+                    ui,
+                    palette,
+                    &edge.to_string(),
+                    if selected {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Subtle
+                    },
+                )
+                .clicked()
+                {
+                    state.gif_edge = edge;
+                }
             }
-        }
-        ui.add_space(8.0);
-        ui.add(Label::new(
-            RichText::new(t(lang, "recording.editor.quality"))
-                .size(11.0)
-                .color(palette.muted),
-        ));
-        for quality in ExportQuality::all() {
-            let selected = state.quality == quality;
-            if widgets::button(
-                ui,
-                palette,
-                t(lang, quality.label_key()),
-                if selected {
-                    ButtonKind::Primary
-                } else {
-                    ButtonKind::Subtle
-                },
-            )
-            .clicked()
-            {
-                state.quality = quality;
+            ui.add_space(8.0);
+            ui.add(Label::new(
+                RichText::new(t(lang, "recording.editor.gif-fps"))
+                    .size(11.0)
+                    .color(palette.muted),
+            ));
+            for fps in GIF_FPS_CHOICES {
+                let selected = state.gif_fps == fps;
+                if widgets::button(
+                    ui,
+                    palette,
+                    &format!("{fps} FPS"),
+                    if selected {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Subtle
+                    },
+                )
+                .clicked()
+                {
+                    state.gif_fps = fps;
+                }
+            }
+        } else {
+            ui.add_space(8.0);
+            ui.add(Label::new(
+                RichText::new(t(lang, "recording.editor.resolution"))
+                    .size(11.0)
+                    .color(palette.muted),
+            ));
+            for resolution in ExportResolution::all() {
+                let selected = state.resolution == resolution;
+                if widgets::button(
+                    ui,
+                    palette,
+                    t(lang, resolution.label_key()),
+                    if selected {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Subtle
+                    },
+                )
+                .clicked()
+                {
+                    state.resolution = resolution;
+                }
+            }
+            ui.add_space(8.0);
+            ui.add(Label::new(
+                RichText::new(t(lang, "recording.editor.quality"))
+                    .size(11.0)
+                    .color(palette.muted),
+            ));
+            for quality in ExportQuality::all() {
+                let selected = state.quality == quality;
+                if widgets::button(
+                    ui,
+                    palette,
+                    t(lang, quality.label_key()),
+                    if selected {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Subtle
+                    },
+                )
+                .clicked()
+                {
+                    state.quality = quality;
+                }
+            }
+            ui.add_space(8.0);
+            ui.add(Label::new(
+                RichText::new(t(lang, "recording.editor.fps"))
+                    .size(11.0)
+                    .color(palette.muted),
+            ));
+            for fps in available_export_fps(payload.frame_rate) {
+                let selected = state.video_fps == fps;
+                if widgets::button(
+                    ui,
+                    palette,
+                    &fps.label(lang),
+                    if selected {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Subtle
+                    },
+                )
+                .clicked()
+                {
+                    state.video_fps = fps;
+                }
             }
         }
     });
+
+    if state.format == ExportFormat::Gif {
+        let frames = gif_frames(state.duration_ms(), state.gif_fps);
+        body.add(Label::new(
+            RichText::new(
+                t(lang, "recording.editor.gif-frames").replace("{frames}", &frames.to_string()),
+            )
+            .size(11.0)
+            .color(palette.muted),
+        ));
+        if state.duration_ms() > GIF_MAX_DURATION_MS {
+            body.add(Label::new(
+                RichText::new(t(lang, "record.error.export-gif-too-long"))
+                    .size(11.0)
+                    .color(palette.danger),
+            ));
+        } else if frames > GIF_MAX_FRAMES {
+            body.add(Label::new(
+                RichText::new(t(lang, "record.error.export-gif-too-many-frames"))
+                    .size(11.0)
+                    .color(palette.danger),
+            ));
+        }
+    }
 
     if state.export_status != ExportStatus::Idle {
         let percent = state
@@ -1294,6 +1664,21 @@ pub fn render(
         );
     }
 
+    if !state.action_error.is_empty() {
+        body.add(
+            Label::new(
+                RichText::new(format!(
+                    "{}: {}",
+                    pick(lang, "操作失败", "Action failed"),
+                    state.action_error
+                ))
+                .size(11.5)
+                .color(palette.danger),
+            )
+            .truncate(),
+        );
+    }
+
     body.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         if widgets::button(
@@ -1319,6 +1704,26 @@ pub fn render(
             state.mark_draft_dirty(now_s);
             ui.ctx().request_repaint();
         }
+        if widgets::button(
+            ui,
+            palette,
+            t(lang, "recording.editor.rerecord"),
+            ButtonKind::Subtle,
+        )
+        .clicked()
+        {
+            action = RecordEditorAction::Rerecord;
+        }
+        if widgets::button(
+            ui,
+            palette,
+            t(lang, "recording.editor.back"),
+            ButtonKind::Subtle,
+        )
+        .clicked()
+        {
+            action = RecordEditorAction::Back;
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let export = widgets::button(
                 ui,
@@ -1326,13 +1731,19 @@ pub fn render(
                 t(lang, "recording.editor.export"),
                 ButtonKind::Primary,
             );
-            if export.clicked() && state.trim_end_ms > state.trim_start_ms {
+            if export.clicked()
+                && state.trim_end_ms > state.trim_start_ms
+                && (state.format != ExportFormat::Gif || state.gif_export_allowed())
+            {
                 action = RecordEditorAction::Export {
                     start_ms: state.trim_start_ms,
                     end_ms: state.trim_end_ms,
                     format: state.format,
                     resolution: state.resolution,
                     quality: state.quality,
+                    video_fps: state.video_fps,
+                    gif_fps: state.gif_fps,
+                    gif_edge: state.gif_edge,
                 };
             }
         });

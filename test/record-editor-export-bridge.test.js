@@ -107,7 +107,7 @@ test('record.editor-export handles gif (no video options), default range and inv
   const gif = await harness.controller.editorExportFromBridge(null, { projectId: 'p1', format: 'gif' })
   assert.equal(gif.status, 'accepted')
   assert.ok(gif.targetPath.endsWith('.gif'))
-  assert.deepEqual(harness.submitted[0].request, { format: 'gif' })
+  assert.deepEqual(harness.submitted[0].request, { format: 'gif', gif: { edge: 1280, fps: 15 } })
 
   const fallback = await harness.controller.editorExportFromBridge(null, {
     projectId: 'p1', format: 'webm', resolution: 'gigantic', quality: 'ultra'

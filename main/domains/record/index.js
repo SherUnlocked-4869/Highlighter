@@ -3388,11 +3388,23 @@ function createRecordDomain(deps) {
     if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
       request.range = { startMs: Math.round(startMs), endMs: Math.round(endMs) }
     }
-    if (format !== 'gif') {
+    if (format === 'gif') {
+      // GIF options (the native editor's gif-edge / gif-fps choices). Without these the
+      // shared normaliser rejects the request (gif-invalid-fps), so the defaults mirror
+      // the WebView's selected defaults: 1280 long edge, 15 FPS.
+      const gifFps = [10, 15, 20].includes(Number(payload.gifFps)) ? Number(payload.gifFps) : 15
+      const gifEdge = [1280, 960, 640, 480].includes(Number(payload.gifEdge)) ? Number(payload.gifEdge) : 1280
+      request.gif = { edge: gifEdge, fps: gifFps }
+    } else {
+      // `videoFps` is 'source' | 30 | 60 (the native export-fps select); anything else
+      // falls back to the source rate, the pre-option behaviour.
+      const videoFps = payload.videoFps === 30 || payload.videoFps === '30'
+        ? 30
+        : (payload.videoFps === 60 || payload.videoFps === '60' ? 60 : 'source')
       request.video = {
         resolution: ['source', '1080p', '720p', '480p'].includes(payload.resolution) ? payload.resolution : 'source',
         quality: ['standard', 'high', 'ultra'].includes(payload.quality) ? payload.quality : 'standard',
-        fps: 'source'
+        fps: videoFps
       }
     }
     const ownerId = 'bridge:native-editor'
@@ -3604,6 +3616,106 @@ function createRecordDomain(deps) {
       log('Recording native export cancel failed:', taskId, error?.message || error)
       return { ok: false, code: 'cancel-failed' }
     }
+  }
+
+  // Native record-editor recovery salvage (D03). The WebView editorSalvage handler without
+  // a sender: main owns the source path and the salvage service answers the same init
+  // payload shape as reload so the native window can swap its preview in place. A failure
+  // is the path-free public salvage answer the recovery banner already understands.
+  async function bridgeEditorSalvage(payload = {}) {
+    assertManagedDataWritable()
+    const id = text(payload.projectId)
+    if (!id) return { ok: false, code: 'invalid-request' }
+    pauseAnalysisCache.delete(id)
+    const result = await salvageProject(id)
+    if (!result.ok) return publicSalvageFailure(result)
+    const init = await editorInitPayload(result.project).catch((error) => {
+      log('Recording native salvage payload failed:', id, error?.message || error)
+      return null
+    })
+    if (!init) {
+      return {
+        ok: false,
+        code: 'source-unavailable',
+        reason: { code: 'source-unavailable' },
+        attempted: result.attempted
+      }
+    }
+    return {
+      ok: true,
+      salvaged: result.reused !== true,
+      durationMs: Math.max(0, Math.round(Number(init.metadata?.durationMs) || 0)),
+      attempted: result.attempted,
+      reason: '',
+      ...init
+    }
+  }
+
+  // Native record-editor cancel salvage: abort the one running job for the project.
+  async function bridgeEditorCancelSalvage(payload = {}) {
+    const id = text(payload.projectId)
+    if (!id) return { ok: false, code: 'invalid-request' }
+    return cancelSalvageJob(id)
+  }
+
+  // Native record-editor "record again": a NEW take with the same capture configuration.
+  // The project lookup and the window/workbench handoff live in rerecordProject; the
+  // WebView editorRerecord handler shares it after its sender/ownership check.
+  async function bridgeEditorRerecord(payload = {}) {
+    assertGameModeDisabled()
+    const id = text(payload.projectId)
+    if (!id) return { ok: false, code: 'invalid-request' }
+    return rerecordProject(id)
+  }
+
+  // Native record-editor "back to recordings": close the editor lease and bring the
+  // recording workbench back (the WebView editorBack without a sender).
+  async function bridgeEditorBack(payload = {}) {
+    const id = text(payload.projectId)
+    if (!id) return { ok: false, code: 'invalid-request' }
+    closeEditorWindow(id)
+    openRecordingWorkbench()
+    return { ok: true }
+  }
+
+  async function rerecordProject(id) {
+    const project = await getProject(id)
+    if (!project) return { ok: false, code: 'not-found' }
+    const capture = project.captureConfig || {}
+    const target = capture.target || {}
+    const mode = RECORD_MODES.includes(project.mode)
+      ? project.mode
+      : (RECORD_MODES.includes(target.mode) ? target.mode : DEFAULT_RECORD_MODE)
+    closeEditorWindow(id)
+    try {
+      if (mode === 'region' && Number(target.boundsDip?.width) > 0) {
+        await createRecordWindow({
+          display: resolveDisplay(target.displayId),
+          mode: 'region',
+          selectionBounds: target.boundsDip,
+          capture
+        })
+      } else if (mode === 'window') {
+        const windowToken = await registerWindowRerecordToken(target.displayName)
+        if (!windowToken) {
+          openRecordingWorkbench()
+          return { ok: true, mode: 'workbench', fallback: 'window-unavailable' }
+        }
+        await createRecordWindow({
+          display: resolveDisplay(target.displayId),
+          mode: 'window',
+          windowToken,
+          capture
+        })
+        return { ok: true, mode: 'window' }
+      } else {
+        await createRecordWindow({ display: resolveDisplay(target.displayId), mode: 'display', capture })
+      }
+    } catch (error) {
+      log('Recording re-record failed:', id, error?.message || error)
+      return { ok: false, code: 'create-failed' }
+    }
+    return { ok: true }
   }
 
   function createRecordingController() {
@@ -4426,6 +4538,11 @@ function createRecordDomain(deps) {
       editorRenameFromBridge: async (_event, payload = {}) => bridgeEditorRename(payload),
       editorRevealFromBridge: async (_event, payload = {}) => bridgeEditorReveal(payload),
       editorCancelExportFromBridge: async (_event, payload = {}) => bridgeEditorCancelExport(payload),
+      editorSalvageFromBridge: async (_event, payload = {}) => bridgeEditorSalvage(payload),
+      editorCancelSalvageFromBridge: async (_event, payload = {}) =>
+        bridgeEditorCancelSalvage(payload),
+      editorRerecordFromBridge: async (_event, payload = {}) => bridgeEditorRerecord(payload),
+      editorBackFromBridge: async (_event, payload = {}) => bridgeEditorBack(payload),
       editorExport: async (event, payload = {}) => {
         assertManagedDataWritable()
         const win = requireEditorSender(event)
@@ -4543,43 +4660,7 @@ function createRecordDomain(deps) {
         assertGameModeDisabled()
         const win = requireEditorSender(event)
         const id = requireEditorProject(win, projectId)
-        const project = await getProject(id)
-        if (!project) return { ok: false, code: 'not-found' }
-        const capture = project.captureConfig || {}
-        const target = capture.target || {}
-        const mode = RECORD_MODES.includes(project.mode)
-          ? project.mode
-          : (RECORD_MODES.includes(target.mode) ? target.mode : DEFAULT_RECORD_MODE)
-        closeEditorWindow(id)
-        try {
-          if (mode === 'region' && Number(target.boundsDip?.width) > 0) {
-            await createRecordWindow({
-              display: resolveDisplay(target.displayId),
-              mode: 'region',
-              selectionBounds: target.boundsDip,
-              capture
-            })
-          } else if (mode === 'window') {
-            const windowToken = await registerWindowRerecordToken(target.displayName)
-            if (!windowToken) {
-              openRecordingWorkbench()
-              return { ok: true, mode: 'workbench', fallback: 'window-unavailable' }
-            }
-            await createRecordWindow({
-              display: resolveDisplay(target.displayId),
-              mode: 'window',
-              windowToken,
-              capture
-            })
-            return { ok: true, mode: 'window' }
-          } else {
-            await createRecordWindow({ display: resolveDisplay(target.displayId), mode: 'display', capture })
-          }
-        } catch (error) {
-          log('Recording re-record failed:', id, error?.message || error)
-          return { ok: false, code: 'create-failed' }
-        }
-        return { ok: true }
+        return rerecordProject(id)
       },
       editorReveal: async (event, { projectId } = {}) => {
         const win = requireEditorSender(event)
