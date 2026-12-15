@@ -30,6 +30,7 @@ let initData = null
 let stream = null
 let worker = null
 let workerError = null
+let nativeEngine = false
 let axis = 'vertical'
 let capturing = false
 let busy = false
@@ -157,6 +158,7 @@ function updateControls() {
 // polls the session snapshot; only live capture status and match confidence
 // are known here. Main keeps the authoritative geometry.
 function reportState() {
+  if (nativeEngine) return
   const confidence = Number.isFinite(statusConfidence)
     ? Math.round(Math.max(0, Math.min(1, statusConfidence)) * 100)
     : 0
@@ -182,6 +184,27 @@ function reportState() {
   if (serialized === lastReportedState) return
   lastReportedState = serialized
   window.longCaptureAPI.reportState?.(snapshot)
+}
+
+// Round 30: with the opt-in native engine (HIGHLIGHTER_NATIVE_LONG_ENGINE=1) the
+// main process owns frame acquisition and matching. This page then becomes a
+// passive shell: no matcher worker, no getUserMedia stream and no state reports.
+function enableNativeEngine() {
+  if (nativeEngine) return
+  nativeEngine = true
+  capturing = false
+  clearTimeout(timer)
+  timer = null
+  clearTimeout(previewReportTimer)
+  previewReportTimer = null
+  rejectWorkerRequests(new Error(t('long-capture.error.window-closed')))
+  worker?.terminate()
+  worker = null
+  if (stream) {
+    for (const track of stream.getTracks()) track.stop()
+    stream = null
+  }
+  capturePhase = 'paused'
 }
 
 // Geometry of the trimmed part of the preview canvas (the preview is the whole
@@ -561,6 +584,7 @@ async function captureFrame() {
 }
 
 function setCapturing(active) {
+  if (nativeEngine) return
   capturing = !!active
   capturePhase = capturing ? 'capturing' : 'paused'
   clearTimeout(timer)
@@ -647,6 +671,7 @@ async function initialize(data) {
   axis = data.settings?.screenshot?.longCaptureDirection === 'horizontal' ? 'horizontal' : 'vertical'
   directionButtons.forEach((button) => button.classList.toggle('active', button.dataset.axis === axis))
   document.documentElement.style.setProperty('--primary', data.settings?.mainColor || '#e5a44c')
+  if (nativeEngine) return
   worker = new Worker('matcher-worker.js')
   worker.onmessage = (event) => {
     const request = workerRequests.get(event.data.id)
@@ -664,6 +689,11 @@ async function initialize(data) {
       audio: false,
       video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: data.sourceId, minFrameRate: 8, maxFrameRate: 12 } }
     })
+    if (nativeEngine) {
+      stream.getTracks().forEach((track) => track.stop())
+      stream = null
+      return
+    }
     video.srcObject = stream
     await video.play()
     if (workerError) setStatus(workerError.message)
@@ -678,6 +708,7 @@ async function initialize(data) {
 
 directionButtons.forEach((button) => button.onclick = () => { setAxis(button.dataset.axis) })
 async function toggleCapture() {
+  if (nativeEngine) return
   if (!capturing && (busy || workerError || !stream)) return
   if (selectionEditing) await toggleSelectionEditing()
   setCapturing(!capturing)
@@ -726,7 +757,8 @@ window.longCaptureAPI.onInterfaceLanguage((language) => {
 window.longCaptureAPI.onInit(initialize)
 window.longCaptureAPI.onControllerCommand?.((command) => {
   if (!command || typeof command !== 'object') return
-  if (command.action === 'toggle') void toggleCapture()
+  if (command.action === 'native-engine') enableNativeEngine()
+  else if (command.action === 'toggle') void toggleCapture()
   else if (command.action === 'set-axis') setAxis(command.axis)
   else if (command.action === 'set-capturing') setCapturing(command.active === true)
   else if (command.action === 'sync-selection') {

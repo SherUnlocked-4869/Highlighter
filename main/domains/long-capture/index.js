@@ -4,6 +4,7 @@ const { capabilities } = require('../../../shared/long-capture-limits')
 const { copyExclusive } = require('../../services/long-capture-output')
 const { t } = require('../../services/i18n-bootstrap')
 const { imageDataToBuffer } = require('../../services/image-buffer')
+const { LongCaptureNativeEngine, nativeLongEngineEnabled } = require('../../services/long-capture-native-engine')
 
 // Bounds for the scaled preview the hidden WebView controller reports for the
 // native controller's preview area (`long-capture:state` → controllerSnapshot).
@@ -65,7 +66,8 @@ function createLongCaptureDomain(deps) {
     ensureDirectory,
     makeCaptureName,
     LONG_CAPTURE_PREFIX,
-    updateSettings
+    updateSettings,
+    nativeLongEngineEnv = process.env
   } = deps
 
   let currentLongCapture = null
@@ -132,6 +134,9 @@ function createLongCaptureDomain(deps) {
     if (!state || state.closing) return
     state.closing = true
     currentLongCapture = null
+    if (state.nativeEngine) {
+      try { state.nativeEngine.dispose() } catch {}
+    }
     if (state.nativeOverlay === true && typeof closeNativeLongOverlay === 'function') {
       try { closeNativeLongOverlay() } catch {}
     }
@@ -182,6 +187,51 @@ function createLongCaptureDomain(deps) {
   }
 
   const CONTROLLER_STATUSES = ['preparing', 'ready', 'capturing', 'paused']
+
+  // Native engine state reports reuse the same four controller statuses the WebView
+  // page reports through `long-capture:state`; the domain stays the snapshot authority.
+  // The engine replacement path (HIGHLIGHTER_NATIVE_LONG_ENGINE=1) is described at
+  // main/services/long-capture-native-engine.js.
+  function applyNativeEngineReport(state, report = {}) {
+    if (!state || currentLongCapture !== state || state.closing) return
+    if (CONTROLLER_STATUSES.includes(report.status)) state.controllerStatus = report.status
+    state.confidence = Math.max(0, Math.min(100, Math.round(Number(report.confidence) || 0)))
+    const active = report.capturing === true
+    if (state.overlayActive === active) return
+    state.overlayActive = active
+    if (state.nativeOverlay !== true && state.overlayWindow && !state.overlayWindow.isDestroyed()) {
+      state.overlayWindow.webContents.send('long-overlay:active', active)
+    }
+  }
+
+  function attachNativeLongEngine(state, display) {
+    if (!state || state.nativeEngine) return state?.nativeEngine || null
+    if (typeof captureDomain?.getDisplayCapture !== 'function') return null
+    let engine
+    try {
+      engine = new LongCaptureNativeEngine({
+        session: state.session,
+        displayBounds: state.init.displayBounds,
+        selectionBounds: state.init.selectionBounds,
+        getSelectionBounds: () => state.init.selectionBounds,
+        getAxis: () => state.session.axis,
+        captureFrame: async () => {
+          const capture = await captureDomain.getDisplayCapture(display, () => currentLongCapture === state && !state.closing)
+          if (!capture || !capture.imageBuffer) throw new Error('long-capture native capture returned no image')
+          return capture.imageBuffer
+        },
+        onState: (report) => applyNativeEngineReport(state, report),
+        log
+      })
+    } catch (error) {
+      log('Native long-capture engine init failed:', error?.message || error)
+      return null
+    }
+    state.nativeEngine = engine
+    state.controllerStatus = 'ready'
+    state.confidence = 0
+    return engine
+  }
 
   // Snapshot polled every ~200ms by the native long-capture controller window.
   // Width/height/strips/trim/axis come from the authoritative session; the renderer
@@ -239,6 +289,10 @@ function createLongCaptureDomain(deps) {
       return { ok: true }
     }
     if (action === 'toggle') {
+      if (state.nativeEngine) {
+        state.nativeEngine.toggle()
+        return { ok: true, action }
+      }
       if (sendControllerCommand({ action: 'toggle' }) !== true) return { ok: false, code: 'controller-unavailable' }
       return { ok: true, action }
     }
@@ -247,6 +301,7 @@ function createLongCaptureDomain(deps) {
       if (state.session.strips.length > 0) return { ok: false, code: 'has-content' }
       state.session.axis = payload.axis
       try { updateSettings({ screenshot: { longCaptureDirection: payload.axis } }) } catch (error) { log('Long capture direction persist failed:', error?.message || error) }
+      if (state.nativeEngine) state.nativeEngine.reset()
       sendControllerCommand({ action: 'set-axis', axis: payload.axis })
       return { ok: true, action, axis: payload.axis }
     }
@@ -256,7 +311,8 @@ function createLongCaptureDomain(deps) {
       // The WebView controller pauses a running capture before it lets the overlay
       // be edited; mirror that for the native panel.
       if (enabled && state.overlayActive === true) {
-        sendControllerCommand({ action: 'set-capturing', active: false })
+        if (state.nativeEngine) state.nativeEngine.pause()
+        else sendControllerCommand({ action: 'set-capturing', active: false })
       }
       if (!setLongOverlayEditing(state, enabled, state.session.axis, hasContent)) return { ok: false, code: 'overlay-unavailable' }
       sendControllerCommand({ action: 'sync-selection', enabled })
@@ -282,7 +338,8 @@ function createLongCaptureDomain(deps) {
         setLongOverlayEditing(state, false, state.session.axis, true)
         sendControllerCommand({ action: 'sync-selection', enabled: false })
       }
-      sendControllerCommand({ action: 'set-capturing', active: false })
+      if (state.nativeEngine) state.nativeEngine.pause()
+      else sendControllerCommand({ action: 'set-capturing', active: false })
       const finishAction = action === 'fast-save' ? 'save' : action
       return finishLongCapture(finishAction, action === 'fast-save')
     }
@@ -291,6 +348,7 @@ function createLongCaptureDomain(deps) {
 
   function setLongOverlayEditing(state, enabled, axis, hasContent) {
     if (!state || state.overlayWindow.isDestroyed() || state.controllerWindow.isDestroyed()) return false
+    if (enabled && state.nativeEngine) state.nativeEngine.pause()
     state.selectionEditing = !!enabled
     state.overlayLockedAxis = state.selectionEditing && hasContent ? (axis === 'horizontal' ? 'horizontal' : 'vertical') : ''
     if (state.nativeOverlay === true) {
@@ -445,6 +503,9 @@ function createLongCaptureDomain(deps) {
       }
       if (nativeController) controllerWindow.hide()
       else { controllerWindow.show(); controllerWindow.focus() }
+      if (nativeController && nativeLongEngineEnabled(nativeLongEngineEnv)) {
+        if (attachNativeLongEngine(currentLongCapture, display)) sendControllerCommand({ action: 'native-engine' })
+      }
       return true
     } catch (error) {
       closeLongCapture()
@@ -625,6 +686,7 @@ function createLongCaptureDomain(deps) {
   async function finishLongCapture(action, fast = false) {
     const state = currentLongCapture
     if (!state || state.finishing) throw new Error('长截图会话不可用')
+    if (state.nativeEngine) state.nativeEngine.pause()
     state.finishing = true
     try {
       const size = state.session.getSize()
@@ -757,6 +819,7 @@ function createLongCaptureDomain(deps) {
       longOverlayActive: (event, active) => {
         const state = currentLongCapture
         if (!state || event.sender !== state.controllerWindow.webContents || state.overlayWindow.isDestroyed()) return
+        if (state.nativeEngine) return // the engine report drives overlayActive
         state.overlayActive = !!active
         if (state.nativeOverlay !== true) state.overlayWindow.webContents.send('long-overlay:active', !!active)
       },
@@ -766,6 +829,7 @@ function createLongCaptureDomain(deps) {
       longState: (event, snapshot = {}) => {
         const state = currentLongCapture
         if (!state || event.sender !== state.controllerWindow.webContents || state.finishing) return false
+        if (state.nativeEngine) return false // the native engine owns status/confidence
         if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return false
         if (CONTROLLER_STATUSES.includes(snapshot.status)) state.controllerStatus = snapshot.status
         state.confidence = Math.max(0, Math.min(100, Math.round(Number(snapshot.confidence) || 0)))
