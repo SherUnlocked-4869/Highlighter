@@ -1677,12 +1677,26 @@ fn the_toolbar_and_context_menu_expose_native_ocr_and_the_text_layer() {
     harness.get_by_label("隐藏文字层").click();
     harness.run();
     assert!(!harness.state().pin.ocr_visible());
+    assert!(
+        harness
+            .state()
+            .actions
+            .contains(&PinAction::OcrVisibility(false)),
+        "hiding the text layer is reported to the host for the view export"
+    );
     harness.get_by_label("贴图画面").click_secondary();
     harness.run();
     assert!(harness.get_all_by_label("显示文字层").count() >= 1);
     harness.get_by_label("显示文字层").click();
     harness.run();
     assert!(harness.state().pin.ocr_visible());
+    assert!(
+        harness
+            .state()
+            .actions
+            .contains(&PinAction::OcrVisibility(true)),
+        "showing the text layer is reported again"
+    );
 }
 
 #[test]

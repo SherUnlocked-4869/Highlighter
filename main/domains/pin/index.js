@@ -1216,7 +1216,11 @@ function createPinDomain(deps) {
         rotation: win._pinData.rotation,
         pan: win._pinPan || { x: 0, y: 0 },
         viewport: { width: bounds.width, height: bounds.height },
-        scaleFactor
+        scaleFactor,
+        // The same read-only OCR layer the native window is painting. The
+        // visibility flag mirrors the window's own text-layer toggle.
+        ocrBlocks: Array.isArray(win._pinOcrBlocks) ? win._pinOcrBlocks : [],
+        ocrVisible: win._pinOcrVisible !== false
       })
     } catch (error) {
       log('Native pin view composition failed:', error.message)
@@ -1232,7 +1236,7 @@ function createPinDomain(deps) {
         composed.bytes.length > MAX_VIEW_EXPORT_PNG_BYTES) {
       return { ok: false, code: 'too-large' }
     }
-    return { ok: true, bytes: composed.bytes, size, ocrOverlay: false }
+    return { ok: true, bytes: composed.bytes, size, ocrOverlay: composed.ocrOverlay === true }
   }
 
   async function exportAnnotatedPin(win, action) {
@@ -1967,12 +1971,14 @@ function createPinDomain(deps) {
     const bounds = readPinBounds(win)
     if (!bounds) return false
     // The native toolbar's annotate entry. Long captures keep it off (the strip
+    // The native toolbar's annotate entry. Long captures keep it off (the strip
     // is not re-annotated through the capture editor), as do editable snapshots;
     // the shared eligibility helper keeps editable text layers off this host, while
     // an ocrSupplement-only layer is read-only and stays annotatable (round 31).
     // A native live pin is eligible because the annotate action freezes its live
     // session first, like the WebView context menu does.
     const annotate = !data.longCapture && !data.pinEditable && !nativeTextLayerNeedsWebView(data.textAnnotations)
+    const ocrBlocks = nativeOcrBlocks(data.textAnnotations?.ocrSupplement, data.pixelWidth, data.pixelHeight)
     const payload = {
       pinId,
       imageBase64: image.bytes.toString('base64'),
@@ -1995,9 +2001,13 @@ function createPinDomain(deps) {
       // Read-only OCR scan supplement blocks: aux_pin draws them as translucent
       // boxes over the picture. `ocr` advertises whether the host may offer the
       // recognition trigger (the plugin switch).
-      ocrBlocks: nativeOcrBlocks(data.textAnnotations?.ocrSupplement, data.pixelWidth, data.pixelHeight),
+      ocrBlocks,
       ocr: !!getSettings().plugins?.ocr
     }
+    // Mirror what the native window paints so export-view / PDF can include the
+    // same read-only OCR layer; ocr-visibility actions keep the flag in sync.
+    win._pinOcrBlocks = ocrBlocks
+    win._pinOcrVisible = true
     let registered = false
     try {
       registered = nativePinSession.register(pinId, {
@@ -2123,6 +2133,12 @@ function createPinDomain(deps) {
         if (!text) return { ok: false }
         clipboard.writeText(text)
         return { ok: true }
+      }
+      case 'ocr-visibility': {
+        // The native context menu toggles its text layer locally; it reports
+        // the new state so the exported view matches what is on screen.
+        win._pinOcrVisible = params.visible !== false
+        return { ok: true, ocrVisible: win._pinOcrVisible }
       }
       case 'pan': {
         const x = Number(params.x)
@@ -3873,7 +3889,10 @@ function createPinDomain(deps) {
       // A new image generation invalidates the previous recognition result and
       // its text layer; the fresh digest sidecar (if any) is the new layer.
       win._pinOcrText = ''
-      nativePinCommand(win, { type: 'ocr-blocks', blocks: nativeOcrBlocks(win._pinData.textAnnotations?.ocrSupplement, win._pinData.pixelWidth, win._pinData.pixelHeight) })
+      const ocrBlocks = nativeOcrBlocks(win._pinData.textAnnotations?.ocrSupplement, win._pinData.pixelWidth, win._pinData.pixelHeight)
+      win._pinOcrBlocks = ocrBlocks
+      win._pinOcrVisible = true
+      nativePinCommand(win, { type: 'ocr-blocks', blocks: ocrBlocks })
     }
     // The read is asynchronous now; the renderer applies whichever payload it
     // receives and ignores one for an image it already replaced.
@@ -4194,9 +4213,12 @@ function createPinDomain(deps) {
       if (action !== 'ocr') return false
       if (data.phase === 'result') {
         win._pinOcrText = typeof data.result?.text === 'string' ? data.result.text : ''
+        const blocks = nativeOcrBlocksFromResult(data.result, pin)
+        win._pinOcrBlocks = blocks
+        win._pinOcrVisible = true
         return nativePinCommand(win, {
           type: 'ocr-blocks',
-          blocks: nativeOcrBlocksFromResult(data.result, pin),
+          blocks,
           text: win._pinOcrText
         })
       }

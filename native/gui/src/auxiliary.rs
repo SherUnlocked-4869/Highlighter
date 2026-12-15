@@ -2142,6 +2142,18 @@ impl eframe::App for AuxApp {
                                     );
                                 }
                             }
+                            PinAction::OcrVisibility(visible) => {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({
+                                            "pinId": pin_id,
+                                            "action": "ocr-visibility",
+                                            "visible": visible
+                                        }),
+                                    );
+                                }
+                            }
                             PinAction::Rotate(value) => {
                                 if !pin_id.is_empty() {
                                     self.bridge.call(

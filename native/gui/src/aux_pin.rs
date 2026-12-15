@@ -999,6 +999,8 @@ pub enum PinAction {
     RecognizeText,
     /// The user asked to copy the recognized text to the clipboard.
     CopyOcrText,
+    /// The OCR text layer was shown/hidden; the host mirrors it for the view export.
+    OcrVisibility(bool),
 }
 
 /// Borrowed host services needed by [`render`].
@@ -1299,6 +1301,7 @@ fn canvas(
                 };
                 if ui.button(layer_label).clicked() {
                     state.ocr_visible = !state.ocr_visible;
+                    set_action(action, PinAction::OcrVisibility(state.ocr_visible));
                     ui.close();
                 }
                 if ui
