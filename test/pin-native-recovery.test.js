@@ -292,18 +292,21 @@ test('a failed native spawn during recovery falls back to the WebView pin', asyn
   await assert.rejects(harness.pinImages.read(imageId), /已释放/)
 })
 
-test('a retained long-capture pin still recovers into the WebView pin', async () => {
-  const harness = createHarness()
+test('a retained long-capture pin recovers into the native host with its longCapture flag', async () => {
+  const harness = createHarness({ canOpen: false })
   const first = harness.domain.createPinWindow(IMAGE, { longCapture: true })
   assert.equal(first._nativePin, undefined)
   assert.equal(harness.loads.length, 1)
   first.crash()
 
+  harness.setNativeAllowed(true)
   const result = await harness.domain.recoverPin(harness.domain.getRecoverablePins()[0].id)
   assert.equal(result.status, 'recovered')
-  assert.equal(result.window._nativePin, undefined)
-  assert.equal(harness.opened.length, 0)
-  assert.equal(harness.loads.length, 2, 'the long capture keeps its WebView pin after recovery')
+  assert.equal(result.window._nativePin, true)
+  assert.equal(harness.opened.length, 1)
+  assert.equal(harness.loads.length, 1, 'the recovered long capture no longer loads pin.html')
+  assert.equal(harness.opened[0].payload.longCapture, true)
+  assert.equal(result.window._pinData.longCapture, true)
 
   result.window.close()
   assert.equal(harness.pinImages.stats().assets, 0)

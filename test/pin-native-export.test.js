@@ -74,7 +74,8 @@ test('plan: mirrors the native pin geometry (zoom, rotation, scale factor)', () 
     viewport: { width: 100, height: 50 }, scaleFactor: 2, pan: { x: 0, y: 0 }
   })
   assert.deepEqual([scaled.width, scaled.height], [200, 100], 'output is viewport * display scale')
-  assert.deepEqual([scaled.baseWidth, scaled.baseHeight], [200, 100], 'the picture scales with it')
+  assert.deepEqual([scaled.baseWidth, scaled.baseHeight], [100, 50], '100% zoom is one source pixel per physical pixel')
+  assert.deepEqual(scaled.place, { left: 50, top: 25, width: 100, height: 50 }, 'the picture is centred in the 2x viewport')
 
   const turned = planNativePinView({
     pixelWidth: 100, pixelHeight: 50, zoom: 1, rotation: 90,
@@ -194,7 +195,7 @@ test('compose: the mirrored pan scrolls the crop and zoom-out leaves transparenc
   assert.equal(l.at(2, 2)[3], 255, 'the 1x1 picture is centred')
 })
 
-test('compose: display scaleFactor multiplies the output and the picture together', async () => {
+test('compose: display scaleFactor scales the output, while zoom 100% stays physical pixels', async () => {
   const source = await quadrantPng()
   const out = await composeNativePinView({
     image: source, pixelWidth: 2, pixelHeight: 2, zoom: 1, rotation: 0,
@@ -202,8 +203,10 @@ test('compose: display scaleFactor multiplies the output and the picture togethe
   })
   assert.deepEqual([out.width, out.height], [4, 4])
   const pixels = await rawPixels(out.bytes)
-  assert.deepEqual(pixels.at(0, 0), [255, 0, 0, 255])
-  assert.deepEqual(pixels.at(3, 3), [255, 255, 0, 255])
+  assert.equal(pixels.at(0, 0)[3], 0, 'a 2x2 picture at 100% leaves the 4x4 viewport around it transparent')
+  assert.deepEqual(pixels.at(1, 1), [255, 0, 0, 255], 'the picture is centred, one physical pixel per source pixel')
+  assert.deepEqual(pixels.at(2, 2), [255, 255, 0, 255])
+  assert.equal(pixels.at(3, 3)[3], 0)
 })
 
 // ---------------------------------------------------------------------------

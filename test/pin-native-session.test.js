@@ -268,14 +268,8 @@ test('a native window that exits on its own closes the pin it owned', () => {
   assert.deepEqual(harness.closedNative, [payload.pinId])
 })
 
-test('long captures, recognition actions and editable snapshots keep the WebView window', () => {
+test('recognition actions keep the WebView window while a plain pin goes native', () => {
   let harness = createNativeHarness()
-  let win = harness.domain.createPinWindow(IMAGE, { longCapture: true })
-  assert.equal(harness.opened.length, 0)
-  assert.equal(harness.loads.length, 1)
-  assert.equal(win._nativePin, undefined)
-
-  harness = createNativeHarness()
   harness.domain.pinFromCapture({ sender: {} }, IMAGE, {}, 'ocr')
   assert.equal(harness.opened.length, 0)
   assert.equal(harness.loads.length, 1)

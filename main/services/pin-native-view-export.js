@@ -13,10 +13,10 @@
 //
 // Geometry mirrors aux_pin::render exactly: coordinates are egui points, the
 // display scaleFactor turns them into physical pixels, the picture is drawn at
-// pixelWidth*zoom x pixelHeight*zoom points centred on the viewport centre plus
-// the clamped pan, rotated clockwise about its centre, then clipped to the
-// viewport. Layout is kept pure (planNativePinView) so the arithmetic can be
-// unit-tested without decoding pixels.
+// pixelWidth*zoom x pixelHeight*zoom PHYSICAL pixels (pixelWidth*zoom/scaleFactor
+// points) centred on the viewport centre plus the clamped pan, rotated clockwise
+// about its centre, then clipped to the viewport. Layout is kept pure
+// (planNativePinView) so the arithmetic can be unit-tested without decoding pixels.
 
 const VALID_ROTATIONS = [0, 90, 180, 270]
 // Same constant as aux_pin::MIN_VISIBLE_IMAGE (points): while the picture is
@@ -73,8 +73,11 @@ function planNativePinView(input = {}) {
   const viewportHeight = Math.max(1, Math.round(positive(viewport.height, 1)))
   const width = Math.max(1, Math.round(viewportWidth * scaleFactor))
   const height = Math.max(1, Math.round(viewportHeight * scaleFactor))
-  const baseWidth = Math.max(1, Math.round(pixelWidth * zoom * scaleFactor))
-  const baseHeight = Math.max(1, Math.round(pixelHeight * zoom * scaleFactor))
+  // zoom is the pin domain zoom: 1.0 is 100% = one source pixel per PHYSICAL
+  // pixel (aux_pin divides the point size by the display scale factor). The
+  // viewport is in DIP, so scaleFactor converts only the viewport and the pan.
+  const baseWidth = Math.max(1, Math.round(pixelWidth * zoom))
+  const baseHeight = Math.max(1, Math.round(pixelHeight * zoom))
   const sideways = rotation === 90 || rotation === 270
   const rotatedWidth = sideways ? baseHeight : baseWidth
   const rotatedHeight = sideways ? baseWidth : baseHeight

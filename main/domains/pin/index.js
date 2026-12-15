@@ -135,6 +135,25 @@ const MAX_VIEW_EXPORT_PNG_BYTES = 32 * 1024 * 1024
 const MAX_VIEW_EXPORT_DIMENSION = 16384
 const MAX_VIEW_EXPORT_PIXELS = 24000000
 const DEFAULT_VIEW_EXPORT_TIMEOUT_MS = 10000
+// ---------------------------------------------------------------------------
+// Native long-capture pins are bounded by the payload they inline: the Rust
+// host decodes the whole picture and uploads one display texture. Reuse the
+// snapshot / view-export budgets (16384 px edge, 24 MP) plus a 32 MiB source
+// bytes cap. A taller long capture keeps the WebView pin, which scrolls the
+// full-resolution CSS image.
+const NATIVE_LONG_CAPTURE_MAX_EDGE = 16384
+const NATIVE_LONG_CAPTURE_MAX_PIXELS = 24000000
+const NATIVE_LONG_CAPTURE_MAX_BYTES = 32 * 1024 * 1024
+
+function nativeLongCaptureEligible(image) {
+  const width = Math.max(0, Number(image?.size?.width) || 0)
+  const height = Math.max(0, Number(image?.size?.height) || 0)
+  const bytes = Number(image?.bytes?.length) || 0
+  if (!width || !height) return false
+  if (Math.max(width, height) > NATIVE_LONG_CAPTURE_MAX_EDGE) return false
+  if (width * height > NATIVE_LONG_CAPTURE_MAX_PIXELS) return false
+  return bytes <= NATIVE_LONG_CAPTURE_MAX_BYTES
+}
 
 function viewExportBytes(value) {
   if (Buffer.isBuffer(value)) return value
@@ -1828,8 +1847,9 @@ function createPinDomain(deps) {
   // opacity, click-through, tray entries and workspace snapshots all keep
   // reading and writing `_pinData` exactly as before. Only the OS-facing window
   // methods are redirected to the native session. Renderer-only features
-  // (annotation, OCR text overlay, live window pins, long captures) keep the
-  // WebView window through createPinWindow's eligibility checks below.
+  // (annotation, OCR text overlay, live window pins) keep the WebView window
+  // through createPinWindow's eligibility checks below. Long captures are
+  // native too, inside the payload/texture budget (aux_pin draws the strip).
   const nativePinSession = typeof getNativePinSession === 'function' ? getNativePinSession() : null
 
   function nativePinAvailable() {
@@ -1902,10 +1922,11 @@ function createPinDomain(deps) {
     const data = win._pinData
     const bounds = readPinBounds(win)
     if (!bounds) return false
-    // The native toolbar's annotate entry. Long captures, editable snapshots and
-    // OCR text layers stay WebView-only (the eligibility gate above already keeps
-    // them off this host); a native live pin is eligible because the annotate
-    // action freezes its live session first, like the WebView context menu does.
+    // The native toolbar's annotate entry. Long captures keep it off (the strip
+    // is not re-annotated through the capture editor), as do editable snapshots
+    // and OCR text layers (the eligibility gate above already keeps those off
+    // this host); a native live pin is eligible because the annotate action
+    // freezes its live session first, like the WebView context menu does.
     const annotate = !data.longCapture && !data.pinEditable && !data.textAnnotations
     const payload = {
       pinId,
@@ -1913,6 +1934,9 @@ function createPinDomain(deps) {
       width: data.pixelWidth,
       height: data.pixelHeight,
       scale: data.zoom,
+      // Long-capture strips scroll (wheel), open on their top edge and never
+      // rotate: aux_pin keys those behaviours off this flag.
+      longCapture: data.longCapture === true,
       rotation: data.rotation,
       opacity: data.opacity,
       alwaysOnTop: data.alwaysOnTop !== false,
@@ -2007,6 +2031,31 @@ function createPinDomain(deps) {
       case 'export-pdf':
         void exportPinToPdf(win).catch((error) => log('Pin PDF export failed:', error.message))
         return { ok: true }
+      case 'split': {
+        // WebView parity for the context menu's split-image entry. A live pin
+        // freezes to its last frame through exportAnnotatedPin; a native still
+        // pin has no renderer composition, so its stored original bytes are the
+        // split source (identical to the WebView full-view export of a bitmap).
+        if (live.get(win)) {
+          void Promise.resolve(exportAnnotatedPin(win, 'split'))
+            .catch((error) => log('Pin split failed:', error.message))
+          return { ok: true }
+        }
+        if (!imageSplitOpener) return { ok: false }
+        const data = win._pinData
+        const imageId = data.imageId
+        return (async () => {
+          try {
+            const { bytes } = await pinImages.read(imageId)
+            if (win.isDestroyed() || !win._pinData || win._pinData.imageId !== imageId) return { ok: false }
+            await imageSplitOpener.open({ imageData: bytes, meta: data.meta })
+            return { ok: true }
+          } catch (error) {
+            log('Pin split failed:', error.message)
+            return { ok: false }
+          }
+        })()
+      }
       case 'pan': {
         const x = Number(params.x)
         const y = Number(params.y)
@@ -2035,6 +2084,10 @@ function createPinDomain(deps) {
         return { ok: true, zoom: win._pinData.zoom }
       }
       case 'rotate': {
+        // Long captures never rotate (rotatePin is a no-op for them and the
+        // native toolbar/menu/R key hide the entry); refuse a stale request
+        // without disturbing the native view state.
+        if (win._pinData.longCapture) return { ok: true, rotation: win._pinData.rotation }
         const target = normalizePinRotation(Number(params.value) || 0)
         const delta = (target - normalizePinRotation(win._pinData.rotation) + 360) % 360
         if (delta) {
@@ -3638,8 +3691,10 @@ function createPinDomain(deps) {
       attachPinDisplayWatchers()
       notifyPinLayoutChanged({ kind: 'added', id: windowKey })
       // A plain bitmap pin can live in its own native process. Every renderer-only
-      // feature (recognition actions, editable snapshots, live pins, long captures)
-      // is excluded here and keeps the WebView window, so nothing is half-wired.
+      // feature (recognition actions, editable snapshots, live pins) is excluded
+      // here and keeps the WebView window, so nothing is half-wired. Long captures
+      // are native inside the bounded budget below (they scroll/pan there and
+      // never rotate).
       // Crash recovery passes `reuseImageId`: the rebuilt window is a flat bitmap pin
       // (the editable snapshot does not survive a crash), so it is eligible too — the
       // retained store reference is the same picture the payload inlines; recoverPin
@@ -3653,8 +3708,11 @@ function createPinDomain(deps) {
       // controls), so without the opt-in it keeps the WebView window.
       const liveEligible = meta?.liveClean !== true ||
         (typeof canOpenNativeLivePin === 'function' && canOpenNativeLivePin() === true)
+      // Long captures are native too, inside the bounded payload/texture budget;
+      // the whole strip scrolls on the native host instead of the WebView body.
+      const longCaptureEligible = !longCapture || nativeLongCaptureEligible(image)
       const useNativePin = !options.disableNative && !options.editableSnapshot &&
-        !meta?.longCapture && !hasTextLayer && liveEligible &&
+        longCaptureEligible && !hasTextLayer && liveEligible &&
         nativePinAvailable() && startNativePinWindow(win, image)
       if (useNativePin) return win
       win.loadFile(pagePath)?.catch((error) => {
@@ -4334,6 +4392,10 @@ module.exports = {
   MAX_VIEW_EXPORT_PNG_BYTES,
   MAX_VIEW_EXPORT_DIMENSION,
   MAX_VIEW_EXPORT_PIXELS,
+  NATIVE_LONG_CAPTURE_MAX_EDGE,
+  NATIVE_LONG_CAPTURE_MAX_PIXELS,
+  NATIVE_LONG_CAPTURE_MAX_BYTES,
+  nativeLongCaptureEligible,
   normalizeViewExportCommand,
   pinViewExportFailureKey,
   viewExportResultCode,

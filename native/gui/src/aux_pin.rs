@@ -68,6 +68,14 @@ pub const MAX_EDGE: u32 = 65_535;
 /// for display only, never re-encoded. Kept at the smallest limit egui hosts
 /// are guaranteed to support (the headless harness uses 2048 as well).
 pub const TEXTURE_MAX_SIDE: u32 = 2048;
+/// Longest side uploaded to the texture cache for a long-capture strip. The
+/// strip only starts at width-fit zoom (one screen-width slice), so a larger
+/// cap keeps the text legible; eframe requests an 8192 texture dimension for
+/// its wgpu device (see egui-wgpu `WgpuSetupCreateNew`).
+pub const LONG_CAPTURE_TEXTURE_MAX_SIDE: u32 = 8192;
+/// Smallest / largest OS display scale factor accepted from egui viewport info.
+pub const MIN_SCALE_FACTOR: f32 = 0.25;
+pub const MAX_SCALE_FACTOR: f32 = 4.0;
 
 const TEXTURE_KEY_PREFIX: &str = "pin-source";
 const TOOLBAR_MAX_WIDTH: f32 = 760.0;
@@ -110,6 +118,9 @@ pub struct PinPayload {
     /// passes `true` for annotatable pins: the host answers `pin.action annotate`
     /// by reopening the capture editor on the pin's pixels.
     pub annotate: bool,
+    /// Long-capture strip: wheel scrolls instead of zooming, the view opens on
+    /// the top edge and rotation stays disabled, like the WebView body.long-capture.
+    pub long_capture: bool,
 }
 
 impl Default for PinPayload {
@@ -125,6 +136,7 @@ impl Default for PinPayload {
             scale: 1.0,
             source: String::new(),
             annotate: true,
+            long_capture: false,
         }
     }
 }
@@ -182,6 +194,10 @@ impl PinPayload {
             .get("annotate")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(true);
+        let long_capture = json
+            .get("longCapture")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
         Self {
             image,
             width,
@@ -193,6 +209,7 @@ impl PinPayload {
             scale,
             source,
             annotate,
+            long_capture,
         }
     }
 
@@ -309,6 +326,9 @@ pub struct PinState {
     decode_failed: bool,
     canvas_size: Vec2,
     image_rect: Rect,
+    long_capture: bool,
+    display_scale_factor: f32,
+    anchor_top: bool,
 }
 
 impl Default for PinState {
@@ -331,6 +351,9 @@ impl Default for PinState {
             decode_failed: false,
             canvas_size: Vec2::ZERO,
             image_rect: Rect::ZERO,
+            long_capture: false,
+            display_scale_factor: 1.0,
+            anchor_top: false,
         }
     }
 }
@@ -377,6 +400,37 @@ impl PinState {
         &self.source
     }
 
+    pub fn long_capture(&self) -> bool {
+        self.long_capture
+    }
+
+    pub fn display_scale_factor(&self) -> f32 {
+        self.display_scale_factor
+    }
+
+    /// Adopt the OS display scale factor reported by egui viewport info.
+    /// `1.0` is a 100% display; on a 125% display one point is 1.25 pixels.
+    pub fn set_display_scale_factor(&mut self, value: f32) -> bool {
+        if !value.is_finite() || value <= 0.0 {
+            return false;
+        }
+        let value = value.clamp(MIN_SCALE_FACTOR, MAX_SCALE_FACTOR);
+        if (value - self.display_scale_factor).abs() <= f32::EPSILON {
+            return false;
+        }
+        self.display_scale_factor = value;
+        true
+    }
+
+    /// Longest side uploaded to the texture cache for the current picture.
+    pub fn texture_max_side(&self) -> u32 {
+        if self.long_capture {
+            LONG_CAPTURE_TEXTURE_MAX_SIDE
+        } else {
+            TEXTURE_MAX_SIDE
+        }
+    }
+
     pub fn pan(&self) -> Vec2 {
         self.pan
     }
@@ -413,9 +467,8 @@ impl PinState {
         if size.x <= 0.0 || size.y <= 0.0 || viewport.x <= 0.0 || viewport.y <= 0.0 {
             return clamp_zoom(self.zoom);
         }
-        (viewport.x / size.x)
-            .min(viewport.y / size.y)
-            .clamp(MIN_ZOOM, MAX_ZOOM)
+        let fit = (viewport.x / size.x).min(viewport.y / size.y) * self.display_scale_factor;
+        fit.clamp(MIN_ZOOM, MAX_ZOOM)
     }
 
     /// Set the display scale. Returns `true` when the value actually changed.
@@ -480,6 +533,34 @@ impl PinState {
         self.pan = Vec2::ZERO;
     }
 
+    /// The zoom at which the picture exactly fills the viewport width: the
+    /// width-fit state a long-capture strip starts in.
+    pub fn width_fit_zoom(&self, viewport: Vec2) -> f32 {
+        if self.width == 0 || self.height == 0 {
+            return clamp_zoom(self.zoom);
+        }
+        let size = self.rotated_source_size();
+        if size.x <= 0.0 || viewport.x <= 0.0 {
+            return clamp_zoom(self.zoom);
+        }
+        (viewport.x / size.x * self.display_scale_factor).clamp(MIN_ZOOM, MAX_ZOOM)
+    }
+
+    /// The picture size in egui points at the current zoom and display scale.
+    fn display_size(&self) -> Vec2 {
+        let scale = self.zoom / self.display_scale_factor.max(MIN_SCALE_FACTOR);
+        Vec2::new(self.width.max(1) as f32, self.height.max(1) as f32) * scale
+    }
+
+    fn rotated_display_size(&self) -> Vec2 {
+        let size = self.display_size();
+        if self.rotation.rem_euclid(180) == 90 {
+            Vec2::new(size.y, size.x)
+        } else {
+            size
+        }
+    }
+
     fn rotated_source_size(&self) -> Vec2 {
         let width = self.width.max(1) as f32;
         let height = self.height.max(1) as f32;
@@ -514,6 +595,8 @@ impl PinState {
         self.source = payload.source.clone();
         self.pan = Vec2::ZERO;
         self.pointer_entered = false;
+        self.long_capture = payload.long_capture;
+        self.anchor_top = payload.long_capture;
         self.toolbar_visible = !payload.click_through;
         self.source_signature = signature;
         self.texture_key = match signature {
@@ -693,6 +776,8 @@ pub enum PinAction {
     ExportView,
     /// The user asked to export the current view as a PDF.
     ExportPdf,
+    /// The user asked to open the image-split editor on the pin's picture.
+    Split,
 }
 
 /// Borrowed host services needed by [`render`].
@@ -720,6 +805,15 @@ pub fn render(
     ctx: &mut PinCtx<'_>,
 ) -> PinAction {
     state.sync_payload(payload);
+    // egui geometry is in points; the pin domain sizes its window in points too
+    // (baseWidth = pixelWidth / scaleFactor), so the display scale factor has to
+    // divide the picture size as well. 100% zoom is one source pixel per physical
+    // pixel at any display scaling, the same contract as the WebView pin.
+    let display_scale = ui
+        .ctx()
+        .native_pixels_per_point()
+        .unwrap_or_else(|| ui.ctx().pixels_per_point());
+    state.set_display_scale_factor(display_scale);
     let viewport = ui.max_rect();
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     ui.painter()
@@ -814,7 +908,7 @@ fn keyboard_action(
         set_action(action, PinAction::Save);
         return;
     }
-    if rotate {
+    if rotate && !state.long_capture {
         state.rotation = normalize_rotation(state.rotation + 90);
         state.pan = Vec2::ZERO;
         set_action(action, PinAction::Rotate(state.rotation));
@@ -880,10 +974,15 @@ fn canvas(
         return;
     }
     let bytes = payload.image.as_deref().unwrap_or_default();
+    // Never exceed what the renderer can actually upload: egui reports the
+    // backend max texture side in its input (the headless harness reports 2048).
+    let texture_limit = state
+        .texture_max_side()
+        .min(ui.input(|input| input.max_texture_side).max(1) as u32);
     let max_side = if state.width == 0 || state.height == 0 {
-        TEXTURE_MAX_SIDE
+        texture_limit
     } else {
-        state.width.max(state.height).clamp(1, TEXTURE_MAX_SIDE)
+        state.width.max(state.height).clamp(1, texture_limit)
     };
     let texture = {
         let images = &mut *ctx.images;
@@ -945,6 +1044,10 @@ fn canvas(
                 set_action(action, PinAction::Save);
                 ui.close();
             }
+            if ui.button(pick(lang, "拆分图片", "Split image")).clicked() {
+                set_action(action, PinAction::Split);
+                ui.close();
+            }
             if ui
                 .button(pick(lang, "导出当前视图", "Export current view"))
                 .clicked()
@@ -957,7 +1060,8 @@ fn canvas(
                 ui.close();
             }
             ui.separator();
-            if ui.button(pick(lang, "旋转 90°", "Rotate 90°")).clicked() {
+            if !state.long_capture && ui.button(pick(lang, "旋转 90°", "Rotate 90°")).clicked()
+            {
                 state.rotation = normalize_rotation(state.rotation + 90);
                 state.pan = Vec2::ZERO;
                 set_action(action, PinAction::Rotate(state.rotation));
@@ -1010,7 +1114,14 @@ fn canvas(
     if !state.click_through {
         // At fit scale the picture fills the window, so a drag moves the window
         // (the WebView pin's drag behaviour). Zoomed in, a drag pans the picture.
-        let fit = state.fit_zoom(viewport.size());
+        // A long-capture strip starts at width fit, which is larger than the
+        // whole-strip fit: it is still the "window drag" state (the WebView
+        // long-capture body is moved by dragging too and scrolls on the wheel).
+        let fit = if state.long_capture {
+            state.width_fit_zoom(viewport.size())
+        } else {
+            state.fit_zoom(viewport.size())
+        };
         let window_drag = state.zoom <= fit + 0.001;
         if response.drag_stopped() && !window_drag {
             pan_drag_stopped = true;
@@ -1040,7 +1151,22 @@ fn canvas(
                 if wheel.abs() > f32::EPSILON {
                     if let Some(anchor) = ui.input(|input| input.pointer.hover_pos()) {
                         if viewport.contains(anchor) {
-                            zoom_around(state, viewport.center(), anchor, wheel, action);
+                            if state.long_capture {
+                                // WebView long captures scroll (pin.js skips wheel zoom
+                                // for them): move the strip vertically instead.
+                                let before = state.pan;
+                                state.pan.y += wheel;
+                                state.pan = clamp_scroll_pan(
+                                    state.pan,
+                                    state.rotated_display_size(),
+                                    viewport.size(),
+                                );
+                                if state.pan != before {
+                                    set_action(action, PinAction::PanTo(state.pan));
+                                }
+                            } else {
+                                zoom_around(state, viewport.center(), anchor, wheel, action);
+                            }
                         }
                     }
                 }
@@ -1048,13 +1174,26 @@ fn canvas(
         }
     }
 
-    let base_size = Vec2::new(state.width.max(1) as f32, state.height.max(1) as f32) * state.zoom;
-    let rotated_size = if state.rotation.rem_euclid(180) == 90 {
-        Vec2::new(base_size.y, base_size.x)
+    let base_size = state.display_size();
+    let rotated_size = state.rotated_display_size();
+    // A long-capture strip opens on its top edge (the WebView body starts at
+    // scrollTop = 0) instead of the centred view an ordinary pin uses.
+    if state.anchor_top {
+        state.anchor_top = false;
+        if state.long_capture {
+            state.pan = clamp_scroll_pan(
+                Vec2::new(0.0, (rotated_size.y - viewport.height()) / 2.0),
+                rotated_size,
+                viewport.size(),
+            );
+            set_action(action, PinAction::PanTo(state.pan));
+        }
+    }
+    state.pan = if state.long_capture {
+        clamp_scroll_pan(state.pan, rotated_size, viewport.size())
     } else {
-        base_size
+        clamp_pan(state.pan, rotated_size, viewport.size())
     };
-    state.pan = clamp_pan(state.pan, rotated_size, viewport.size());
     if pan_drag_stopped {
         // The host mirrors the pan so "export the current view" composes the same
         // picture. The wheel-zoom path carries the pan on its ZoomTo action.
@@ -1106,6 +1245,20 @@ fn clamp_pan(pan: Vec2, image: Vec2, viewport: Vec2) -> Vec2 {
         } else {
             (image / 2.0 + viewport / 2.0 - MIN_VISIBLE_IMAGE).max(0.0)
         };
+        offset.clamp(-limit, limit)
+    };
+    Vec2::new(
+        axis(pan.x, image.x, viewport.x),
+        axis(pan.y, image.y, viewport.y),
+    )
+}
+
+/// Scroll bounds for a long-capture strip: the visible slice may not leave the
+/// picture (no blank margin like the free pan clamp above), so the wheel scroll
+/// stops exactly at the top and bottom edges like the WebView scroll container.
+fn clamp_scroll_pan(pan: Vec2, image: Vec2, viewport: Vec2) -> Vec2 {
+    let axis = |offset: f32, image: f32, viewport: f32| -> f32 {
+        let limit = ((image - viewport) / 2.0).max(0.0);
         offset.clamp(-limit, limit)
     };
     Vec2::new(
@@ -1266,14 +1419,15 @@ fn toolbar(
         state.pan = Vec2::ZERO;
         set_action(action, PinAction::ZoomTo(state.zoom));
     }
-    if tool_button(
-        &mut row1,
-        palette,
-        pick(lang, "旋转", "Rotate"),
-        ButtonKind::Subtle,
-    )
-    .on_hover_text(pick(lang, "旋转 90°（R）", "Rotate 90° (R)"))
-    .clicked()
+    if !state.long_capture
+        && tool_button(
+            &mut row1,
+            palette,
+            pick(lang, "旋转", "Rotate"),
+            ButtonKind::Subtle,
+        )
+        .on_hover_text(pick(lang, "旋转 90°（R）", "Rotate 90° (R)"))
+        .clicked()
     {
         state.rotation = normalize_rotation(state.rotation + 90);
         state.pan = Vec2::ZERO;

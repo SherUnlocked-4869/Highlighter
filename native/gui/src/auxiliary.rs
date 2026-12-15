@@ -2106,6 +2106,17 @@ impl eframe::App for AuxApp {
                                     );
                                 }
                             }
+                            PinAction::Split => {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({
+                                            "pinId": pin_id,
+                                            "action": "split"
+                                        }),
+                                    );
+                                }
+                            }
                             PinAction::Rotate(value) => {
                                 if !pin_id.is_empty() {
                                     self.bridge.call(

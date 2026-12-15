@@ -15,7 +15,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use highlighter_gui::aux_pin::{
     apply_image_command, normalize_rotation, render, PinAction, PinCtx, PinPayload, PinState,
-    MAX_ZOOM, MIN_OPACITY, MIN_ZOOM, ZOOM_STEP,
+    LONG_CAPTURE_TEXTURE_MAX_SIDE, MAX_ZOOM, MIN_OPACITY, MIN_ZOOM, TEXTURE_MAX_SIDE, ZOOM_STEP,
 };
 use highlighter_gui::i18n::Language;
 use highlighter_gui::icons::IconCache;
@@ -96,9 +96,20 @@ fn build_harness_sized(
     width: u32,
     height: u32,
 ) -> Harness<'static, PinWindow> {
+    build_harness_with_ppp(payload, mode, lang, width, height, 1.0)
+}
+
+fn build_harness_with_ppp(
+    payload: PinPayload,
+    mode: Mode,
+    lang: Language,
+    width: u32,
+    height: u32,
+    pixels_per_point: f32,
+) -> Harness<'static, PinWindow> {
     Harness::builder()
         .with_size(egui::vec2(width as f32, height as f32))
-        .with_pixels_per_point(1.0)
+        .with_pixels_per_point(pixels_per_point)
         .with_theme(match mode {
             Mode::Light => egui::Theme::Light,
             Mode::Dark => egui::Theme::Dark,
@@ -228,6 +239,7 @@ fn base_payload() -> PinPayload {
         scale: 1.0,
         source: "capture".to_owned(),
         annotate: true,
+        long_capture: false,
     }
 }
 
@@ -1168,4 +1180,249 @@ fn context_menu_offers_the_view_export_commands() {
     pdf.get_by_label("导出 PDF").click();
     pdf.run();
     assert!(pdf.state().actions.contains(&PinAction::ExportPdf));
+}
+
+// ---------------------------------------------------------------------------
+// Long-capture strips and the display scale factor
+// ---------------------------------------------------------------------------
+
+fn striped_png(width: u32, height: u32) -> Vec<u8> {
+    let mut png = image::RgbaImage::new(width, height);
+    for (x, y, pixel) in png.enumerate_pixels_mut() {
+        *pixel = image::Rgba([(x % 251) as u8, (y % 251) as u8, 0x40, 0xff]);
+    }
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(png)
+        .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .expect("encode the long strip PNG");
+    bytes
+}
+
+/// A 120x600 long capture at zoom 6: 720 points wide = width fit for the
+/// 720x560 test window, and 3600 points tall (far taller than the viewport).
+fn long_capture_payload() -> PinPayload {
+    PinPayload {
+        image: Some(striped_png(120, 600)),
+        width: 120,
+        height: 600,
+        opacity: 1.0,
+        always_on_top: true,
+        click_through: false,
+        rotation: 0,
+        scale: 6.0,
+        source: "long-capture".to_owned(),
+        annotate: false,
+        long_capture: true,
+    }
+}
+
+#[test]
+fn long_capture_payload_parses_and_defaults_to_false() {
+    assert!(PinPayload::parse(&serde_json::json!({ "longCapture": true })).long_capture);
+    assert!(!PinPayload::default().long_capture);
+    assert!(!PinPayload::parse(&serde_json::json!({})).long_capture);
+    assert!(!PinPayload::parse(&serde_json::json!({ "longCapture": "yes" })).long_capture);
+}
+
+#[test]
+fn a_long_capture_opens_on_its_top_edge_and_scrolls_on_the_wheel() {
+    let mut harness = build_harness(long_capture_payload(), Mode::Light, Language::ZhCn);
+    harness.run();
+    assert!(harness.state().pin.long_capture());
+    assert_eq!(
+        harness.state().pin.texture_max_side(),
+        LONG_CAPTURE_TEXTURE_MAX_SIDE
+    );
+    assert_ne!(TEXTURE_MAX_SIDE, LONG_CAPTURE_TEXTURE_MAX_SIDE);
+    let rect = harness.state().pin.image_rect();
+    assert!(
+        approx(rect.top(), 0.0),
+        "the strip opens at its top edge, got {rect:?}"
+    );
+    assert!(approx(rect.width(), 720.0));
+    assert!(approx(rect.height(), 3600.0));
+    assert!(approx(harness.state().pin.pan().y, 1520.0));
+    assert!(
+        harness
+            .state()
+            .actions
+            .iter()
+            .any(|action| matches!(action, PinAction::PanTo(pan) if approx(pan.y, 1520.0))),
+        "the initial top offset is mirrored to the host for the view export"
+    );
+
+    let before = harness.state().pin.pan();
+    let pointer = egui::pos2(WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(pointer));
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -40.0),
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.run();
+    assert!(
+        harness.state().pin.pan().y < before.y,
+        "wheel down scrolls the strip down (instead of zooming)"
+    );
+    assert!(harness.state().pin.image_rect().top() < 0.0);
+    assert!(
+        harness
+            .state()
+            .actions
+            .iter()
+            .any(|action| matches!(action, PinAction::PanTo(pan) if pan.y < before.y - 1.0)),
+        "a wheel scroll mirrors the pan to the host"
+    );
+
+    for _ in 0..64 {
+        harness.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+    // `step` (not `run`): the pointer is still over the canvas and the tooltip
+    // repaint request would otherwise trip the harness max-steps guard.
+    harness.step();
+    assert!(
+        approx(harness.state().pin.pan().y, -1520.0),
+        "scroll stops at the bottom edge"
+    );
+    assert!(approx(
+        harness.state().pin.image_rect().bottom(),
+        HEIGHT as f32
+    ));
+}
+
+#[test]
+fn a_long_capture_hides_rotation_and_ignores_its_shortcuts() {
+    let mut harness = build_harness(long_capture_payload(), Mode::Light, Language::ZhCn);
+    harness.run();
+    assert_eq!(harness.query_all_by_label("旋转").count(), 0);
+    harness.key_press(egui::Key::R);
+    harness.run();
+    assert_eq!(harness.state().pin.rotation(), 0);
+    assert!(!harness
+        .state()
+        .actions
+        .iter()
+        .any(|action| matches!(action, PinAction::Rotate(_))));
+    harness.get_by_label("贴图画面").click_secondary();
+    harness.run();
+    assert_eq!(harness.query_all_by_label("旋转 90°").count(), 0);
+    assert!(harness.get_all_by_label("复制原图").count() >= 1);
+}
+
+#[test]
+fn a_long_capture_drags_the_window_at_width_fit_and_pans_once_zoomed_in() {
+    let mut harness = build_harness(long_capture_payload(), Mode::Light, Language::ZhCn);
+    harness.run();
+    let centre = egui::pos2(WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(centre));
+    harness.step();
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: centre,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.step();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(centre + egui::vec2(24.0, 30.0)));
+    harness.step();
+    let start_drag = harness
+        .output()
+        .viewport_output
+        .values()
+        .flat_map(|output| output.commands.iter())
+        .any(|command| matches!(command, egui::ViewportCommand::StartDrag));
+    assert!(
+        start_drag,
+        "at width fit a drag moves the window, like the WebView long-capture body"
+    );
+    assert!(approx(harness.state().pin.pan().y, 1520.0));
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: centre + egui::vec2(24.0, 30.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.step();
+
+    click_label(&mut harness, "放大");
+    let zoomed = harness.state().pin.zoom();
+    assert!(
+        zoomed
+            > harness
+                .state()
+                .pin
+                .width_fit_zoom(egui::vec2(WIDTH as f32, HEIGHT as f32)),
+        "zoom {zoomed} should exceed width fit"
+    );
+    let before = harness.state().pin.pan();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(centre));
+    harness.step();
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: centre,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.step();
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(centre + egui::vec2(0.0, -24.0)));
+    harness.step();
+    assert_ne!(
+        harness.state().pin.pan(),
+        before,
+        "zoomed in, a drag pans the strip"
+    );
+}
+
+#[test]
+fn display_scale_factor_sizes_the_picture_in_points_not_source_pixels() {
+    let mut harness =
+        build_harness_with_ppp(base_payload(), Mode::Light, Language::ZhCn, 480, 300, 1.25);
+    harness.run();
+    assert!(approx(harness.state().pin.display_scale_factor(), 1.25));
+    let rect = harness.state().pin.image_rect();
+    assert!(
+        approx(rect.width(), 384.0),
+        "480 source pixels at 100% are 384 points on a 125% display, got {}",
+        rect.width()
+    );
+    assert!(approx(rect.height(), 240.0));
+    assert!(approx(
+        harness.state().pin.fit_zoom(egui::vec2(480.0, 300.0)),
+        1.25
+    ));
+    assert!(approx(
+        harness.state().pin.width_fit_zoom(egui::vec2(480.0, 300.0)),
+        1.25
+    ));
+}
+
+#[test]
+fn the_context_menu_offers_split_image_on_a_long_capture_too() {
+    let mut harness = build_harness(long_capture_payload(), Mode::Light, Language::ZhCn);
+    harness.run();
+    harness.get_by_label("贴图画面").click_secondary();
+    harness.run();
+    assert!(harness.get_all_by_label("拆分图片").count() >= 1);
+    harness.get_by_label("拆分图片").click();
+    harness.run();
+    assert!(harness.state().actions.contains(&PinAction::Split));
 }
