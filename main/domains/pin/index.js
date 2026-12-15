@@ -199,6 +199,49 @@ function nativeOcrBlocksFromResult(result, pin) {
   return nativeOcrBlocks(blocks, pin.pixelWidth, pin.pixelHeight)
 }
 
+// A translate result goes through OcrTextOverlay's translated mode on the
+// WebView: every translated paragraph replaces its source lines at the
+// paragraph's union quad (score 1), while an untranslated paragraph (failed or
+// pending) falls back to its source lines. Select the same blocks for the
+// native read-only layer so both hosts show the translated text.
+function nativeTranslatedBlocksFromResult(result, pin) {
+  const sourceWidth = Number(result?.imageWidth) || pin.pixelWidth
+  const sourceHeight = Number(result?.imageHeight) || pin.pixelHeight
+  const scaleX = pin.pixelWidth / sourceWidth
+  const scaleY = pin.pixelHeight / sourceHeight
+  const scalePoints = (points) => (Array.isArray(points) ? points.slice(0, 4).map((point) => ({
+    x: Number(point?.x) * scaleX, y: Number(point?.y) * scaleY
+  })) : [])
+  const block = (text, score, points) => ({
+    text: typeof text === 'string' ? text : '',
+    text_score: score,
+    box_points: scalePoints(points)
+  })
+  const blocks = []
+  if (Array.isArray(result?.paragraphs)) {
+    const originals = new Map((Array.isArray(result.textBlocks) ? result.textBlocks : [])
+      .filter((entry) => entry && entry.lineId)
+      .map((entry) => [entry.lineId, entry]))
+    for (const paragraph of result.paragraphs) {
+      const quad = Array.isArray(paragraph?.quad?.points) ? paragraph.quad.points : null
+      if (typeof paragraph?.translation === 'string' && paragraph.translation.trim() && quad) {
+        blocks.push(block(paragraph.translation, 1, quad))
+        continue
+      }
+      for (const line of (Array.isArray(paragraph?.lines) ? paragraph.lines : [])) {
+        const original = originals.get(line?.lineId)
+        if (original) blocks.push(block(original.text, original.text_score, original.box_points))
+        else if (Array.isArray(line?.sourceQuad?.points)) blocks.push(block(line.text, 1, line.sourceQuad.points))
+      }
+    }
+  } else {
+    for (const entry of (Array.isArray(result?.textBlocks) ? result.textBlocks : [])) {
+      blocks.push(block(entry?.text, entry?.text_score, entry?.box_points))
+    }
+  }
+  return nativeOcrBlocks(blocks, pin.pixelWidth, pin.pixelHeight)
+}
+
 function viewExportBytes(value) {
   if (Buffer.isBuffer(value)) return value
   if (value instanceof ArrayBuffer) return Buffer.from(value)
@@ -2123,9 +2166,10 @@ function createPinDomain(deps) {
           }
         })()
       }
-      case 'ocr': {
+      case 'ocr':
+      case 'translate': {
         if (win._pinRecognition || !recognizePin || !getSettings().plugins?.ocr) return { ok: false }
-        void runPinRecognition(win, 'ocr')
+        void runPinRecognition(win, action)
         return { ok: true }
       }
       case 'copy-ocr-text': {
@@ -4172,11 +4216,12 @@ function createPinDomain(deps) {
     const captureWindow = BrowserWindow.fromWebContents(event.sender)
     const editingPinWindow = captureWindow?._editingPinWindow
     ensureCanPin(!!editingPinWindow)
-    // Translate/annotate recognition and editable snapshots still need the
-    // WebView renderer. The ocr action goes native: after `ready` the native pin
-    // runs the same recognition and receives the read-only box overlay through
-    // its pin session (see publishNative above).
-    const nativeRecognize = recognitionAction === 'ocr'
+    // The ocr and translate actions go native: after `ready` the native pin
+    // runs the same recognition and receives the read-only text layer through
+    // its pin session (OCR blocks, or the translated paragraph blocks). Annotate
+    // recognition (editable text layers) and editable snapshots still need the
+    // WebView renderer.
+    const nativeRecognize = recognitionAction === 'ocr' || recognitionAction === 'translate'
     const createOptions = ((recognitionAction && !nativeRecognize) || options.editableSnapshot)
       ? { ...options, disableNative: true }
       : options
@@ -4207,19 +4252,38 @@ function createPinDomain(deps) {
       win._pinData?.imageId === pin.imageId &&
       (action !== 'translate' || getSettings().ai?.targetLanguage === targetLanguage)
     // The native pin has no WebView to receive `pin:recognition`, so the same
-    // phases go through its pin session: an ocr result becomes the read-only
-    // box overlay command, everything else a small status badge.
+    // phases go through its pin session: ocr/translate results become the
+    // read-only text layer command, everything else a small status badge.
     const publishNative = (data) => {
-      if (action !== 'ocr') return false
+      if (action !== 'ocr' && action !== 'translate') return false
+      const blocksFrom = (result) => (action === 'translate'
+        ? nativeTranslatedBlocksFromResult(result, pin)
+        : nativeOcrBlocksFromResult(result, pin))
       if (data.phase === 'result') {
         win._pinOcrText = typeof data.result?.text === 'string' ? data.result.text : ''
-        const blocks = nativeOcrBlocksFromResult(data.result, pin)
+        const blocks = blocksFrom(data.result)
         win._pinOcrBlocks = blocks
         win._pinOcrVisible = true
         return nativePinCommand(win, {
           type: 'ocr-blocks',
           blocks,
           text: win._pinOcrText
+        })
+      }
+      // Translation streams partial paragraph results: mirror the WebView by
+      // replacing the layer as paragraphs finish while the badge says translating.
+      if (action === 'translate' &&
+          (data.phase === 'translating' || data.phase === 'translation-failed') && data.result) {
+        const blocks = blocksFrom(data.result)
+        win._pinOcrBlocks = blocks
+        win._pinOcrVisible = true
+        if (data.phase === 'translation-failed' && typeof data.result.text === 'string') {
+          win._pinOcrText = data.result.text
+        }
+        nativePinCommand(win, {
+          type: 'ocr-blocks',
+          blocks,
+          text: typeof data.result.text === 'string' ? data.result.text : ''
         })
       }
       return nativePinCommand(win, { type: 'ocr-status', phase: data.phase })

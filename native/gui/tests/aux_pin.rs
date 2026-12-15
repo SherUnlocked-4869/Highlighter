@@ -1655,6 +1655,69 @@ fn ocr_commands_set_blocks_and_the_status_badge() {
 }
 
 #[test]
+fn translating_and_translation_failed_statuses_use_their_own_copy() {
+    let mut harness = build_harness(ocr_payload(), Mode::Light, Language::ZhCn);
+    harness.run();
+    {
+        let window = harness.state_mut();
+        assert!(apply_ocr_command(
+            &mut window.pin,
+            &serde_json::json!({"type": "ocr-status", "phase": "translating"})
+        ));
+    }
+    assert_eq!(harness.state().pin.ocr_status(), OcrStatus::Translating);
+    harness.run();
+    assert!(harness.get_all_by_label("正在翻译…").count() >= 1);
+    assert_eq!(harness.query_all_by_label("正在识别文字…").count(), 0);
+
+    {
+        let window = harness.state_mut();
+        assert!(apply_ocr_command(
+            &mut window.pin,
+            &serde_json::json!({"type": "ocr-status", "phase": "translation-failed"})
+        ));
+    }
+    assert_eq!(
+        harness.state().pin.ocr_status(),
+        OcrStatus::TranslationFailed
+    );
+    harness.run();
+    assert!(harness.get_all_by_label("翻译失败").count() >= 1);
+
+    let mut english = build_harness(ocr_payload(), Mode::Light, Language::EnUs);
+    english.run();
+    {
+        let window = english.state_mut();
+        assert!(apply_ocr_command(
+            &mut window.pin,
+            &serde_json::json!({"type": "ocr-status", "phase": "translating"})
+        ));
+    }
+    english.run();
+    assert!(english.get_all_by_label("Translating…").count() >= 1);
+}
+
+#[test]
+fn the_context_menu_offers_native_translation() {
+    let mut harness = build_harness(ocr_payload(), Mode::Light, Language::ZhCn);
+    harness.run();
+    harness.get_by_label("贴图画面").click_secondary();
+    harness.run();
+    assert!(harness.get_all_by_label("翻译文字").count() >= 1);
+    harness.get_by_label("翻译文字").click();
+    harness.run();
+    assert!(harness.state().actions.contains(&PinAction::TranslateText));
+
+    let mut payload = base_payload();
+    payload.ocr = false;
+    let mut off = build_harness(payload, Mode::Light, Language::ZhCn);
+    off.run();
+    off.get_by_label("贴图画面").click_secondary();
+    off.run();
+    assert_eq!(off.query_all_by_label("翻译文字").count(), 0);
+}
+
+#[test]
 fn the_toolbar_and_context_menu_expose_native_ocr_and_the_text_layer() {
     let mut harness = build_harness(ocr_payload(), Mode::Light, Language::ZhCn);
     harness.run();

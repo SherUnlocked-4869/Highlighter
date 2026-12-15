@@ -268,20 +268,21 @@ test('a native window that exits on its own closes the pin it owned', () => {
   assert.deepEqual(harness.closedNative, [payload.pinId])
 })
 
-test('translate and annotate recognition keep the WebView window while ocr goes native', () => {
-  for (const action of ['translate', 'annotate']) {
+test('ocr and translate recognition go native while annotate keeps the WebView window', () => {
+  for (const action of ['ocr', 'translate']) {
     const harness = createNativeHarness()
-    harness.domain.pinFromCapture({ sender: {} }, IMAGE, {}, action)
-    assert.equal(harness.opened.length, 0)
-    assert.equal(harness.loads.length, 1)
+    const { pinWindow } = harness.domain.pinFromCapture({ sender: {} }, IMAGE, {}, action)
+    assert.equal(harness.opened.length, 1, `${action} opens the native pin`)
+    assert.equal(harness.loads.length, 0)
+    assert.equal(harness.opened[0].payload.ocr, true)
+    assert.equal(harness.opened[0].payload.ocrBlocks.length, 0)
+    assert.equal(pinWindow._pendingRecognition, action, `${action} waits for ready`)
   }
 
-  const harness = createNativeHarness()
-  harness.domain.pinFromCapture({ sender: {} }, IMAGE, {}, 'ocr')
-  assert.equal(harness.opened.length, 1)
-  assert.equal(harness.loads.length, 0)
-  assert.equal(harness.opened[0].payload.ocr, true)
-  assert.equal(harness.opened[0].payload.ocrBlocks.length, 0)
+  const annotate = createNativeHarness()
+  annotate.domain.pinFromCapture({ sender: {} }, IMAGE, {}, 'annotate')
+  assert.equal(annotate.opened.length, 0, 'annotate still needs the editable WebView layers')
+  assert.equal(annotate.loads.length, 1)
 
   const plain = createNativeHarness()
   plain.domain.pinFromCapture({ sender: {} }, IMAGE, {}, '')

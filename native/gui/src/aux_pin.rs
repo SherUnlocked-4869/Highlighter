@@ -152,7 +152,7 @@ pub struct PinPayload {
     pub long_capture: bool,
     /// Persisted OCR scan supplement blocks drawn read-only over the picture.
     pub ocr_blocks: Vec<OcrBlock>,
-    /// Whether the host offers the OCR trigger (the OCR plugin switch).
+    /// Whether the host offers the OCR and translate triggers (the OCR plugin switch).
     pub ocr: bool,
 }
 
@@ -430,8 +430,12 @@ pub enum OcrStatus {
     #[default]
     Idle,
     Recognizing,
+    /// The host is translating an OCR result (`ocr-status` phase `translating`).
+    Translating,
     Empty,
     Failed,
+    /// OCR succeeded but the translation call failed (`translation-failed`).
+    TranslationFailed,
 }
 
 /// Per-window pin state. The host keeps one value for the lifetime of the pin
@@ -905,8 +909,8 @@ pub fn apply_image_command(
 /// Apply one host `ocr-blocks` / `ocr-status` command drained from `pin.poll`.
 /// `ocr-blocks` replaces the read-only overlay (a fresh recognition result, or
 /// an empty list after the picture changed); `ocr-status` sets the status badge
-/// for the recognizing/empty/failed phases. Returns whether the command was an
-/// OCR command at all.
+/// for the recognizing/translating/empty/failed phases. Returns whether the
+/// command was an OCR command at all.
 pub fn apply_ocr_command(state: &mut PinState, command: &serde_json::Value) -> bool {
     match command.get("type").and_then(serde_json::Value::as_str) {
         Some("ocr-blocks") => {
@@ -917,9 +921,11 @@ pub fn apply_ocr_command(state: &mut PinState, command: &serde_json::Value) -> b
         }
         Some("ocr-status") => {
             state.ocr_status = match command.get("phase").and_then(serde_json::Value::as_str) {
-                Some("recognizing") | Some("translating") => OcrStatus::Recognizing,
+                Some("recognizing") => OcrStatus::Recognizing,
+                Some("translating") => OcrStatus::Translating,
                 Some("empty") => OcrStatus::Empty,
-                Some("failed") | Some("translation-failed") => OcrStatus::Failed,
+                Some("failed") => OcrStatus::Failed,
+                Some("translation-failed") => OcrStatus::TranslationFailed,
                 _ => OcrStatus::Idle,
             };
             true
@@ -997,6 +1003,9 @@ pub enum PinAction {
     /// The user asked to recognize the picture text (the host runs OCR and
     /// answers with `ocr-blocks` / `ocr-status` commands).
     RecognizeText,
+    /// The user asked to translate the picture text (the host runs OCR + translation
+    /// and answers with `ocr-blocks` / `ocr-status` commands).
+    TranslateText,
     /// The user asked to copy the recognized text to the clipboard.
     CopyOcrText,
     /// The OCR text layer was shown/hidden; the host mirrors it for the view export.
@@ -1291,6 +1300,14 @@ fn canvas(
                     .clicked()
             {
                 set_action(action, PinAction::RecognizeText);
+                ui.close();
+            }
+            if payload.ocr
+                && ui
+                    .button(pick(lang, "翻译文字", "Translate text"))
+                    .clicked()
+            {
+                set_action(action, PinAction::TranslateText);
                 ui.close();
             }
             if !state.ocr_blocks.is_empty() {
@@ -1990,8 +2007,10 @@ fn ocr_status_badge(ui: &Ui, ctx: &PinCtx<'_>, viewport: Rect, status: OcrStatus
     let palette = ctx.palette;
     let text = match status {
         OcrStatus::Recognizing => pick(ctx.lang, "正在识别文字…", "Recognizing text…"),
+        OcrStatus::Translating => pick(ctx.lang, "正在翻译…", "Translating…"),
         OcrStatus::Empty => pick(ctx.lang, "未识别到文字", "No text found"),
         OcrStatus::Failed => pick(ctx.lang, "文字识别失败", "Text recognition failed"),
+        OcrStatus::TranslationFailed => pick(ctx.lang, "翻译失败", "Translation failed"),
         OcrStatus::Idle => return,
     };
     let galley = ui.painter().layout_no_wrap(

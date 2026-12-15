@@ -2148,6 +2148,17 @@ impl eframe::App for AuxApp {
                                     );
                                 }
                             }
+                            PinAction::TranslateText => {
+                                if !pin_id.is_empty() {
+                                    self.bridge.call(
+                                        "pin.action",
+                                        serde_json::json!({
+                                            "pinId": pin_id,
+                                            "action": "translate"
+                                        }),
+                                    );
+                                }
+                            }
                             PinAction::CopyOcrText => {
                                 if !pin_id.is_empty() {
                                     self.bridge.call(
