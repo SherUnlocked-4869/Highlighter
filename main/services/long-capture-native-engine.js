@@ -5,9 +5,9 @@
 // live in the hidden WebView controller page (`long-capture/long-capture.js` +
 // `matcher-worker.js`). The strip store stays the LongCaptureSession in main.
 //
-// Rollout: opt-in only for now. HIGHLIGHTER_NATIVE_LONG_ENGINE=1 makes the
-// long-capture domain attach this engine when the native controller is really
-// active; every other value (and the default) keeps the WebView engine.
+// Rollout: the native engine is the default whenever the native controller is
+// really active. HIGHLIGHTER_NATIVE_LONG_ENGINE=0 (or false/no/off) is the
+// rollback switch back to the WebView engine.
 
 const matcher = require('../../long-capture/matcher')
 
@@ -20,7 +20,8 @@ const FRAME_COST_HEADROOM = 1.25
 const FRAME_SIZE_CHANGED = 'long-capture frame size changed'
 
 function nativeLongEngineEnabled(env = process.env) {
-  return String(env?.HIGHLIGHTER_NATIVE_LONG_ENGINE ?? '').trim() === '1'
+  const value = String(env?.HIGHLIGHTER_NATIVE_LONG_ENGINE ?? '').trim().toLowerCase()
+  return !['0', 'false', 'no', 'off'].includes(value)
 }
 
 function normalizeStickyBand(value, length) {
@@ -123,6 +124,7 @@ class LongCaptureNativeEngine {
     this.getSelectionBounds = typeof getSelectionBounds === 'function' ? getSelectionBounds : () => this.selectionBounds
     this.getAxis = typeof getAxis === 'function' ? getAxis : () => (this.session.axis === 'horizontal' ? 'horizontal' : 'vertical')
     this.onState = typeof onState === 'function' ? onState : null
+    this.onStrip = typeof options.onStrip === 'function' ? options.onStrip : null
     this.log = typeof log === 'function' ? log : () => {}
     this.sharp = options.sharp || require('sharp')
     this.matcher = options.matcher || matcher
@@ -279,6 +281,9 @@ class LongCaptureNativeEngine {
       .png().toBuffer()
     if (generation !== this._generation) return false
     this.session.addStrip(png, { width: rect.width, height: rect.height, position, axis })
+    if (this.onStrip) {
+      try { this.onStrip() } catch (error) { this.log('Native long-capture strip hook failed:', error?.message || error) }
+    }
     return true
   }
 

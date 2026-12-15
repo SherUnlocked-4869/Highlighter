@@ -1,14 +1,17 @@
 'use strict'
 
-// Round 30: the opt-in main-process long-capture engine
-// (main/services/long-capture-native-engine.js, HIGHLIGHTER_NATIVE_LONG_ENGINE=1).
+// Round 30: the main-process long-capture engine
+// (main/services/long-capture-native-engine.js). Round 31 makes it the default
+// when the native controller is active (HIGHLIGHTER_NATIVE_LONG_ENGINE=0 rolls
+// back to the WebView engine) and adds the main-process preview thumbnail.
 // This file covers the pure coordinate/cropping helpers, the engine state machine
-// with a fake capture source, and the long-capture domain wiring (opt-in gate,
-// snapshot fields, WebView passivation).
+// with a fake capture source, and the long-capture domain wiring (gate,
+// snapshot fields, native preview, WebView passivation).
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 const sharp = require('sharp')
 const vm = require('node:vm')
@@ -79,6 +82,7 @@ class FakeSession {
     this.axis = axis || 'vertical'
     this.trimStart = 0
     this.trimEnd = 0
+    this.directory = ''
   }
 
   getUntrimmed() {
@@ -105,11 +109,28 @@ class FakeSession {
     return { ...size, trimStart: this.trimStart, trimEnd: this.trimEnd }
   }
 
+  // The native preview reads the session strips' filePath (as LongCaptureSession
+  // writes them), so the fake session spills each PNG to a temp file too.
+  setTrim(start = 0, end = 0) {
+    const raw = this.getUntrimmed()
+    if (!raw.strips) throw new Error('no content')
+    const length = this.axis === 'vertical' ? raw.height : raw.width
+    const nextStart = Math.max(0, Math.round(Number(start) || 0))
+    const nextEnd = Math.max(0, Math.round(Number(end) || 0))
+    if (nextStart + nextEnd >= length) throw new Error('trim must keep one pixel')
+    this.trimStart = nextStart
+    this.trimEnd = nextEnd
+    return this.getSize()
+  }
+
   addStrip(buffer, metadata = {}) {
     assert.ok(Buffer.isBuffer(buffer) && buffer.length, 'strip is a non-empty buffer')
     const width = Math.max(1, Math.round(Number(metadata.width) || 0))
     const height = Math.max(1, Math.round(Number(metadata.height) || 0))
-    const strip = { width, height, buffer, metadata, position: metadata.position === 'prepend' ? 'prepend' : 'append' }
+    if (!this.directory) this.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'highlighter-native-engine-'))
+    const filePath = path.join(this.directory, `strip-${this.strips.length + 1}-${Date.now()}.png`)
+    fs.writeFileSync(filePath, buffer)
+    const strip = { width, height, buffer, filePath, metadata, position: metadata.position === 'prepend' ? 'prepend' : 'append' }
     if (metadata.position === 'prepend') this.strips.unshift(strip)
     else this.strips.push(strip)
     return this.getSize()
@@ -117,6 +138,10 @@ class FakeSession {
 
   cleanup() {
     this.strips = []
+    if (this.directory) {
+      try { fs.rmSync(this.directory, { recursive: true, force: true }) } catch {}
+      this.directory = ''
+    }
   }
 }
 
@@ -135,14 +160,15 @@ function createEngine(session, captureFrame, extra = {}) {
 // Pure helpers
 // ---------------------------------------------------------------------------
 
-test('HIGHLIGHTER_NATIVE_LONG_ENGINE is a strict opt-in (only the value 1)', () => {
-  assert.equal(nativeLongEngineEnabled({ HIGHLIGHTER_NATIVE_LONG_ENGINE: '1' }), true)
-  assert.equal(nativeLongEngineEnabled({ HIGHLIGHTER_NATIVE_LONG_ENGINE: ' 1 ' }), true)
-  for (const value of [undefined, '', '0', 'true', 'yes', 'on', '1x']) {
-    assert.equal(nativeLongEngineEnabled({ HIGHLIGHTER_NATIVE_LONG_ENGINE: value }), false, String(value))
+test('HIGHLIGHTER_NATIVE_LONG_ENGINE defaults on; explicit 0/false/no/off rolls back', () => {
+  for (const value of [undefined, '', '1', ' 1 ', 'true', 'yes', 'on', '1x']) {
+    assert.equal(nativeLongEngineEnabled({ HIGHLIGHTER_NATIVE_LONG_ENGINE: value }), true, String(value))
   }
-  assert.equal(nativeLongEngineEnabled({}), false)
-  assert.equal(nativeLongEngineEnabled(null), false)
+  assert.equal(nativeLongEngineEnabled({}), true)
+  assert.equal(nativeLongEngineEnabled(null), true)
+  for (const value of ['0', 'false', 'FALSE', 'no', 'off', ' 0 ']) {
+    assert.equal(nativeLongEngineEnabled({ HIGHLIGHTER_NATIVE_LONG_ENGINE: value }), false, value)
+  }
 })
 
 test('cropRectForSelection scales the selection from display DIP to frame pixels and clamps it', () => {
@@ -543,7 +569,7 @@ function fakeWindow(role) {
   return win
 }
 
-function createHarness({ engineEnv, nativeController = true, getDisplayCapture } = {}) {
+function createHarness({ engineEnv = {}, nativeController = true, getDisplayCapture, nativePreviewThrottleMs = 0 } = {}) {
   const created = { overlay: null, controller: null }
   const calls = { settings: [], clipboardWrites: [] }
   const settings = { screenshot: { saveDirectory: '', nameTemplate: '', longCaptureDirection: 'vertical' } }
@@ -581,7 +607,9 @@ function createHarness({ engineEnv, nativeController = true, getDisplayCapture }
     getLongCaptureTempRoot: () => path.join(root, '.tmp-test', 'long-capture-native-engine'),
     captureDomain: {
       ownsWindow: () => true,
-      getDisplayCapture: getDisplayCapture || (async () => { throw new Error('no capture in this harness') })
+      ...(getDisplayCapture === null ? {} : {
+        getDisplayCapture: getDisplayCapture || (async () => { throw new Error('no capture in this harness') })
+      })
     },
     pinDomain: { createPinWindow: () => {} },
     persistHistoryFile: async () => {},
@@ -592,7 +620,8 @@ function createHarness({ engineEnv, nativeController = true, getDisplayCapture }
     canOpenNativeLongController: () => nativeController,
     openNativeLongController: () => true,
     closeNativeLongController: () => {},
-    nativeLongEngineEnv: engineEnv
+    nativeLongEngineEnv: engineEnv,
+    nativePreviewThrottleMs
   })
   return { domain, created, calls, session: () => nextSession }
 }
@@ -628,21 +657,23 @@ async function waitFor(predicate, timeoutMs = 4000) {
   throw new Error('timed out waiting for the native engine')
 }
 
-test('the opt-in gate attaches the native engine only when the native controller is active', async () => {
-  const on = createHarness({ engineEnv: { HIGHLIGHTER_NATIVE_LONG_ENGINE: '1' } })
+test('the native engine is the default when the native controller is active; env 0 rolls back', async () => {
+  const on = createHarness({ engineEnv: {} })
   const state = await start(on)
-  assert.ok(state.nativeEngine, 'HIGHLIGHTER_NATIVE_LONG_ENGINE=1 + native controller attaches the engine')
+  assert.ok(state.nativeEngine, 'default + native controller attaches the engine')
   assert.ok(controllerCommands(on).some((command) => command.action === 'native-engine'))
   assert.equal(on.domain.controllerSnapshot().status, 'ready')
   on.domain.closeLongCapture()
 
-  const off = createHarness({ engineEnv: {} })
-  const offState = await start(off)
-  assert.equal(offState.nativeEngine, undefined, 'the default stays on the WebView engine')
-  assert.equal(controllerCommands(off).some((command) => command.action === 'native-engine'), false)
-  off.domain.closeLongCapture()
+  for (const value of ['0', 'false', 'no', 'off']) {
+    const off = createHarness({ engineEnv: { HIGHLIGHTER_NATIVE_LONG_ENGINE: value } })
+    const offState = await start(off)
+    assert.equal(offState.nativeEngine, undefined, `HIGHLIGHTER_NATIVE_LONG_ENGINE=${value} stays on the WebView engine`)
+    assert.equal(controllerCommands(off).some((command) => command.action === 'native-engine'), false)
+    off.domain.closeLongCapture()
+  }
 
-  const webview = createHarness({ engineEnv: { HIGHLIGHTER_NATIVE_LONG_ENGINE: '1' }, nativeController: false })
+  const webview = createHarness({ engineEnv: {}, nativeController: false })
   const webviewState = await start(webview)
   assert.equal(webviewState.nativeEngine, undefined, 'no native controller means no native engine')
   webview.domain.closeLongCapture()
@@ -676,11 +707,37 @@ test('toggle drives the native engine and the snapshot reports real size, strips
   assert.equal(snapshot.hasContent, true)
   assert.equal(snapshot.status, 'capturing')
 
+  // Main-process preview: composed from the session strip, no WebView report.
+  await waitFor(() => h.domain.controllerSnapshot().previewBase64.length > 0)
+  snapshot = h.domain.controllerSnapshot()
+  assert.equal(snapshot.previewWidth, 90)
+  assert.equal(snapshot.previewHeight, 160)
+  const firstPreview = await decodePng(Buffer.from(snapshot.previewBase64, 'base64'))
+  assert.deepEqual([firstPreview.width, firstPreview.height], [90, 160])
+  const firstCrop = cropRgba(verticalRgba(0), 200, 220, { x: 10, y: 20, width: 90, height: 160 })
+  assert.ok(firstPreview.data.equals(firstCrop), 'the preview shows the first stitched extent')
+
   await waitFor(() => h.domain.controllerSnapshot().strips >= 2)
   snapshot = h.domain.controllerSnapshot()
   assert.equal(snapshot.width, 90)
   assert.equal(snapshot.height, 180)
   assert.equal(snapshot.strips, 2)
+  await waitFor(() => h.domain.controllerSnapshot().previewHeight === 180)
+  snapshot = h.domain.controllerSnapshot()
+  assert.equal(snapshot.previewWidth, 90)
+  assert.equal(snapshot.previewHeight, 180)
+
+  // A main-owned trim refreshes the preview to the trimmed extent.
+  const trimmed = await h.domain.controllerAction({ action: 'trim', start: 10, end: 20 })
+  assert.equal(trimmed.ok, true)
+  assert.equal(trimmed.total.height, 150)
+  await waitFor(() => h.domain.controllerSnapshot().previewHeight === 150)
+  snapshot = h.domain.controllerSnapshot()
+  assert.equal(snapshot.previewWidth, 90)
+  const trimmedPreview = await decodePng(Buffer.from(snapshot.previewBase64, 'base64'))
+  assert.equal(trimmedPreview.height, 150)
+  assert.ok(trimmedPreview.data.subarray(0, 90 * 4)
+    .equals(firstCrop.subarray(10 * 90 * 4, 11 * 90 * 4)), 'the trimmed preview starts at trimStart')
 
   // The WebView page is passive: its state reports can no longer overwrite the engine.
   const bridge = h.domain.createLongCaptureController()
@@ -704,12 +761,53 @@ test('toggle drives the native engine and the snapshot reports real size, strips
   assert.equal(state.nativeEngine.capturing, false, 'close disposes the engine')
 })
 
-test('without the env gate toggle still mirrors the WebView command (no native engine)', async () => {
-  const h = createHarness({ engineEnv: {} })
+test('with HIGHLIGHTER_NATIVE_LONG_ENGINE=0 toggle mirrors the WebView command (no native engine)', async () => {
+  const h = createHarness({ engineEnv: { HIGHLIGHTER_NATIVE_LONG_ENGINE: '0' } })
   const state = await start(h)
   assert.equal(state.nativeEngine, undefined)
+  assert.equal(state.nativePreview, undefined)
   assert.deepEqual(await h.domain.controllerAction({ action: 'toggle' }), { ok: true, action: 'toggle' })
   assert.deepEqual(controllerCommands(h), [{ action: 'toggle' }])
+  h.domain.closeLongCapture()
+})
+
+test('an unavailable native capture service leaves the WebView engine in charge', async () => {
+  const h = createHarness({ getDisplayCapture: null })
+  const state = await start(h)
+  assert.equal(state.nativeEngine, undefined, 'attach failure falls back to the WebView engine')
+  assert.equal(state.nativePreview, undefined)
+  assert.equal(controllerCommands(h).some((command) => command.action === 'native-engine'), false,
+    'the WebView page is not told to go passive when the engine did not attach')
+  assert.deepEqual(await h.domain.controllerAction({ action: 'toggle' }), { ok: true, action: 'toggle' })
+  assert.deepEqual(controllerCommands(h), [{ action: 'toggle' }])
+  h.domain.closeLongCapture()
+})
+
+test('a native frame error is reported in the snapshot and toggle retries the engine', async () => {
+  const frame = await png(verticalRgba(0), 200, 220)
+  let fail = true
+  const h = createHarness({
+    getDisplayCapture: async () => {
+      if (fail) throw new Error('screen grab failed')
+      return { imageBuffer: frame }
+    }
+  })
+  const state = await start(h)
+  assert.ok(state.nativeEngine)
+  await h.domain.controllerAction({ action: 'toggle' })
+  await waitFor(() => h.domain.controllerSnapshot().status === 'paused' && !!h.domain.controllerSnapshot().error)
+  let snapshot = h.domain.controllerSnapshot()
+  assert.equal(snapshot.error, 'screen grab failed')
+  assert.equal(snapshot.confidence, 0)
+  assert.equal(snapshot.hasContent, false)
+  assert.equal(h.domain.overlaySnapshot().active, false)
+
+  fail = false
+  await h.domain.controllerAction({ action: 'toggle' })
+  assert.equal(h.domain.controllerSnapshot().error, undefined, 'a retry clears the reported error')
+  await waitFor(() => h.domain.controllerSnapshot().strips >= 1)
+  snapshot = h.domain.controllerSnapshot()
+  assert.equal(snapshot.status, 'capturing')
   h.domain.closeLongCapture()
 })
 
@@ -725,6 +823,9 @@ test('source contract: the WebView page becomes passive on the native-engine com
   assert.match(domain, /nativeLongEngineEnabled\(nativeLongEngineEnv\)/)
   assert.match(domain, /if \(state\.nativeEngine\) return false \/\/ the native engine owns status\/confidence/)
   assert.match(domain, /if \(nativeController && nativeLongEngineEnabled\(nativeLongEngineEnv\)\) \{/)
+  assert.match(domain, /new LongCapturePreviewReporter\(/)
+  assert.match(domain, /state\.nativePreview\?\.invalidate\(\)/)
+  assert.match(readSource('main/services/long-capture-native-engine.js'), /this\.onStrip = /)
   const main = readSource('main.js')
   assert.equal(main.includes('HIGHLIGHTER_NATIVE_LONG_ENGINE'), false, 'the domain reads the env, not main.js')
 })

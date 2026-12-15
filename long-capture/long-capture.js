@@ -186,9 +186,10 @@ function reportState() {
   window.longCaptureAPI.reportState?.(snapshot)
 }
 
-// Round 30: with the opt-in native engine (HIGHLIGHTER_NATIVE_LONG_ENGINE=1) the
-// main process owns frame acquisition and matching. This page then becomes a
-// passive shell: no matcher worker, no getUserMedia stream and no state reports.
+// Round 30/31: with the default native engine (native controller active, or an
+// explicit HIGHLIGHTER_NATIVE_LONG_ENGINE=1) the main process owns frame
+// acquisition and matching. This page then becomes a passive shell: no matcher
+// worker, no getUserMedia stream and no state reports.
 function enableNativeEngine() {
   if (nativeEngine) return
   nativeEngine = true

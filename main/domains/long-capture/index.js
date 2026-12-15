@@ -5,6 +5,7 @@ const { copyExclusive } = require('../../services/long-capture-output')
 const { t } = require('../../services/i18n-bootstrap')
 const { imageDataToBuffer } = require('../../services/image-buffer')
 const { LongCaptureNativeEngine, nativeLongEngineEnabled } = require('../../services/long-capture-native-engine')
+const { LongCapturePreviewReporter } = require('../../services/long-capture-preview')
 
 // Bounds for the scaled preview the hidden WebView controller reports for the
 // native controller's preview area (`long-capture:state` → controllerSnapshot).
@@ -67,7 +68,8 @@ function createLongCaptureDomain(deps) {
     makeCaptureName,
     LONG_CAPTURE_PREFIX,
     updateSettings,
-    nativeLongEngineEnv = process.env
+    nativeLongEngineEnv = process.env,
+    nativePreviewThrottleMs
   } = deps
 
   let currentLongCapture = null
@@ -137,6 +139,9 @@ function createLongCaptureDomain(deps) {
     if (state.nativeEngine) {
       try { state.nativeEngine.dispose() } catch {}
     }
+    if (state.nativePreview) {
+      try { state.nativePreview.dispose() } catch {}
+    }
     if (state.nativeOverlay === true && typeof closeNativeLongOverlay === 'function') {
       try { closeNativeLongOverlay() } catch {}
     }
@@ -190,7 +195,8 @@ function createLongCaptureDomain(deps) {
 
   // Native engine state reports reuse the same four controller statuses the WebView
   // page reports through `long-capture:state`; the domain stays the snapshot authority.
-  // The engine replacement path (HIGHLIGHTER_NATIVE_LONG_ENGINE=1) is described at
+  // The engine replacement path (default when the native controller is active;
+  // HIGHLIGHTER_NATIVE_LONG_ENGINE=0 rolls back) is described at
   // main/services/long-capture-native-engine.js.
   function applyNativeEngineReport(state, report = {}) {
     if (!state || currentLongCapture !== state || state.closing) return
@@ -221,6 +227,7 @@ function createLongCaptureDomain(deps) {
           return capture.imageBuffer
         },
         onState: (report) => applyNativeEngineReport(state, report),
+        onStrip: () => { state.nativePreview?.invalidate() },
         log
       })
     } catch (error) {
@@ -228,14 +235,24 @@ function createLongCaptureDomain(deps) {
       return null
     }
     state.nativeEngine = engine
+    state.nativePreview = new LongCapturePreviewReporter({
+      session: state.session,
+      onPreview: (preview) => {
+        if (currentLongCapture === state && !state.closing) state.controllerPreview = preview
+      },
+      onError: (error) => log('Native long-capture preview failed:', error?.message || error),
+      minIntervalMs: nativePreviewThrottleMs
+    })
     state.controllerStatus = 'ready'
     state.confidence = 0
     return engine
   }
 
   // Snapshot polled every ~200ms by the native long-capture controller window.
-  // Width/height/strips/trim/axis come from the authoritative session; the renderer
-  // only contributes the live capture status, match confidence and preview.
+  // Width/height/strips/trim/axis come from the authoritative session; the WebView
+  // renderer contributes status/confidence/preview only while it is the engine.
+  // With the native engine those come from applyNativeEngineReport and the
+  // main-process LongCapturePreviewReporter.
   function controllerSnapshot() {
     const state = currentLongCapture
     if (!state) return null
@@ -257,7 +274,8 @@ function createLongCaptureDomain(deps) {
       trimEnd: Math.max(0, Math.round(Number(size.trimEnd) || 0)),
       previewBase64: state.controllerPreview?.base64 || '',
       previewWidth: state.controllerPreview?.width || 0,
-      previewHeight: state.controllerPreview?.height || 0
+      previewHeight: state.controllerPreview?.height || 0,
+      ...(state.nativeEngine?.error ? { error: state.nativeEngine.error } : {})
     }
   }
 
@@ -324,6 +342,7 @@ function createLongCaptureDomain(deps) {
       const end = Math.max(0, Math.round(Number(payload.end) || 0))
       try {
         const total = state.session.setTrim(start, end)
+        state.nativePreview?.invalidate()
         sendControllerCommand({ action: 'sync-total', total })
         return { ok: true, action, total }
       } catch (error) {
@@ -846,12 +865,16 @@ function createLongCaptureDomain(deps) {
           state.session.axis = metadata.axis
           updateSettings({ screenshot: { longCaptureDirection: metadata.axis } })
         }
-        return state.session.addStrip(Buffer.from(arrayBuffer), metadata)
+        const total = state.session.addStrip(Buffer.from(arrayBuffer), metadata)
+        state.nativePreview?.invalidate()
+        return total
       },
       longSetTrim: (event, { start, end } = {}) => {
         const state = currentLongCapture
         if (!state || event.sender !== state.controllerWindow.webContents || state.finishing) throw new Error('长截图会话不可用')
-        return state.session.setTrim(start, end)
+        const total = state.session.setTrim(start, end)
+        state.nativePreview?.invalidate()
+        return total
       },
       longSetSelectionEditing: (event, { enabled, axis, hasContent } = {}) => {
         const state = currentLongCapture
