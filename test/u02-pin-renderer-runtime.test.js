@@ -141,10 +141,19 @@ function layoutLineBounds(block, line) {
 }
 
 function assertOcrPhase(phase, expectations) {
-  assert.equal(phase.exported.ok, true, `OCR view export failed: ${JSON.stringify(phase.exported)}`)
-  assert.equal(phase.facts.layoutAvailable, true, 'the renderer measured the live overlay layout (P2-04)')
-  assert.equal(phase.facts.blocks.length, expectations.length)
-  assert.equal(phase.analysis.chips.length, expectations.length)
+  // Test-only diagnostic (T-011 review): a hosted failure must name the live font stack and
+  // size measured from layout[0], never just "the export drew the wrong thing".
+  const firstLayout = Array.isArray(phase.facts.blocks) && phase.facts.blocks[0] && phase.facts.blocks[0].layout
+  const firstFont = firstLayout
+    ? `${Number(firstLayout.fontSize) || 0}px ${firstLayout.fontFamily || 'unknown'}`
+    : (phase.facts.fontFamily
+        ? `${Number(phase.facts.fontSize) || 0}px ${phase.facts.fontFamily}`
+        : 'unmeasured')
+  const fontNote = ` [live font ${firstFont}]`
+  assert.equal(phase.exported.ok, true, `OCR view export failed${fontNote}: ${JSON.stringify(phase.exported)}`)
+  assert.equal(phase.facts.layoutAvailable, true, `the renderer measured the live overlay layout (P2-04)${fontNote}`)
+  assert.equal(phase.facts.blocks.length, expectations.length, `measured block count${fontNote}`)
+  assert.equal(phase.analysis.chips.length, expectations.length, `analysed chip count${fontNote}`)
   let lineCursor = 0
   for (let blockIndex = 0; blockIndex < expectations.length; blockIndex += 1) {
     const expected = expectations[blockIndex]
@@ -154,26 +163,26 @@ function assertOcrPhase(phase, expectations) {
     const domLines = block.lines
     const lineInk = phase.analysis.lines.slice(lineCursor, lineCursor + domLines.length)
     lineCursor += domLines.length
-    assert.ok(block.layout, `block ${blockIndex} has a measured layout entry`)
+    assert.ok(block.layout, `block ${blockIndex} has a measured layout entry${fontNote}`)
     assert.equal(block.layout.lines.length, domLines.length,
-      `block ${blockIndex}: measured lines (${block.layout.lines.length}) equal the visible DOM line/column boxes (${domLines.length})`)
-    if (expected.lines !== undefined) assert.equal(domLines.length, expected.lines, `block ${blockIndex}: visible line/column count`)
+      `block ${blockIndex}: measured lines (${block.layout.lines.length}) equal the visible DOM line/column boxes (${domLines.length})${fontNote}`)
+    if (expected.lines !== undefined) assert.equal(domLines.length, expected.lines, `block ${blockIndex}: visible line/column count${fontNote}`)
     // Every visible DOM line box is covered by measured glyph boxes...
     for (let lineIndex = 0; lineIndex < domLines.length; lineIndex += 1) {
       const bounds = layoutLineBounds(block, block.layout.lines[lineIndex])
       assertRectClose(bounds, domLines[lineIndex], LAYOUT_TOLERANCE,
-        `block ${blockIndex} line ${lineIndex}: measured glyph bounds match the live DOM line box`)
+        `block ${blockIndex} line ${lineIndex}: measured glyph bounds match the live DOM line box${fontNote}`)
       // ...and the export paints ink inside it.
       assert.ok(lineInk[lineIndex] && lineInk[lineIndex].count > 0,
-        `block ${blockIndex} line ${lineIndex}: the export paints this line (P2-04)`)
+        `block ${blockIndex} line ${lineIndex}: the export paints this line (P2-04)${fontNote}`)
     }
     // The exported ink rectangle matches what the live overlay shows.
     if (expected.ink === 'none') {
-      assert.equal(chipInk.count, 0, `block ${blockIndex}: a fully clipped block stays empty in the export`)
+      assert.equal(chipInk.count, 0, `block ${blockIndex}: a fully clipped block stays empty in the export${fontNote}`)
     } else {
-      assert.ok(chipInk.count > 100, `block ${blockIndex}: the exported text is really painted (${chipInk.count} px)`)
+      assert.ok(chipInk.count > 100, `block ${blockIndex}: the exported text is really painted (${chipInk.count} px)${fontNote}`)
       assertRectClose(chipInk.bounds, unionRects(domLines), INK_TOLERANCE,
-        `block ${blockIndex}: exported text bounds match the visible overlay bounds`)
+        `block ${blockIndex}: exported text bounds match the visible overlay bounds${fontNote}`)
     }
     if (expected.vertical) {
       assert.equal(block.layout.vertical, true)
@@ -267,22 +276,47 @@ test('pin renderer runtime: visible-rect export, real-diff parity and measured O
   const assertGlyphParity = (id, expectations) => {
     const entry = cases.get(id)
     assert.ok(entry, `vertical case ${id} exists`)
-    assert.equal(entry.exported.ok, true, `${id}: view export failed: ${JSON.stringify(entry.exported)}`)
-    assert.equal(entry.facts.vertical, true, `${id}: the chip is a vertical-rl block`)
-    assert.equal(entry.analysis.screenSize.width, entry.analysis.exportSize.width, `${id}: screen and export are the same physical width`)
-    assert.ok(Math.abs(entry.analysis.screenSize.height - entry.analysis.exportSize.height) <= 2)
+    // Test-only diagnostic (T-011 review): a hosted failure must say which live font stack and
+    // size the renderer measured, not only that the pixels disagreed.
+    const liveFont = entry.facts.fontFamily
+      ? `${Number(entry.facts.fontSize) || 0}px ${entry.facts.fontFamily}`
+      : 'unmeasured'
+    const fingerprint = entry.facts.baseGlyphFingerprint
+    const liveSize = Number(entry.facts.fontSize) || 0
+    const probeFingerprint = entry.facts.fontProbeFingerprint
+    const probeSize = Number(entry.facts.fontProbeSize) || 0
+    const formatInk = (source, size, text) => {
+      const ink = source && source[text]
+      if (!ink || !(size > 0)) return 'n/a'
+      return [
+        ink.left / size, ink.right / size,
+        ink.ascent / size, ink.descent / size
+      ].map((value) => Number(value).toFixed(3)).join('/')
+    }
+    const inkNote = fingerprint && liveSize > 0
+      ? ` [ink em U+3002 ${formatInk(fingerprint, liveSize, '\u3002')}; U+3001 ${formatInk(fingerprint, liveSize, '\u3001')}; U+4E2D ${formatInk(fingerprint, liveSize, '\u4e2d')}; U+3042 ${formatInk(fingerprint, liveSize, '\u3042')}]`
+      : ''
+    const probeNote = probeFingerprint && probeSize > 0
+      ? ` [${probeSize}px ink em U+3002 ${formatInk(probeFingerprint, probeSize, '\u3002')}; U+3001 ${formatInk(probeFingerprint, probeSize, '\u3001')}; U+4E2D ${formatInk(probeFingerprint, probeSize, '\u4e2d')}; U+3042 ${formatInk(probeFingerprint, probeSize, '\u3042')}]`
+      : ''
+    const fontNote = ` [live font ${liveFont}]${inkNote}${probeNote}`
+    assert.equal(entry.exported.ok, true, `${id}: view export failed${fontNote}: ${JSON.stringify(entry.exported)}`)
+    assert.equal(entry.facts.vertical, true, `${id}: the chip is a vertical-rl block${fontNote}`)
+    assert.equal(entry.analysis.screenSize.width, entry.analysis.exportSize.width, `${id}: screen and export are the same physical width${fontNote}`)
+    assert.ok(Math.abs(entry.analysis.screenSize.height - entry.analysis.exportSize.height) <= 2,
+      `${id}: screen and export heights differ${fontNote}`)
     assert.deepEqual(entry.analysis.glyphs.map((glyph) => glyph.text), expectations.map((item) => item.text))
     assert.deepEqual(entry.analysis.glyphs.map((glyph) => glyph.sideways), expectations.map((item) => item.sideways),
-      `${id}: measured orientation flags`)
+      `${id}: measured orientation flags${fontNote}`)
     for (let index = 0; index < expectations.length; index += 1) {
       const expected = expectations[index]
       const glyph = entry.analysis.glyphs[index]
       const screen = glyph.box.screen.bounds
       const exported = glyph.box.exported.bounds
-      assert.ok(glyph.box.screen.count > 0 && glyph.box.exported.count > 0, `${id} [${glyph.text}]: both images show this glyph`)
-      assert.ok(screen && exported, `${id} [${glyph.text}]: ink bounds exist`)
+      assert.ok(glyph.box.screen.count > 0 && glyph.box.exported.count > 0, `${id} [${glyph.text}]: both images show this glyph${fontNote}`)
+      assert.ok(screen && exported, `${id} [${glyph.text}]: ink bounds exist${fontNote}`)
       assert.ok(centreDistance(glyph.box.screen.centroid, glyph.box.exported.centroid) <= (expected.centreTolerance || 3),
-        `${id} [${glyph.text}]: ink centre moved ${centreDistance(glyph.box.screen.centroid, glyph.box.exported.centroid)} px`)
+        `${id} [${glyph.text}]: ink centre moved ${centreDistance(glyph.box.screen.centroid, glyph.box.exported.centroid)} px${fontNote}`)
       // Same orientation means the exported ink covers the same axis-aligned extent as the live
       // rendering. A 90° error swaps width and height, which this tolerance catches. Sideways
       // glyphs get the tighter tolerance: for an upright error their width and height swap by
@@ -290,11 +324,11 @@ test('pin renderer runtime: visible-rect export, real-diff parity and measured O
       // rasterisation and the canvas painter differ by up to ~3 CSS px on complex glyphs.
       const dimensionTolerance = expected.dimensionTolerance || 4
       assert.ok(Math.abs(exported.width - screen.width) <= dimensionTolerance,
-        `${id} [${glyph.text}]: exported ink width ${exported.width} vs screen ${screen.width}`)
+        `${id} [${glyph.text}]: exported ink width ${exported.width} vs screen ${screen.width}${fontNote}`)
       assert.ok(Math.abs(exported.height - screen.height) <= dimensionTolerance,
-        `${id} [${glyph.text}]: exported ink height ${exported.height} vs screen ${screen.height}`)
+        `${id} [${glyph.text}]: exported ink height ${exported.height} vs screen ${screen.height}${fontNote}`)
       if (expected.iou !== undefined) {
-        assert.ok(glyph.box.iou >= expected.iou, `${id} [${glyph.text}]: ink overlap ${glyph.box.iou} < ${expected.iou}`)
+        assert.ok(glyph.box.iou >= expected.iou, `${id} [${glyph.text}]: ink overlap ${glyph.box.iou} < ${expected.iou}${fontNote}`)
       }
     }
   }
